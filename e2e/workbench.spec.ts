@@ -176,4 +176,23 @@ test.describe('Isolated Visualization Workbench (?bench=)', () => {
     });
     wb.assertNoErrors();
   });
+
+  test('gridworld renders value bars, policy arrows, and agent path, and matches golden screenshot', async ({
+    page,
+  }) => {
+    const wb = await openWorkbench(page, {
+      bench: 'gridworld',
+      step: 14,
+      view: 'iso',
+    });
+
+    const stats = await wb.getStats();
+    expect(stats.drawCalls).toBeGreaterThan(0);
+
+    await expect(page).toHaveScreenshot('gridworld-step14.png', {
+      maxDiffPixelRatio: 0.01,
+      mask: [page.locator('[data-stat="fps"]')],
+    });
+    wb.assertNoErrors();
+  });
 });

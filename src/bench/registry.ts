@@ -1,5 +1,6 @@
 import {
   createAttentionFixture,
+  createGridWorldFixture,
   createLossSurfaceFixture,
   createMatrixHeatmapFixture,
   createNetworkFixture,
@@ -12,6 +13,7 @@ import {
 } from '../fixtures';
 import { Sparkline } from '../hud/sparkline';
 import { AttentionArcView } from '../scene/attentionArcView';
+import { GridWorldView } from '../scene/gridWorldView';
 import { LossSurfaceView } from '../scene/lossSurfaceView';
 import { MatrixHeatmapView } from '../scene/matrixHeatmapView';
 import { NetworkView } from '../scene/networkView';
@@ -19,6 +21,7 @@ import { PointCloudView } from '../scene/pointCloudView';
 import type { SceneController } from '../scene/sceneController';
 import type {
   AttentionArcPayload,
+  GridWorldPayload,
   LossSurfacePayload,
   MatrixHeatmapPayload,
   NetworkPayload,
@@ -376,6 +379,34 @@ function createMatrixHeatmapBench(): BenchEntry {
   };
 }
 
+function createGridWorldBench(): BenchEntry {
+  return {
+    id: 'gridworld',
+    label: 'GridWorldView (RL Maze)',
+    mount(ctx) {
+      const seq: FixtureSequence<GridWorldPayload> = createGridWorldFixture();
+      const view = new GridWorldView();
+      ctx.scene.mountScene(view);
+      view.apply(seq.getStep(0));
+
+      return {
+        stepCount: seq.stepCount,
+        fixtures: [{ id: 'default', label: seq.label }],
+        activeFixtureId: 'default',
+        setFixture() {
+          // Single maze fixture.
+        },
+        applyStep(step) {
+          view.apply(seq.getStep(step));
+        },
+        dispose() {
+          ctx.scene.mountScene(null);
+        },
+      };
+    },
+  };
+}
+
 export const BENCH_REGISTRY: readonly BenchEntry[] = [
   createCadStageBench(),
   createNetworkViewBench(),
@@ -383,6 +414,7 @@ export const BENCH_REGISTRY: readonly BenchEntry[] = [
   createPointCloudBench(),
   createAttentionArcBench(),
   createMatrixHeatmapBench(),
+  createGridWorldBench(),
   createSparklineBench(),
 ];
 

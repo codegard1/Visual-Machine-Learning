@@ -6,6 +6,7 @@ export * from './lossSurfaceView';
 export * from './pointCloudView';
 export * from './attentionArcView';
 export * from './matrixHeatmapView';
+export * from './gridWorldView';
 export * from './cadGrid';
 export * from './palette';
 export { disposeObject } from './dispose';
