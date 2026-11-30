@@ -1,0 +1,320 @@
+/* 1980s CAD workstation theme. Mirrors src/scene/palette.ts. */
+:root {
+  --bg: #04070a;
+  --panel: rgba(4, 12, 10, 0.82);
+  --line: #2f8f6a;
+  --grid: #145c3d;
+  --dim: #1b3b30;
+  --phosphor: #39ff9c;
+  --amber: #ffb02e;
+  --cyan: #3ce6ff;
+  --magenta: #ff4fd8;
+  --text: #b8ffd9;
+  --font: 'IBM Plex Mono', 'Cascadia Mono', 'Consolas', 'Courier New', monospace;
+
+  color-scheme: dark;
+  font-family: var(--font);
+  font-size: 12px;
+  color: var(--text);
+  background: var(--bg);
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#app {
+  margin: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+}
+
+.viewport {
+  position: absolute;
+  inset: 0;
+}
+
+.viewport-canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  cursor: crosshair;
+  touch-action: none;
+}
+
+/* Faint CRT scanlines + drafting border over the viewport. */
+#app::after {
+  content: '';
+  position: absolute;
+  inset: 6px;
+  pointer-events: none;
+  border: 1px solid var(--dim);
+  background: repeating-linear-gradient(to bottom, rgba(0, 0, 0, 0) 0 2px, rgba(0, 0, 0, 0.18) 2px 3px);
+}
+
+.hud {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 1;
+}
+
+.panel {
+  position: absolute;
+  pointer-events: auto;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  padding: 8px 10px;
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.6), 0 0 18px rgba(57, 255, 156, 0.06) inset;
+}
+
+/* Corner registration marks. */
+.panel::before,
+.panel::after {
+  content: '';
+  position: absolute;
+  width: 8px;
+  height: 8px;
+  border-color: var(--phosphor);
+  border-style: solid;
+}
+.panel::before {
+  top: -3px;
+  left: -3px;
+  border-width: 1px 0 0 1px;
+}
+.panel::after {
+  bottom: -3px;
+  right: -3px;
+  border-width: 0 1px 1px 0;
+}
+
+h2,
+h3 {
+  margin: 0 0 6px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.14em;
+  color: var(--amber);
+  border-bottom: 1px dashed var(--dim);
+  padding-bottom: 3px;
+}
+h3 {
+  margin-top: 8px;
+  color: var(--cyan);
+}
+
+.sep {
+  color: var(--line);
+  margin: 0 0.3em;
+}
+
+.title-block {
+  top: 16px;
+  left: 16px;
+  min-width: 260px;
+}
+.title-block .title {
+  font-size: 20px;
+  letter-spacing: 0.12em;
+  color: var(--phosphor);
+  text-shadow: 0 0 6px rgba(57, 255, 156, 0.45);
+}
+.title-block .subtitle {
+  color: var(--amber);
+  letter-spacing: 0.08em;
+  margin: 2px 0 6px;
+}
+.title-block .meta {
+  display: flex;
+  gap: 0;
+  border-top: 1px solid var(--line);
+}
+.title-block .meta span {
+  flex: 1;
+  padding: 3px 4px 0;
+  font-size: 10px;
+  color: var(--text);
+  border-right: 1px solid var(--line);
+}
+.title-block .meta span:last-child {
+  border-right: none;
+}
+
+.metrics {
+  top: 118px;
+  left: 16px;
+  width: 260px;
+}
+.metrics dl {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 2px 12px;
+  margin: 0;
+}
+.metrics dt {
+  color: var(--line);
+}
+.metrics dd {
+  margin: 0;
+  text-align: right;
+  color: var(--phosphor);
+  font-variant-numeric: tabular-nums;
+}
+.metrics dd.live {
+  color: var(--amber);
+  animation: blink 1s steps(2, start) infinite;
+}
+.sparkline {
+  display: block;
+  width: 100%;
+  height: 72px;
+  border: 1px solid var(--dim);
+}
+
+.softmax {
+  top: 16px;
+  right: 16px;
+  width: 280px;
+}
+.probe {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 2px 8px;
+  margin-bottom: 6px;
+}
+.probe span {
+  color: var(--line);
+}
+code,
+pre {
+  font-family: var(--font);
+}
+.probe code {
+  color: var(--cyan);
+}
+.topk {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.topk li {
+  display: grid;
+  grid-template-columns: 1.6em 1fr 3.8em;
+  align-items: center;
+  gap: 6px;
+  height: 16px;
+}
+.topk code {
+  color: var(--amber);
+  text-align: center;
+  border: 1px solid var(--dim);
+  line-height: 13px;
+}
+.topk li.is-target code {
+  color: var(--bg);
+  background: var(--cyan);
+  border-color: var(--cyan);
+}
+.topk .track {
+  position: relative;
+  height: 8px;
+  border: 1px solid var(--dim);
+  background: repeating-linear-gradient(to right, transparent 0 9px, var(--dim) 9px 10px);
+}
+.topk .bar {
+  position: absolute;
+  inset: 0 auto 0 0;
+  background: var(--phosphor);
+  box-shadow: 0 0 6px rgba(57, 255, 156, 0.6);
+  transition: width 80ms linear;
+}
+.topk .value {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.sample {
+  margin: 0;
+  white-space: pre-wrap;
+  word-break: break-all;
+  color: var(--phosphor);
+  min-height: 4.2em;
+}
+
+.controls {
+  left: 50%;
+  bottom: 16px;
+  transform: translateX(-50%);
+  width: min(560px, calc(100% - 32px));
+}
+.controls .row {
+  display: flex;
+  gap: 6px;
+  margin-bottom: 6px;
+}
+.controls button {
+  flex: 1;
+  font: inherit;
+  letter-spacing: 0.1em;
+  color: var(--phosphor);
+  background: transparent;
+  border: 1px solid var(--line);
+  padding: 4px 6px;
+  cursor: pointer;
+}
+.controls button:hover {
+  background: rgba(57, 255, 156, 0.08);
+}
+.controls button.active {
+  color: var(--bg);
+  background: var(--phosphor);
+  border-color: var(--phosphor);
+}
+.controls button.primary.active {
+  background: var(--amber);
+  border-color: var(--amber);
+}
+.controls button:focus-visible,
+.controls input:focus-visible {
+  outline: 1px dashed var(--cyan);
+  outline-offset: 2px;
+}
+.slider {
+  display: grid;
+  grid-template-columns: 3em 1fr 5em;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+.slider span {
+  color: var(--line);
+}
+.slider output {
+  text-align: right;
+  color: var(--amber);
+  font-variant-numeric: tabular-nums;
+}
+.slider input {
+  accent-color: var(--phosphor);
+}
+.keys {
+  font-size: 10px;
+  color: var(--line);
+  text-align: center;
+}
+
+@keyframes blink {
+  50% {
+    opacity: 0.55;
+  }
+}
+
+@media (max-width: 900px) {
+  .metrics,
+  .softmax {
+    display: none;
+  }
+}

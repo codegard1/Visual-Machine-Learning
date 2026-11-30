@@ -1,0 +1,88 @@
+import * as THREE from 'three';
+
+export type ViewPreset = 'iso' | 'top' | 'front' | 'side';
+
+const DEG = Math.PI / 180;
+/** True isometric elevation: atan(1 / sqrt(2)). */
+const ISO_ELEVATION = Math.atan(1 / Math.SQRT2);
+
+const PRESETS: Record<ViewPreset, { azimuth: number; elevation: number }> = {
+  iso: { azimuth: 45 * DEG, elevation: ISO_ELEVATION },
+  top: { azimuth: 0, elevation: 89.5 * DEG },
+  front: { azimuth: 0, elevation: 0 },
+  side: { azimuth: 90 * DEG, elevation: 0 },
+};
+
+const DISTANCE = 60;
+const MIN_ZOOM = 0.4;
+const MAX_ZOOM = 4;
+
+/**
+ * Orthographic camera with eased transitions between isometric/orthographic
+ * presets, optional slow orbit, drag-to-rotate and wheel zoom.
+ */
+export class CameraRig {
+  readonly camera: THREE.OrthographicCamera;
+  readonly target = new THREE.Vector3(0, 1, 0);
+  orbit = false;
+
+  private azimuth = PRESETS.iso.azimuth;
+  private elevation = PRESETS.iso.elevation;
+  private goalAzimuth = this.azimuth;
+  private goalElevation = this.elevation;
+  private readonly viewSize: number;
+
+  /** `viewSize` is the vertical extent of the view in world units at zoom 1. */
+  constructor(viewSize = 18) {
+    this.viewSize = viewSize;
+    this.camera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0.1, 200);
+    this.setAspect(1);
+    this.applyTransform();
+  }
+
+  setAspect(aspect: number): void {
+    const h = this.viewSize / 2;
+    const w = h * (Number.isFinite(aspect) && aspect > 0 ? aspect : 1);
+    this.camera.left = -w;
+    this.camera.right = w;
+    this.camera.top = h;
+    this.camera.bottom = -h;
+    this.camera.updateProjectionMatrix();
+  }
+
+  setPreset(preset: ViewPreset): void {
+    const p = PRESETS[preset];
+    // Take the shortest way round in azimuth.
+    const delta = Math.atan2(Math.sin(p.azimuth - this.goalAzimuth), Math.cos(p.azimuth - this.goalAzimuth));
+    this.goalAzimuth += delta;
+    this.goalElevation = p.elevation;
+  }
+
+  rotate(dAzimuth: number, dElevation: number): void {
+    this.goalAzimuth += dAzimuth;
+    this.goalElevation = THREE.MathUtils.clamp(this.goalElevation + dElevation, -10 * DEG, 89.5 * DEG);
+  }
+
+  zoomBy(factor: number): void {
+    this.camera.zoom = THREE.MathUtils.clamp(this.camera.zoom * factor, MIN_ZOOM, MAX_ZOOM);
+    this.camera.updateProjectionMatrix();
+  }
+
+  update(dt: number): void {
+    if (this.orbit) this.goalAzimuth += dt * 0.25;
+    const k = 1 - Math.exp(-dt * 6);
+    this.azimuth += (this.goalAzimuth - this.azimuth) * k;
+    this.elevation += (this.goalElevation - this.elevation) * k;
+    this.applyTransform();
+  }
+
+  private applyTransform(): void {
+    const ce = Math.cos(this.elevation);
+    this.camera.position.set(
+      this.target.x + DISTANCE * ce * Math.sin(this.azimuth),
+      this.target.y + DISTANCE * Math.sin(this.elevation),
+      this.target.z + DISTANCE * ce * Math.cos(this.azimuth),
+    );
+    this.camera.lookAt(this.target);
+  }
+}

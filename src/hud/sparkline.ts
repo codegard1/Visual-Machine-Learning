@@ -1,0 +1,73 @@
+/**
+ * Draws a loss trace on a 2D canvas in plotter style: reference grid, the
+ * raw series, and min/max readouts. Handles devicePixelRatio for crisp lines.
+ */
+export class Sparkline {
+  private readonly canvas: HTMLCanvasElement;
+  private readonly ctx: CanvasRenderingContext2D;
+
+  constructor(canvas: HTMLCanvasElement) {
+    this.canvas = canvas;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) throw new Error('2D canvas context unavailable');
+    this.ctx = ctx;
+  }
+
+  draw(values: readonly number[]): void {
+    const { canvas, ctx } = this;
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const w = Math.max(1, Math.round(canvas.clientWidth * dpr));
+    const h = Math.max(1, Math.round(canvas.clientHeight * dpr));
+    if (canvas.width !== w || canvas.height !== h) {
+      canvas.width = w;
+      canvas.height = h;
+    }
+    const css = getComputedStyle(canvas);
+    const line = css.getPropertyValue('--phosphor').trim() || '#39ff9c';
+    const grid = css.getPropertyValue('--grid').trim() || '#145c3d';
+    const text = css.getPropertyValue('--amber').trim() || '#ffb02e';
+
+    ctx.clearRect(0, 0, w, h);
+    ctx.lineWidth = 1;
+    ctx.strokeStyle = grid;
+    ctx.beginPath();
+    for (let i = 1; i < 4; i++) {
+      const y = Math.round((h * i) / 4) + 0.5;
+      ctx.moveTo(0, y);
+      ctx.lineTo(w, y);
+    }
+    for (let i = 1; i < 8; i++) {
+      const x = Math.round((w * i) / 8) + 0.5;
+      ctx.moveTo(x, 0);
+      ctx.lineTo(x, h);
+    }
+    ctx.stroke();
+
+    if (values.length < 2) return;
+    let min = Infinity;
+    let max = -Infinity;
+    for (const v of values) {
+      if (v < min) min = v;
+      if (v > max) max = v;
+    }
+    const span = Math.max(max - min, 1e-6);
+    const pad = 4 * dpr;
+    ctx.strokeStyle = line;
+    ctx.lineWidth = 1.25 * dpr;
+    ctx.beginPath();
+    values.forEach((v, i) => {
+      const x = (i / (values.length - 1)) * w;
+      const y = pad + (1 - (v - min) / span) * (h - pad * 2);
+      if (i === 0) ctx.moveTo(x, y);
+      else ctx.lineTo(x, y);
+    });
+    ctx.stroke();
+
+    ctx.fillStyle = text;
+    ctx.font = `${10 * dpr}px monospace`;
+    ctx.textBaseline = 'top';
+    ctx.fillText(`MAX ${max.toFixed(3)}`, 4 * dpr, 2 * dpr);
+    ctx.textBaseline = 'bottom';
+    ctx.fillText(`MIN ${min.toFixed(3)}`, 4 * dpr, h - 2 * dpr);
+  }
+}

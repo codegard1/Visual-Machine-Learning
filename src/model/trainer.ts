@@ -1,0 +1,219 @@
+import type {
+  LayerTelemetry,
+  NetworkTopology,
+  TokenProbability,
+  TrainingSnapshot,
+  WeightTelemetry,
+} from '../telemetry/types';
+import { CharModel } from './charModel';
+import { DEFAULT_CORPUS, Vocabulary } from './corpus';
+import { Rng } from './rng';
+
+export interface TrainerConfig {
+  readonly corpus: string;
+  readonly contextSize: number;
+  readonly embedDim: number;
+  readonly hiddenSize: number;
+  readonly batchSize: number;
+  readonly learningRate: number;
+  readonly seed: number;
+  /** How many top softmax entries to report. */
+  readonly topK: number;
+  /** Regenerate the text sample every N steps. */
+  readonly sampleEvery: number;
+  readonly sampleLength: number;
+}
+
+export const DEFAULT_TRAINER_CONFIG: TrainerConfig = {
+  corpus: DEFAULT_CORPUS,
+  contextSize: 3,
+  embedDim: 6,
+  hiddenSize: 24,
+  batchSize: 32,
+  learningRate: 0.2,
+  seed: 1337,
+  topK: 8,
+  sampleEvery: 25,
+  sampleLength: 64,
+};
+
+const LOSS_EMA = 0.05;
+
+/**
+ * Owns the model, the data pipeline and the optimizer. Each call to `step()`
+ * performs exactly one minibatch SGD update; `snapshot()` packages the current
+ * state as telemetry. The trainer is time-agnostic: scheduling lives in
+ * `TrainingLoop`.
+ */
+export class Trainer {
+  readonly config: TrainerConfig;
+  readonly vocab: Vocabulary;
+  readonly model: CharModel;
+  learningRate: number;
+
+  private readonly data: Int32Array;
+  private readonly rng: Rng;
+  private readonly sampleRng: Rng;
+  private stepCount = 0;
+  private lastLoss: number;
+  private smoothed: number;
+  private sampleText = '';
+  /** Probe example (first item of the last batch). */
+  private probeContext: Int32Array;
+  private probeTarget = 0;
+
+  constructor(config: Partial<TrainerConfig> = {}) {
+    this.config = { ...DEFAULT_TRAINER_CONFIG, ...config };
+    const { corpus, contextSize, seed } = this.config;
+    if (corpus.length < 2) throw new Error('Corpus must contain at least 2 characters');
+    this.vocab = new Vocabulary(corpus);
+    this.data = this.vocab.encode(corpus);
+    this.rng = new Rng(seed);
+    this.sampleRng = new Rng(seed ^ 0x9e3779b9);
+    this.learningRate = this.config.learningRate;
+    this.model = new CharModel(
+      {
+        vocabSize: this.vocab.size,
+        contextSize,
+        embedDim: this.config.embedDim,
+        hiddenSize: this.config.hiddenSize,
+      },
+      this.rng,
+    );
+    this.probeContext = new Int32Array(contextSize);
+    this.fillExample(contextSize, this.probeContext, 0);
+    this.probeTarget = this.data[contextSize];
+    // Uniform-guess baseline so the EMA starts somewhere sensible.
+    this.lastLoss = Math.log(this.vocab.size);
+    this.smoothed = this.lastLoss;
+    this.sampleText = this.generate(this.config.sampleLength);
+  }
+
+  get step(): number {
+    return this.stepCount;
+  }
+
+  get loss(): number {
+    return this.lastLoss;
+  }
+
+  topology(): NetworkTopology {
+    const { contextSize: N, embedDim: E, hiddenSize: H } = this.config;
+    const V = this.vocab.size;
+    return {
+      vocab: this.vocab.tokens,
+      layers: [
+        { id: 'embed', label: `EMBED ${N}x${E}`, size: N * E, kind: 'input' },
+        { id: 'hidden', label: `TANH ${H}`, size: H, kind: 'hidden' },
+        { id: 'output', label: `SOFTMAX ${V}`, size: V, kind: 'output' },
+      ],
+      connections: [
+        { id: 'W1', fromLayer: 'embed', toLayer: 'hidden', rows: N * E, cols: H },
+        { id: 'W2', fromLayer: 'hidden', toLayer: 'output', rows: H, cols: V },
+      ],
+    };
+  }
+
+  /** Runs one minibatch SGD update and returns its loss. */
+  trainStep(): number {
+    const { contextSize: N, batchSize: B } = this.config;
+    const contexts = new Int32Array(B * N);
+    const targets = new Int32Array(B);
+    for (let b = 0; b < B; b++) {
+      const t = this.rng.int(this.data.length);
+      this.fillExample(t, contexts, b * N);
+      targets[b] = this.data[t];
+    }
+    this.probeContext = contexts.slice(0, N);
+    this.probeTarget = targets[0];
+
+    const loss = this.model.trainStep(contexts, targets, B, this.learningRate);
+    this.lastLoss = loss;
+    this.smoothed = this.stepCount === 0 ? loss : this.smoothed + LOSS_EMA * (loss - this.smoothed);
+    this.stepCount++;
+    if (this.stepCount % this.config.sampleEvery === 0) {
+      this.sampleText = this.generate(this.config.sampleLength);
+    }
+    return loss;
+  }
+
+  /** Packages the current model state as telemetry (allocates copies). */
+  snapshot(): TrainingSnapshot {
+    const cache = this.model.forward(this.probeContext, 1);
+    const V = this.vocab.size;
+    const ranked: TokenProbability[] = [];
+    for (let k = 0; k < V; k++) {
+      ranked.push({ token: this.vocab.tokens[k], index: k, probability: cache.probs[k] });
+    }
+    ranked.sort((a, b) => b.probability - a.probability);
+
+    const layers: LayerTelemetry[] = [
+      { id: 'embed', activations: cache.x },
+      { id: 'hidden', activations: cache.h },
+      { id: 'output', activations: cache.probs },
+    ];
+    const weights: WeightTelemetry[] = [weightStats('W1', this.model.W1), weightStats('W2', this.model.W2)];
+
+    return {
+      step: this.stepCount,
+      loss: this.lastLoss,
+      smoothedLoss: this.smoothed,
+      learningRate: this.learningRate,
+      batchSize: this.config.batchSize,
+      layers,
+      weights,
+      prediction: {
+        context: this.vocab.decode(this.probeContext),
+        target: this.vocab.tokens[this.probeTarget],
+        targetProbability: cache.probs[this.probeTarget],
+        topK: ranked.slice(0, this.config.topK),
+      },
+      sample: this.sampleText,
+    };
+  }
+
+  /** Autoregressively samples `length` characters from the model. */
+  generate(length: number): string {
+    const N = this.config.contextSize;
+    const ctx = new Int32Array(N);
+    this.fillExample(0, ctx, 0);
+    const out: number[] = [];
+    for (let i = 0; i < length; i++) {
+      const { probs } = this.model.forward(ctx, 1);
+      let r = this.sampleRng.next();
+      let next = probs.length - 1;
+      for (let k = 0; k < probs.length; k++) {
+        r -= probs[k];
+        if (r <= 0) {
+          next = k;
+          break;
+        }
+      }
+      out.push(next);
+      ctx.copyWithin(0, 1);
+      ctx[N - 1] = next;
+    }
+    return this.vocab.decode(out);
+  }
+
+  /** Writes the N tokens preceding position `t` (space-padded) into `dst` at `offset`. */
+  private fillExample(t: number, dst: Int32Array, offset: number): void {
+    const N = this.config.contextSize;
+    const pad = this.vocab.encode(' ')[0] ?? 0;
+    for (let n = 0; n < N; n++) {
+      const src = t - N + n;
+      dst[offset + n] = src >= 0 ? this.data[src] : pad;
+    }
+  }
+}
+
+function weightStats(id: string, w: Float32Array): WeightTelemetry {
+  let sum = 0;
+  let max = 0;
+  for (let i = 0; i < w.length; i++) {
+    const a = Math.abs(w[i]);
+    sum += a;
+    if (a > max) max = a;
+  }
+  return { id, values: w.slice(), meanAbs: sum / w.length, maxAbs: max };
+}

@@ -1,0 +1,95 @@
+/**
+ * Composition root: wires the training loop -> telemetry store -> (scene, HUD).
+ *
+ *   TrainingLoop ──publish──▶ TelemetryStore ──events──▶ SceneController
+ *        ▲                                       └─────▶ Hud
+ *        └──────────────── HudActions ◀────────────────────┘
+ *
+ * Modules never import each other directly except through `telemetry/types`,
+ * which keeps them individually replaceable.
+ *
+ * EXTENSION POINT (Antigravity): this file is the only place that knows about
+ * concrete implementations; swap any of them (e.g. a worker-backed trainer or
+ * a remote telemetry source) here.
+ */
+import './style.css';
+import { Hud, type HudActions } from './hud';
+import { MAX_LEARNING_RATE, MAX_STEPS_PER_TICK, MIN_LEARNING_RATE, TrainingLoop } from './model';
+import { DEFAULT_VIEW_OPTIONS, SceneController } from './scene';
+import { TelemetryStore } from './telemetry';
+
+const app = document.querySelector<HTMLDivElement>('#app');
+if (!app) throw new Error('#app container missing');
+
+const viewport = document.createElement('div');
+viewport.className = 'viewport';
+const hudRoot = document.createElement('div');
+app.replaceChildren(viewport, hudRoot);
+
+const store = new TelemetryStore();
+const scene = new SceneController(viewport);
+
+// `loop` is created after subscribers are attached so they receive the
+// initial topology/snapshot; actions are only invoked after that.
+let loop: TrainingLoop | null = null;
+const actions: HudActions = {
+  togglePlay: () => loop?.toggle(),
+  step: () => loop?.stepOnce(),
+  reset: () => loop?.reset(),
+  setLearningRate: (lr) => loop?.setLearningRate(lr),
+  setStepsPerTick: (n) => loop?.setStepsPerTick(n),
+  setView: (preset) => scene.setView(preset),
+  setOption: (key, value) => scene.setOption(key, value),
+};
+
+const hud = new Hud(
+  hudRoot,
+  actions,
+  {
+    minLearningRate: MIN_LEARNING_RATE,
+    maxLearningRate: MAX_LEARNING_RATE,
+    maxStepsPerTick: MAX_STEPS_PER_TICK,
+  },
+  DEFAULT_VIEW_OPTIONS,
+);
+
+const unsubscribe = store.subscribe((event, state) => {
+  switch (event.type) {
+    case 'topology':
+      scene.setTopology(event.topology);
+      break;
+    case 'snapshot':
+      scene.applySnapshot(event.snapshot);
+      break;
+    case 'reset':
+      scene.clearTransient();
+      break;
+    case 'status':
+      break;
+  }
+  hud.render(event, state);
+});
+
+loop = new TrainingLoop(store);
+loop.play();
+
+let last = performance.now();
+let rafId = requestAnimationFrame(function frame(now: number) {
+  const dt = Math.min(0.1, Math.max(0, (now - last) / 1000));
+  last = now;
+  loop?.tick();
+  scene.update(dt);
+  scene.render();
+  rafId = requestAnimationFrame(frame);
+});
+
+// Clean teardown so Vite HMR doesn't leak WebGL contexts or listeners.
+if (import.meta.hot) {
+  import.meta.hot.dispose(() => {
+    cancelAnimationFrame(rafId);
+    unsubscribe();
+    loop?.pause();
+    hud.dispose();
+    scene.dispose();
+  });
+}
