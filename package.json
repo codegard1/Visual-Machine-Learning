@@ -4,17 +4,20 @@
   "version": "0.0.0",
   "type": "module",
   "scripts": {
-    "dev": "vite",
+    "dev": "vite --host",
     "build": "npm run typecheck && vite build",
     "preview": "vite preview",
     "typecheck": "tsc && tsc -p tsconfig.node.json",
     "test": "vitest run",
+    "test:e2e": "playwright test",
+    "test:e2e:update": "playwright test --update-snapshots",
     "db:init": "tsx scripts/db-init.ts",
     "db:export": "tsx scripts/db-export.ts",
     "db:import": "tsx scripts/db-import.ts",
     "db:verify": "tsx scripts/db-verify.ts"
   },
   "devDependencies": {
+    "@playwright/test": "^1.65.1",
     "@types/better-sqlite3": "^9.6.0",
     "@types/node": "^26.6.11",
     "@types/three": "^0.187.0",
@@ -27,5 +30,9 @@
     "better-sqlite3": "^13.2.0",
     "three": "^0.187.0"
   },
-  "description": "Real-time isometric 3D telemetry dashboard for a tiny character-level language model, in a 1980s CAD workstation aesthetic."
+  "description": "Real-time isometric 3D telemetry dashboard for a tiny character-level language model, in a 1980s CAD workstation aesthetic.",
+  "allowScripts": {
+    "better-sqlite3@13.2.0": true,
+    "esbuild@0.28.2": true
+  }
 }

@@ -1,0 +1,65 @@
+import { expect, test } from '@playwright/test';
+import { openWorkbench } from './helpers/workbench';
+
+test.describe('Isolated Visualization Workbench (?bench=)', () => {
+  test('cad-stage renders cleanly with WebGL and matches golden screenshot', async ({ page }) => {
+    const wb = await openWorkbench(page, { bench: 'cad-stage', view: 'iso' });
+    const stats = await wb.getStats();
+    expect(stats.drawCalls).toBeGreaterThan(0);
+    expect(stats.geometries).toBeGreaterThan(0);
+
+    await expect(page).toHaveScreenshot('cad-stage-iso.png', {
+      maxDiffPixelRatio: 0.01,
+      mask: [page.locator('[data-stat="fps"]')],
+    });
+    wb.assertNoErrors();
+  });
+
+  test('network-view renders deterministically, cleans up GPU memory on fixture switch, and matches golden screenshot', async ({
+    page,
+  }) => {
+    const wb = await openWorkbench(page, {
+      bench: 'network-view',
+      fixture: 'tiny',
+      step: 5,
+      view: 'iso',
+    });
+
+    const baseline = await wb.getStats();
+    expect(baseline.drawCalls).toBeGreaterThan(0);
+
+    // Switch to wide and back to tiny; geometry & texture counts must return to baseline.
+    await wb.setFixture('wide');
+    const wideStats = await wb.getStats();
+    expect(wideStats.geometries).toBeGreaterThanOrEqual(baseline.geometries);
+
+    await wb.setFixture('tiny');
+    await wb.setStep(5);
+    const afterStats = await wb.getStats();
+    expect(afterStats.geometries).toBe(baseline.geometries);
+    expect(afterStats.textures).toBe(baseline.textures);
+
+    await expect(page).toHaveScreenshot('network-view-tiny-step5.png', {
+      maxDiffPixelRatio: 0.01,
+      mask: [page.locator('[data-stat="fps"]')],
+    });
+    wb.assertNoErrors();
+  });
+
+  test('hud-sparkline renders isolated 2D canvas widget and matches golden screenshot', async ({
+    page,
+  }) => {
+    const wb = await openWorkbench(page, {
+      bench: 'hud-sparkline',
+      fixture: 'smooth-decay',
+      step: 10,
+      view: 'iso',
+    });
+
+    await expect(page).toHaveScreenshot('hud-sparkline-step10.png', {
+      maxDiffPixelRatio: 0.01,
+      mask: [page.locator('[data-stat="fps"]')],
+    });
+    wb.assertNoErrors();
+  });
+});

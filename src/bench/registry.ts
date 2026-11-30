@@ -1,0 +1,201 @@
+import {
+  createNetworkFixture,
+  type FixtureSequence,
+  type NetworkFixturePreset,
+} from '../fixtures';
+import { Sparkline } from '../hud/sparkline';
+import { NetworkView } from '../scene/networkView';
+import type { SceneController } from '../scene/sceneController';
+import type { NetworkPayload } from '../telemetry/types';
+
+export interface BenchFixtureOption {
+  readonly id: string;
+  readonly label: string;
+}
+
+export interface BenchMountContext {
+  readonly scene: SceneController;
+  readonly stageOverlay: HTMLElement;
+  readonly initialFixtureId?: string;
+}
+
+export interface BenchInstance {
+  readonly stepCount: number;
+  readonly fixtures: readonly BenchFixtureOption[];
+  readonly activeFixtureId: string;
+  setFixture(fixtureId: string): void;
+  applyStep(step: number): void;
+  dispose(): void;
+}
+
+export interface BenchEntry {
+  readonly id: string;
+  readonly label: string;
+  mount(ctx: BenchMountContext): BenchInstance;
+}
+
+const NETWORK_PRESETS: readonly { readonly id: NetworkFixturePreset; readonly label: string }[] = [
+  { id: 'tiny', label: 'Tiny (6 -> 8 -> 8)' },
+  { id: 'default', label: 'Default (18 -> 24 -> 28)' },
+  { id: 'wide', label: 'Wide (24 -> 48 -> 28)' },
+  { id: 'deep', label: 'Deep (5 layers)' },
+];
+
+function createCadStageBench(): BenchEntry {
+  return {
+    id: 'cad-stage',
+    label: 'CAD Stage (Grid & Rig)',
+    mount(ctx) {
+      ctx.scene.mountScene(null);
+      return {
+        stepCount: 1,
+        fixtures: [{ id: 'default', label: 'Default CAD Grid (20x40x8)' }],
+        activeFixtureId: 'default',
+        setFixture() {
+          // Single static stage fixture.
+        },
+        applyStep() {
+          // Static geometry.
+        },
+        dispose() {
+          ctx.scene.mountScene(null);
+        },
+      };
+    },
+  };
+}
+
+function createNetworkViewBench(): BenchEntry {
+  return {
+    id: 'network-view',
+    label: 'NetworkView (3D MLP Panels)',
+    mount(ctx) {
+      let currentPreset: NetworkFixturePreset = NETWORK_PRESETS.some(
+        (p) => p.id === ctx.initialFixtureId,
+      )
+        ? (ctx.initialFixtureId as NetworkFixturePreset)
+        : 'tiny';
+      let seq: FixtureSequence<NetworkPayload> = createNetworkFixture(currentPreset);
+      let view: NetworkView | null = null;
+
+      const rebuild = (preset: NetworkFixturePreset): void => {
+        currentPreset = preset;
+        seq = createNetworkFixture(preset);
+        const first = seq.getStep(0);
+        view = new NetworkView(first.topology);
+        ctx.scene.mountScene(view);
+        view.apply(first);
+        view.update(0.5);
+      };
+
+      rebuild(currentPreset);
+
+      return {
+        get stepCount() {
+          return seq.stepCount;
+        },
+        fixtures: NETWORK_PRESETS,
+        get activeFixtureId() {
+          return currentPreset;
+        },
+        setFixture(fixtureId) {
+          const next = NETWORK_PRESETS.find((p) => p.id === fixtureId)?.id ?? 'tiny';
+          rebuild(next);
+        },
+        applyStep(step) {
+          if (!view) return;
+          view.apply(seq.getStep(step));
+          view.update(0.5);
+        },
+        dispose() {
+          ctx.scene.mountScene(null);
+          view = null;
+        },
+      };
+    },
+  };
+}
+
+function buildSparklineSeries(fixtureId: string): number[] {
+  const len = 30;
+  const values: number[] = [];
+  for (let i = 0; i < len; i++) {
+    const t = i / (len - 1);
+    if (fixtureId === 'noisy-oscillation') {
+      values.push(3.2 * Math.exp(-2.2 * t) + 0.35 + 0.25 * Math.sin(i * 1.4));
+    } else {
+      values.push(3.4 * Math.exp(-3.0 * t) + 0.28 + 0.04 * Math.cos(i * 0.9));
+    }
+  }
+  return values;
+}
+
+function createSparklineBench(): BenchEntry {
+  const fixtures: readonly BenchFixtureOption[] = [
+    { id: 'smooth-decay', label: 'Smooth Exponential Decay' },
+    { id: 'noisy-oscillation', label: 'Noisy Minibatch Oscillation' },
+  ];
+
+  return {
+    id: 'hud-sparkline',
+    label: 'HUD Sparkline (2D Canvas)',
+    mount(ctx) {
+      ctx.scene.mountScene(null);
+      let activeId = fixtures.some((f) => f.id === ctx.initialFixtureId)
+        ? (ctx.initialFixtureId as string)
+        : fixtures[0].id;
+      let series = buildSparklineSeries(activeId);
+
+      const panel = document.createElement('section');
+      panel.className = 'panel bench-widget-card';
+      const title = document.createElement('h2');
+      title.textContent = 'ISOLATED // SPARKLINE';
+      const canvas = document.createElement('canvas');
+      canvas.className = 'sparkline bench-sparkline';
+      const meta = document.createElement('div');
+      meta.className = 'bench-widget-meta';
+      panel.append(title, canvas, meta);
+      ctx.stageOverlay.replaceChildren(panel);
+
+      const sparkline = new Sparkline(canvas);
+
+      const renderStep = (step: number): void => {
+        const count = Math.max(2, Math.min(series.length, Math.trunc(step) + 2));
+        const slice = series.slice(0, count);
+        sparkline.draw(slice);
+        meta.textContent = `SAMPLES: ${count}/${series.length}  LAST: ${slice[slice.length - 1].toFixed(3)}`;
+      };
+
+      renderStep(0);
+
+      return {
+        stepCount: series.length - 1,
+        fixtures,
+        get activeFixtureId() {
+          return activeId;
+        },
+        setFixture(fixtureId) {
+          activeId = fixtures.some((f) => f.id === fixtureId) ? fixtureId : fixtures[0].id;
+          series = buildSparklineSeries(activeId);
+          renderStep(0);
+        },
+        applyStep(step) {
+          renderStep(step);
+        },
+        dispose() {
+          ctx.stageOverlay.replaceChildren();
+        },
+      };
+    },
+  };
+}
+
+export const BENCH_REGISTRY: readonly BenchEntry[] = [
+  createCadStageBench(),
+  createNetworkViewBench(),
+  createSparklineBench(),
+];
+
+export function getBenchEntry(id: string): BenchEntry {
+  return BENCH_REGISTRY.find((entry) => entry.id === id) ?? BENCH_REGISTRY[0];
+}

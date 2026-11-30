@@ -18,7 +18,7 @@ import {
   StorageNotFoundError,
   validateConfig,
   validateTopPredictions,
-} from './serialization';
+} from './serialization.ts';
 import type {
   CheckpointRecord,
   CreateCheckpointInput,

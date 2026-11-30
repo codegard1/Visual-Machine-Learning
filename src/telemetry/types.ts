@@ -109,3 +109,165 @@ export type TelemetryEvent =
   | { readonly type: 'snapshot'; readonly snapshot: TrainingSnapshot }
   | { readonly type: 'status'; readonly status: TrainingStatus }
   | { readonly type: 'reset' };
+
+// ---------------------------------------------------------------------------
+// Multi-algorithm & visualization isolation contracts (Epic 1 / #3)
+// ---------------------------------------------------------------------------
+
+export type AlgorithmWave = 0 | 1 | 2 | 3 | 4;
+
+export type AlgorithmCategory =
+  | 'language'
+  | 'optimization'
+  | 'classification'
+  | 'clustering'
+  | 'dimensionality'
+  | 'reinforcement';
+
+export type VisualizationKind =
+  | 'network'
+  | 'loss-surface'
+  | 'point-cloud'
+  | 'attention-arc'
+  | 'matrix-heatmap'
+  | 'gridworld';
+
+export type HyperparameterSpec =
+  | {
+      readonly kind: 'number';
+      readonly key: string;
+      readonly label: string;
+      readonly min: number;
+      readonly max: number;
+      readonly step: number;
+      readonly defaultValue: number;
+      readonly logScale?: boolean;
+    }
+  | {
+      readonly kind: 'select';
+      readonly key: string;
+      readonly label: string;
+      readonly options: readonly { readonly value: string; readonly label: string }[];
+      readonly defaultValue: string;
+    }
+  | {
+      readonly kind: 'boolean';
+      readonly key: string;
+      readonly label: string;
+      readonly defaultValue: boolean;
+    };
+
+export type HyperparameterValue = number | string | boolean;
+
+export interface AlgorithmDescriptor {
+  readonly id: string;
+  readonly name: string;
+  readonly shortName: string;
+  readonly wave: AlgorithmWave;
+  readonly category: AlgorithmCategory;
+  readonly description: string;
+  readonly supportedViews: readonly VisualizationKind[];
+  readonly hyperparameters: readonly HyperparameterSpec[];
+  readonly defaultHyperparams: Readonly<Record<string, HyperparameterValue>>;
+}
+
+export type PaletteColorKey = 'phosphor' | 'amber' | 'cyan' | 'magenta' | 'frame' | 'dim';
+
+export interface NetworkPayload {
+  readonly kind: 'network';
+  readonly topology: NetworkTopology;
+  readonly snapshot: TrainingSnapshot;
+}
+
+export interface OptimizerTrajectory {
+  readonly id: string;
+  readonly label: string;
+  readonly colorKey: PaletteColorKey;
+  /** Packed (x, y, z) trajectory vertices in world coordinates. */
+  readonly points: Float32Array;
+  readonly currentLoss: number;
+  readonly gradNorm: number;
+}
+
+export interface LossSurfacePayload {
+  readonly kind: 'loss-surface';
+  readonly step: number;
+  readonly gridWidth: number;
+  readonly gridDepth: number;
+  readonly xRange: readonly [number, number];
+  readonly zRange: readonly [number, number];
+  /** Row-major (gridDepth x gridWidth) surface heights. */
+  readonly heights: Float32Array;
+  readonly trajectories: readonly OptimizerTrajectory[];
+}
+
+export interface EllipsoidDescriptor {
+  readonly center: readonly [number, number, number];
+  readonly axes: readonly [number, number, number];
+  readonly colorKey: PaletteColorKey;
+}
+
+export interface PointCloudPayload {
+  readonly kind: 'point-cloud';
+  readonly step: number;
+  /** Packed (x, y, z) coordinates for N points. */
+  readonly positions: Float32Array;
+  /** Integer class/cluster label per point (length N; -1 for noise). */
+  readonly labels: Int32Array;
+  readonly highlighted?: readonly number[];
+  /** Packed (x, y, z) centroid coordinates for K clusters. */
+  readonly centroids?: Float32Array;
+  /** Cluster index per point for centroid tether lines. */
+  readonly assignments?: Int32Array;
+  /** Packed (x, y, z) principal direction vectors from origin. */
+  readonly eigenvectors?: Float32Array;
+  readonly planeNormal?: readonly [number, number, number];
+  readonly planeOffset?: number;
+  readonly ellipsoids?: readonly EllipsoidDescriptor[];
+}
+
+export interface AttentionArcPayload {
+  readonly kind: 'attention-arc';
+  readonly step: number;
+  readonly tokens: readonly string[];
+  readonly headCount: number;
+  readonly activeHead: number;
+  /** Packed (headCount x tokens.length x tokens.length) row-major attention weights. */
+  readonly weights: Float32Array;
+}
+
+export interface MatrixHeatmapPayload {
+  readonly kind: 'matrix-heatmap';
+  readonly step: number;
+  readonly label: string;
+  readonly rows: number;
+  readonly cols: number;
+  /** Row-major (rows x cols) matrix values. */
+  readonly values: Float32Array;
+  readonly rowLabels?: readonly string[];
+  readonly colLabels?: readonly string[];
+}
+
+export interface GridWorldPayload {
+  readonly kind: 'gridworld';
+  readonly step: number;
+  readonly rows: number;
+  readonly cols: number;
+  /** Row-major (rows x cols) state values V(s). */
+  readonly values: Float32Array;
+  /** Row-major (rows x cols) greedy action index: 0=N, 1=E, 2=S, 3=W, -1=none. */
+  readonly policy: Int8Array;
+  /** Row-major (rows x cols) wall flags (1=wall, 0=open). */
+  readonly walls: Uint8Array;
+  readonly goalIndex: number;
+  /** Ordered sequence of visited cell indices in the current episode trace. */
+  readonly agentPath: readonly number[];
+}
+
+export type VisualizationPayload =
+  | NetworkPayload
+  | LossSurfacePayload
+  | PointCloudPayload
+  | AttentionArcPayload
+  | MatrixHeatmapPayload
+  | GridWorldPayload;
