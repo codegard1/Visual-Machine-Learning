@@ -195,4 +195,26 @@ test.describe('Isolated Visualization Workbench (?bench=)', () => {
     });
     wb.assertNoErrors();
   });
+
+  test('hud-widgets renders modular CAD widgets, handles interactions, and matches golden screenshot', async ({
+    page,
+  }) => {
+    const wb = await openWorkbench(page, {
+      bench: 'hud-widgets',
+      step: 10,
+      view: 'iso',
+    });
+
+    await expect(page.locator('button[data-algo-id="gd-optimizers"]')).toHaveClass(/active/);
+    await page.click('button[data-algo-id="char-mlp"]');
+    await expect(page.locator('button[data-algo-id="char-mlp"]')).toHaveClass(/active/);
+    await page.click('button[data-algo-id="gd-optimizers"]');
+    await expect(page.locator('button[data-algo-id="gd-optimizers"]')).toHaveClass(/active/);
+
+    await expect(page).toHaveScreenshot('hud-widgets-step10.png', {
+      maxDiffPixelRatio: 0.01,
+      mask: [page.locator('[data-stat="fps"]')],
+    });
+    wb.assertNoErrors();
+  });
 });

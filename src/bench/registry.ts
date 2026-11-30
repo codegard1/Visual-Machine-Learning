@@ -1,5 +1,6 @@
 import {
   createAttentionFixture,
+  createExportedRunFixture,
   createGridWorldFixture,
   createLossSurfaceFixture,
   createMatrixHeatmapFixture,
@@ -11,6 +12,9 @@ import {
   type NetworkFixturePreset,
   type PointCloudPreset,
 } from '../fixtures';
+import { AlgorithmPicker } from '../hud/algorithmPicker';
+import { HyperparamForm } from '../hud/hyperparamForm';
+import { RunScrubber } from '../hud/runScrubber';
 import { Sparkline } from '../hud/sparkline';
 import { AttentionArcView } from '../scene/attentionArcView';
 import { GridWorldView } from '../scene/gridWorldView';
@@ -20,8 +24,10 @@ import { NetworkView } from '../scene/networkView';
 import { PointCloudView } from '../scene/pointCloudView';
 import type { SceneController } from '../scene/sceneController';
 import type {
+  AlgorithmDescriptor,
   AttentionArcPayload,
   GridWorldPayload,
+  HyperparameterValue,
   LossSurfacePayload,
   MatrixHeatmapPayload,
   NetworkPayload,
@@ -407,6 +413,173 @@ function createGridWorldBench(): BenchEntry {
   };
 }
 
+const SAMPLE_WIDGET_ALGORITHMS: readonly AlgorithmDescriptor[] = [
+  {
+    id: 'char-mlp',
+    name: 'Character-Level MLP LM',
+    shortName: 'CHAR-MLP',
+    wave: 0,
+    category: 'language',
+    description: 'Wave 0: 3-char context -> embedding -> 24 tanh -> softmax.',
+    supportedViews: ['network'],
+    hyperparameters: [
+      { kind: 'number', key: 'lr', label: 'LR', min: 0.001, max: 2, step: 0.01, defaultValue: 0.2, logScale: true },
+      { kind: 'number', key: 'hidden', label: 'HIDDEN', min: 8, max: 64, step: 8, defaultValue: 24 },
+    ],
+    defaultHyperparams: { lr: 0.2, hidden: 24 },
+  },
+  {
+    id: 'gd-optimizers',
+    name: 'Gradient Descent Optimizers',
+    shortName: 'OPT-SURFACE',
+    wave: 1,
+    category: 'optimization',
+    description: 'Wave 1: Compare SGD, Momentum, RMSProp, and Adam on 3D surfaces.',
+    supportedViews: ['loss-surface'],
+    hyperparameters: [
+      { kind: 'number', key: 'lr', label: 'LR', min: 0.01, max: 1, step: 0.01, defaultValue: 0.14 },
+      {
+        kind: 'select',
+        key: 'surface',
+        label: 'SURFACE',
+        options: [
+          { value: 'quadratic', label: 'Quadratic Bowl' },
+          { value: 'saddle', label: 'Hyperbolic Saddle' },
+          { value: 'rosenbrock', label: 'Rosenbrock Valley' },
+        ],
+        defaultValue: 'quadratic',
+      },
+      { kind: 'boolean', key: 'contours', label: 'CONTOURS', defaultValue: true },
+    ],
+    defaultHyperparams: { lr: 0.14, surface: 'quadratic', contours: true },
+  },
+  {
+    id: 'gmm-em',
+    name: 'K-Means & Gaussian Mixture Models',
+    shortName: 'GMM / EM',
+    wave: 1,
+    category: 'clustering',
+    description: 'Wave 1: Centroid tethers and wireframe covariance ellipsoids.',
+    supportedViews: ['point-cloud'],
+    hyperparameters: [
+      { kind: 'number', key: 'clusters', label: 'CLUSTERS', min: 2, max: 6, step: 1, defaultValue: 3 },
+      { kind: 'boolean', key: 'ellipsoids', label: 'ELLIPSOIDS', defaultValue: true },
+    ],
+    defaultHyperparams: { clusters: 3, ellipsoids: true },
+  },
+];
+
+function createHudWidgetsBench(): BenchEntry {
+  return {
+    id: 'hud-widgets',
+    label: 'HUD Widgets (Modular Suite)',
+    mount(ctx) {
+      ctx.scene.mountScene(null);
+      const runPayload = createExportedRunFixture(1337);
+      const lossSeries = buildSparklineSeries('smooth-decay');
+
+      const stack = document.createElement('div');
+      stack.className = 'hud-widget-stack';
+      const pickerEl = document.createElement('section');
+      const paramsEl = document.createElement('section');
+      const scrubberEl = document.createElement('section');
+      const sparkEl = document.createElement('section');
+      sparkEl.className = 'panel';
+      const sparkTitle = document.createElement('h2');
+      sparkTitle.textContent = 'TRACE // SPARKLINE';
+      const sparkCanvas = document.createElement('canvas');
+      sparkCanvas.className = 'sparkline bench-sparkline';
+      sparkEl.append(sparkTitle, sparkCanvas);
+
+      stack.append(pickerEl, paramsEl, scrubberEl, sparkEl);
+      ctx.stageOverlay.replaceChildren(stack);
+
+      let activeAlgoId = 'gd-optimizers';
+      const paramValues: Record<string, Record<string, HyperparameterValue>> = {};
+      for (const algo of SAMPLE_WIDGET_ALGORITHMS) {
+        paramValues[algo.id] = { ...algo.defaultHyperparams };
+      }
+      let activeCkptIdx = 0;
+
+      const syncAll = (): void => {
+        const activeAlgo =
+          SAMPLE_WIDGET_ALGORITHMS.find((a) => a.id === activeAlgoId) ?? SAMPLE_WIDGET_ALGORITHMS[0];
+        picker.render({ algorithms: SAMPLE_WIDGET_ALGORITHMS, activeId: activeAlgo.id });
+        form.render({ specs: activeAlgo.hyperparameters, values: paramValues[activeAlgo.id] });
+        scrubber.render({
+          runs: [
+            { id: runPayload.run.id, name: runPayload.run.name, stepCount: 10 },
+            { id: 'wave1-surface-run', name: 'Wave 1 Quadratic Run', stepCount: 40 },
+          ],
+          activeRunId: runPayload.run.id,
+          checkpoints: runPayload.checkpoints.map((c) => ({ step: c.step, loss: c.loss })),
+          activeIndex: activeCkptIdx,
+          liveMode: false,
+        });
+      };
+
+      const picker = new AlgorithmPicker(pickerEl, {
+        onSelect(id) {
+          activeAlgoId = id;
+          syncAll();
+        },
+      });
+      const form = new HyperparamForm(paramsEl, {
+        onChange(key, value) {
+          paramValues[activeAlgoId][key] = value;
+          syncAll();
+        },
+      });
+      const scrubber = new RunScrubber(scrubberEl, {
+        onSelectRun() {
+          syncAll();
+        },
+        onScrubIndex(index) {
+          activeCkptIdx = index;
+          syncAll();
+        },
+        onSaveCheckpoint() {
+          // No-op in isolated bench.
+        },
+        onExportJson() {
+          // No-op in isolated bench.
+        },
+        onImportJson() {
+          // No-op in isolated bench.
+        },
+      });
+      const sparkline = new Sparkline(sparkCanvas);
+
+      const renderStep = (step: number): void => {
+        const count = Math.max(2, Math.min(lossSeries.length, Math.trunc(step) + 2));
+        sparkline.draw(lossSeries.slice(0, count));
+        activeCkptIdx = Math.min(runPayload.checkpoints.length - 1, Math.floor(step / 10));
+        syncAll();
+      };
+
+      renderStep(0);
+
+      return {
+        stepCount: lossSeries.length - 1,
+        fixtures: [{ id: 'default', label: 'Wave 0/1 Widgets + Synthetic Run' }],
+        activeFixtureId: 'default',
+        setFixture() {
+          // Single composite widget fixture.
+        },
+        applyStep(step) {
+          renderStep(step);
+        },
+        dispose() {
+          picker.dispose();
+          form.dispose();
+          scrubber.dispose();
+          ctx.stageOverlay.replaceChildren();
+        },
+      };
+    },
+  };
+}
+
 export const BENCH_REGISTRY: readonly BenchEntry[] = [
   createCadStageBench(),
   createNetworkViewBench(),
@@ -416,6 +589,7 @@ export const BENCH_REGISTRY: readonly BenchEntry[] = [
   createMatrixHeatmapBench(),
   createGridWorldBench(),
   createSparklineBench(),
+  createHudWidgetsBench(),
 ];
 
 export function getBenchEntry(id: string): BenchEntry {
