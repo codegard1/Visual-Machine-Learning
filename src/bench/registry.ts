@@ -1,15 +1,18 @@
 import {
   createLossSurfaceFixture,
   createNetworkFixture,
+  createPointCloudFixture,
   type FixtureSequence,
   type LossSurfacePreset,
   type NetworkFixturePreset,
+  type PointCloudPreset,
 } from '../fixtures';
 import { Sparkline } from '../hud/sparkline';
 import { LossSurfaceView } from '../scene/lossSurfaceView';
 import { NetworkView } from '../scene/networkView';
+import { PointCloudView } from '../scene/pointCloudView';
 import type { SceneController } from '../scene/sceneController';
-import type { LossSurfacePayload, NetworkPayload } from '../telemetry/types';
+import type { LossSurfacePayload, NetworkPayload, PointCloudPayload } from '../telemetry/types';
 
 export interface BenchFixtureOption {
   readonly id: string;
@@ -239,10 +242,58 @@ function createLossSurfaceBench(): BenchEntry {
   };
 }
 
+const POINT_CLOUD_PRESETS: readonly { readonly id: PointCloudPreset; readonly label: string }[] = [
+  { id: 'blobs', label: '3-Class Blobs + Plane' },
+  { id: 'moons', label: '2-Class Moons' },
+  { id: 'pca-3d', label: '3D Cloud + PCA Basis' },
+  { id: 'gmm-clusters', label: 'GMM + Covariance Ellipsoids' },
+];
+
+function createPointCloudBench(): BenchEntry {
+  return {
+    id: 'point-cloud',
+    label: 'PointCloudView (Wave 1 Geometry)',
+    mount(ctx) {
+      let currentPreset: PointCloudPreset = POINT_CLOUD_PRESETS.some(
+        (p) => p.id === ctx.initialFixtureId,
+      )
+        ? (ctx.initialFixtureId as PointCloudPreset)
+        : 'gmm-clusters';
+      let seq: FixtureSequence<PointCloudPayload> = createPointCloudFixture(currentPreset);
+      const view = new PointCloudView();
+      ctx.scene.mountScene(view);
+      view.apply(seq.getStep(0));
+
+      return {
+        get stepCount() {
+          return seq.stepCount;
+        },
+        fixtures: POINT_CLOUD_PRESETS,
+        get activeFixtureId() {
+          return currentPreset;
+        },
+        setFixture(fixtureId) {
+          currentPreset =
+            POINT_CLOUD_PRESETS.find((p) => p.id === fixtureId)?.id ?? 'gmm-clusters';
+          seq = createPointCloudFixture(currentPreset);
+          view.apply(seq.getStep(0));
+        },
+        applyStep(step) {
+          view.apply(seq.getStep(step));
+        },
+        dispose() {
+          ctx.scene.mountScene(null);
+        },
+      };
+    },
+  };
+}
+
 export const BENCH_REGISTRY: readonly BenchEntry[] = [
   createCadStageBench(),
   createNetworkViewBench(),
   createLossSurfaceBench(),
+  createPointCloudBench(),
   createSparklineBench(),
 ];
 

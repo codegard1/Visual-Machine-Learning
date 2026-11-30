@@ -99,4 +99,34 @@ test.describe('Isolated Visualization Workbench (?bench=)', () => {
     });
     wb.assertNoErrors();
   });
+
+  test('point-cloud renders Wave 1 clusters + ellipsoids, cleans GPU memory on switch, and matches golden screenshot', async ({
+    page,
+  }) => {
+    const wb = await openWorkbench(page, {
+      bench: 'point-cloud',
+      fixture: 'gmm-clusters',
+      step: 12,
+      view: 'iso',
+    });
+
+    const baseline = await wb.getStats();
+    expect(baseline.drawCalls).toBeGreaterThan(0);
+
+    await wb.setFixture('blobs');
+    await wb.setStep(12);
+    await wb.setFixture('pca-3d');
+    await wb.setStep(12);
+    await wb.setFixture('gmm-clusters');
+    await wb.setStep(12);
+    const afterStats = await wb.getStats();
+    expect(afterStats.geometries).toBe(baseline.geometries);
+    expect(afterStats.textures).toBe(baseline.textures);
+
+    await expect(page).toHaveScreenshot('point-cloud-gmm-step12.png', {
+      maxDiffPixelRatio: 0.01,
+      mask: [page.locator('[data-stat="fps"]')],
+    });
+    wb.assertNoErrors();
+  });
 });
