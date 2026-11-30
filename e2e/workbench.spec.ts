@@ -129,4 +129,51 @@ test.describe('Isolated Visualization Workbench (?bench=)', () => {
     });
     wb.assertNoErrors();
   });
+
+  test('attention-arc renders causal token arcs + pulses and matches golden screenshot', async ({
+    page,
+  }) => {
+    const wb = await openWorkbench(page, {
+      bench: 'attention-arc',
+      step: 4,
+      view: 'iso',
+    });
+
+    const stats = await wb.getStats();
+    expect(stats.drawCalls).toBeGreaterThan(0);
+
+    await expect(page).toHaveScreenshot('attention-arc-step4.png', {
+      maxDiffPixelRatio: 0.01,
+      mask: [page.locator('[data-stat="fps"]')],
+    });
+    wb.assertNoErrors();
+  });
+
+  test('matrix-heatmap renders 3D tiles, cleans GPU memory on switch, and matches golden screenshot', async ({
+    page,
+  }) => {
+    const wb = await openWorkbench(page, {
+      bench: 'matrix-heatmap',
+      fixture: 'confusion',
+      step: 10,
+      view: 'iso',
+    });
+
+    const baseline = await wb.getStats();
+    expect(baseline.drawCalls).toBeGreaterThan(0);
+
+    await wb.setFixture('attention');
+    await wb.setStep(4);
+    await wb.setFixture('confusion');
+    await wb.setStep(10);
+    const afterStats = await wb.getStats();
+    expect(afterStats.geometries).toBe(baseline.geometries);
+    expect(afterStats.textures).toBe(baseline.textures);
+
+    await expect(page).toHaveScreenshot('matrix-heatmap-confusion-step10.png', {
+      maxDiffPixelRatio: 0.01,
+      mask: [page.locator('[data-stat="fps"]')],
+    });
+    wb.assertNoErrors();
+  });
 });

@@ -1,18 +1,29 @@
 import {
+  createAttentionFixture,
   createLossSurfaceFixture,
+  createMatrixHeatmapFixture,
   createNetworkFixture,
   createPointCloudFixture,
   type FixtureSequence,
   type LossSurfacePreset,
+  type MatrixHeatmapPreset,
   type NetworkFixturePreset,
   type PointCloudPreset,
 } from '../fixtures';
 import { Sparkline } from '../hud/sparkline';
+import { AttentionArcView } from '../scene/attentionArcView';
 import { LossSurfaceView } from '../scene/lossSurfaceView';
+import { MatrixHeatmapView } from '../scene/matrixHeatmapView';
 import { NetworkView } from '../scene/networkView';
 import { PointCloudView } from '../scene/pointCloudView';
 import type { SceneController } from '../scene/sceneController';
-import type { LossSurfacePayload, NetworkPayload, PointCloudPayload } from '../telemetry/types';
+import type {
+  AttentionArcPayload,
+  LossSurfacePayload,
+  MatrixHeatmapPayload,
+  NetworkPayload,
+  PointCloudPayload,
+} from '../telemetry/types';
 
 export interface BenchFixtureOption {
   readonly id: string;
@@ -289,11 +300,89 @@ function createPointCloudBench(): BenchEntry {
   };
 }
 
+const HEATMAP_PRESETS: readonly { readonly id: MatrixHeatmapPreset; readonly label: string }[] = [
+  { id: 'attention', label: 'Attention Map (8x8)' },
+  { id: 'confusion', label: 'Confusion Matrix (4x4)' },
+  { id: 'conv-kernel', label: 'Conv2D Filter Bank (3x3)' },
+];
+
+function createAttentionArcBench(): BenchEntry {
+  return {
+    id: 'attention-arc',
+    label: 'AttentionArcView (Self-Attention)',
+    mount(ctx) {
+      const seq: FixtureSequence<AttentionArcPayload> = createAttentionFixture();
+      const view = new AttentionArcView();
+      ctx.scene.mountScene(view);
+      view.apply(seq.getStep(0));
+
+      return {
+        stepCount: seq.stepCount,
+        fixtures: [{ id: 'default', label: seq.label }],
+        activeFixtureId: 'default',
+        setFixture() {
+          // Single preset sequence.
+        },
+        applyStep(step) {
+          view.apply(seq.getStep(step));
+        },
+        dispose() {
+          ctx.scene.mountScene(null);
+        },
+      };
+    },
+  };
+}
+
+function createMatrixHeatmapBench(): BenchEntry {
+  return {
+    id: 'matrix-heatmap',
+    label: 'MatrixHeatmapView (3D Tiles)',
+    mount(ctx) {
+      let currentPreset: MatrixHeatmapPreset = HEATMAP_PRESETS.some(
+        (p) => p.id === ctx.initialFixtureId,
+      )
+        ? (ctx.initialFixtureId as MatrixHeatmapPreset)
+        : 'confusion';
+      let seq: FixtureSequence<MatrixHeatmapPayload> = createMatrixHeatmapFixture(currentPreset);
+      const view = new MatrixHeatmapView();
+      ctx.scene.mountScene(view);
+      view.apply(seq.getStep(0));
+      view.update(1);
+
+      return {
+        get stepCount() {
+          return seq.stepCount;
+        },
+        fixtures: HEATMAP_PRESETS,
+        get activeFixtureId() {
+          return currentPreset;
+        },
+        setFixture(fixtureId) {
+          currentPreset = HEATMAP_PRESETS.find((p) => p.id === fixtureId)?.id ?? 'confusion';
+          seq = createMatrixHeatmapFixture(currentPreset);
+          view.apply(seq.getStep(0));
+          view.update(1);
+        },
+        applyStep(step) {
+          view.apply(seq.getStep(step));
+          view.update(1);
+        },
+        dispose() {
+          ctx.scene.mountScene(null);
+        },
+      };
+    },
+  };
+}
+
 export const BENCH_REGISTRY: readonly BenchEntry[] = [
   createCadStageBench(),
   createNetworkViewBench(),
   createLossSurfaceBench(),
   createPointCloudBench(),
+  createAttentionArcBench(),
+  createMatrixHeatmapBench(),
   createSparklineBench(),
 ];
 
