@@ -1,5 +1,5 @@
 import { defineConfig } from 'vitest/config';
-import { storageApiPlugin } from './src/server/viteStoragePlugin';
+import { storageApiPlugin } from './src/server/viteStoragePlugin.ts';
 
 export default defineConfig({
   plugins: [storageApiPlugin()],

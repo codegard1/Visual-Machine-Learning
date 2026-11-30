@@ -1,5 +1,5 @@
 import type { Plugin } from 'vite';
-import { createStorageApiMiddleware } from './apiMiddleware';
+import { createStorageApiMiddleware } from './apiMiddleware.ts';
 
 export interface StorageApiPluginOptions {
   readonly dbPath?: string;

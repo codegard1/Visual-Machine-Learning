@@ -6,8 +6,8 @@ import {
   StorageConflictError,
   StorageNotFoundError,
   StorageValidationError,
-} from '../storage/serialization';
-import { DEFAULT_DB_PATH, SqliteStorageRepository } from '../storage/sqliteRepository';
+} from '../storage/serialization.ts';
+import { DEFAULT_DB_PATH, SqliteStorageRepository } from '../storage/sqliteRepository.ts';
 import type {
   CreateSavedPredictionInput,
   CreateTrainingRunInput,
