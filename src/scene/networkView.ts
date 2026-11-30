@@ -2,12 +2,14 @@ import * as THREE from 'three';
 import type {
   ConnectionDescriptor,
   LayerDescriptor,
+  NetworkPayload,
   NetworkTopology,
   TrainingSnapshot,
 } from '../telemetry/types';
 import { disposeObject } from './dispose';
 import { PALETTE } from './palette';
 import { createTextSprite } from './textSprite';
+import type { ViewOptions, VisualizationScene } from './types';
 
 const LAYER_SPACING = 6;
 const NODE_GAP = 0.55;
@@ -52,7 +54,8 @@ interface ConnectionView {
  * EXTENSION POINT (Antigravity): add new visual channels (gradients, attention
  * arcs) by adding fields to `TrainingSnapshot` and handling them in `apply()`.
  */
-export class NetworkView {
+export class NetworkView implements VisualizationScene<NetworkPayload> {
+  readonly kind = 'network' as const;
   readonly root = new THREE.Group();
   private readonly layers: LayerView[] = [];
   private readonly connections: ConnectionView[] = [];
@@ -125,8 +128,14 @@ export class NetworkView {
     this.pulsePoints.visible = visible;
   }
 
-  /** Feed a new telemetry snapshot. Cheap: only updates typed arrays/attributes. */
-  apply(snapshot: TrainingSnapshot): void {
+  setOption<K extends keyof ViewOptions>(key: K, value: ViewOptions[K]): void {
+    if (key === 'links') this.setLinksVisible(Boolean(value));
+    else if (key === 'pulses') this.setPulsesVisible(Boolean(value));
+  }
+
+  /** Feed a new telemetry snapshot or NetworkPayload. Cheap: only updates typed arrays/attributes. */
+  apply(input: TrainingSnapshot | NetworkPayload): void {
+    const snapshot = 'kind' in input ? input.snapshot : input;
     for (const layerTel of snapshot.layers) {
       const view = this.layers.find((l) => l.desc.id === layerTel.id);
       if (!view || layerTel.activations.length !== view.desc.size) continue;
@@ -169,6 +178,10 @@ export class NetworkView {
   clearPulses(): void {
     this.pulseAge.fill(Infinity);
     this.pulsePoints.geometry.setDrawRange(0, 0);
+  }
+
+  clearTransient(): void {
+    this.clearPulses();
   }
 
   /** Per-frame animation. */

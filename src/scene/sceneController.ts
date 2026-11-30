@@ -5,25 +5,31 @@ import { createCadGrid } from './cadGrid';
 import { disposeObject } from './dispose';
 import { NetworkView } from './networkView';
 import { PALETTE } from './palette';
+import {
+  DEFAULT_VIEW_OPTIONS,
+  type RendererStats,
+  type ViewOptions,
+  type VisualizationScene,
+  type VisualizationSceneHandle,
+} from './types';
 
-/** Toggleable scene layers / behaviours exposed to the HUD. */
-export interface ViewOptions {
-  grid: boolean;
-  links: boolean;
-  pulses: boolean;
-  orbit: boolean;
-}
-
-export const DEFAULT_VIEW_OPTIONS: ViewOptions = { grid: true, links: true, pulses: true, orbit: false };
+export {
+  DEFAULT_VIEW_OPTIONS,
+  type RendererStats,
+  type ViewOptions,
+  type VisualizationScene,
+  type VisualizationSceneHandle,
+};
 
 /**
  * Owns the WebGL renderer, the isometric camera rig, CAD reference geometry
- * and the current `NetworkView`. Driven entirely by telemetry: call
- * `setTopology` / `applySnapshot`, then `update` + `render` each frame.
+ * and the active `VisualizationScene` (`NetworkView` by default). Driven by
+ * telemetry: call `setTopology` / `applySnapshot` or `mountScene`, then
+ * `update` + `render` each frame.
  *
- * Resources: the network view is disposed and rebuilt on every topology
- * change (reset); resize only updates the camera frustum and drawing buffer;
- * `dispose()` releases everything including the canvas and listeners.
+ * Resources: the active visualization scene is disposed and replaced on every
+ * topology or view change; resize only updates the camera frustum and drawing
+ * buffer; `dispose()` releases everything including the canvas and listeners.
  *
  * EXTENSION POINT (Antigravity): add post-processing (phosphor bloom,
  * CRT scanlines) by swapping `render()` for an EffectComposer pass chain.
@@ -36,6 +42,7 @@ export class SceneController {
   private readonly container: HTMLElement;
   private readonly resizeObserver: ResizeObserver;
   private readonly options: ViewOptions = { ...DEFAULT_VIEW_OPTIONS };
+  private mounted: VisualizationSceneHandle | null = null;
   private network: NetworkView | null = null;
   private dragging: { x: number; y: number; id: number } | null = null;
 
@@ -62,13 +69,23 @@ export class SceneController {
     canvas.addEventListener('wheel', this.onWheel, { passive: false });
   }
 
+  /** Mount an isolated `VisualizationScene`, disposing any previous scene. */
+  mountScene(view: VisualizationSceneHandle | null): void {
+    if (this.mounted && this.mounted !== view) {
+      this.mounted.dispose();
+    }
+    this.mounted = view;
+    this.network = view instanceof NetworkView ? view : null;
+    if (view) {
+      view.setOption?.('links', this.options.links);
+      view.setOption?.('pulses', this.options.pulses);
+      this.scene.add(view.root);
+    }
+  }
+
   /** (Re)build the network geometry, disposing the previous one. */
   setTopology(topology: NetworkTopology): void {
-    this.network?.dispose();
-    this.network = new NetworkView(topology);
-    this.network.setLinksVisible(this.options.links);
-    this.network.setPulsesVisible(this.options.pulses);
-    this.scene.add(this.network.root);
+    this.mountScene(new NetworkView(topology));
   }
 
   applySnapshot(snapshot: TrainingSnapshot): void {
@@ -77,7 +94,7 @@ export class SceneController {
 
   /** Clear transient effects (pulses) after a reset. */
   clearTransient(): void {
-    this.network?.clearPulses();
+    this.mounted?.clearTransient?.();
   }
 
   setView(preset: ViewPreset): void {
@@ -88,13 +105,24 @@ export class SceneController {
     this.options[key] = value;
     this.grid.visible = this.options.grid;
     this.rig.orbit = this.options.orbit;
-    this.network?.setLinksVisible(this.options.links);
-    this.network?.setPulsesVisible(this.options.pulses);
+    this.mounted?.setOption?.(key, value);
+  }
+
+  getStats(): RendererStats {
+    const { render, memory } = this.renderer.info;
+    return {
+      drawCalls: render.calls,
+      triangles: render.triangles,
+      lines: render.lines,
+      points: render.points,
+      geometries: memory.geometries,
+      textures: memory.textures,
+    };
   }
 
   update(dt: number): void {
     this.rig.update(dt);
-    this.network?.update(dt);
+    this.mounted?.update(dt);
   }
 
   render(): void {
@@ -109,7 +137,8 @@ export class SceneController {
     canvas.removeEventListener('pointerup', this.onPointerUp);
     canvas.removeEventListener('pointercancel', this.onPointerUp);
     canvas.removeEventListener('wheel', this.onWheel);
-    this.network?.dispose();
+    this.mounted?.dispose();
+    this.mounted = null;
     this.network = null;
     disposeObject(this.grid);
     this.renderer.dispose();
