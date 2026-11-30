@@ -157,6 +157,8 @@ export type HyperparameterSpec =
       readonly defaultValue: boolean;
     };
 
+export type HyperparameterValue = number | string | boolean;
+
 export interface AlgorithmDescriptor {
   readonly id: string;
   readonly name: string;
@@ -166,6 +168,7 @@ export interface AlgorithmDescriptor {
   readonly description: string;
   readonly supportedViews: readonly VisualizationKind[];
   readonly hyperparameters: readonly HyperparameterSpec[];
+  readonly defaultHyperparams: Readonly<Record<string, HyperparameterValue>>;
 }
 
 export type PaletteColorKey = 'phosphor' | 'amber' | 'cyan' | 'magenta' | 'frame' | 'dim';

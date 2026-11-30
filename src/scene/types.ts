@@ -33,6 +33,7 @@ export interface VisualizationSceneHandle {
   update(dt: number): void;
   clearTransient?(): void;
   setOption?<K extends keyof ViewOptions>(key: K, value: ViewOptions[K]): void;
+  /** Release GPU resources (geometries, materials, textures) and detach `root`; `SceneController` also ensures detachment on unmount. */
   dispose(): void;
 }
 

@@ -69,10 +69,12 @@ export class SceneController {
     canvas.addEventListener('wheel', this.onWheel, { passive: false });
   }
 
-  /** Mount an isolated `VisualizationScene`, disposing any previous scene. */
+  /** Mount an isolated `VisualizationScene`, disposing and detaching any previous scene. */
   mountScene(view: VisualizationSceneHandle | null): void {
     if (this.mounted && this.mounted !== view) {
       this.mounted.dispose();
+      this.scene.remove(this.mounted.root);
+      this.mounted.root.removeFromParent();
     }
     this.mounted = view;
     this.network = view instanceof NetworkView ? view : null;
@@ -137,8 +139,12 @@ export class SceneController {
     canvas.removeEventListener('pointerup', this.onPointerUp);
     canvas.removeEventListener('pointercancel', this.onPointerUp);
     canvas.removeEventListener('wheel', this.onWheel);
-    this.mounted?.dispose();
-    this.mounted = null;
+    if (this.mounted) {
+      this.mounted.dispose();
+      this.scene.remove(this.mounted.root);
+      this.mounted.root.removeFromParent();
+      this.mounted = null;
+    }
     this.network = null;
     disposeObject(this.grid);
     this.renderer.dispose();

@@ -100,6 +100,17 @@ export function assertFiniteGeometry(root: THREE.Object3D): void {
     for (const v of [obj.position.x, obj.position.y, obj.position.z]) {
       if (!Number.isFinite(v)) throw new Error(`Non-finite position on ${label}`);
     }
+    for (const v of [
+      obj.quaternion.x,
+      obj.quaternion.y,
+      obj.quaternion.z,
+      obj.quaternion.w,
+      obj.rotation.x,
+      obj.rotation.y,
+      obj.rotation.z,
+    ]) {
+      if (!Number.isFinite(v)) throw new Error(`Non-finite rotation on ${label}`);
+    }
     for (const v of [obj.scale.x, obj.scale.y, obj.scale.z]) {
       if (!Number.isFinite(v)) throw new Error(`Non-finite scale on ${label}`);
     }

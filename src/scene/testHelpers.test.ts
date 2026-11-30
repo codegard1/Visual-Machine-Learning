@@ -29,12 +29,17 @@ describe('Headless Three.js scene-graph & disposal helpers', () => {
     expect(grid.parent).toBeNull();
   });
 
-  it('detects non-finite vertex buffers via assertFiniteGeometry', () => {
+  it('detects non-finite vertex buffers and rotations via assertFiniteGeometry', () => {
     const geom = new THREE.BufferGeometry();
     geom.setAttribute('position', new THREE.Float32BufferAttribute([0, Number.NaN, 1], 3));
     const mesh = new THREE.Mesh(geom, new THREE.MeshBasicMaterial());
     expect(() => assertFiniteGeometry(mesh)).toThrow(/Non-finite BufferAttribute/);
     disposeObject(mesh);
+
+    const rotMesh = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshBasicMaterial());
+    rotMesh.quaternion.set(0, Number.NaN, 0, 1);
+    expect(() => assertFiniteGeometry(rotMesh)).toThrow(/Non-finite rotation/);
+    disposeObject(rotMesh);
   });
 
   it('detects undisposed geometries and textures via trackDisposals', () => {

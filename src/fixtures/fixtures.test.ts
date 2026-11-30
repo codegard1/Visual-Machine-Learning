@@ -88,6 +88,34 @@ describe('Deterministic synthetic fixtures', () => {
     expect(gw.values.length).toBe(gw.rows * gw.cols);
     assertAllFinite(gw.values, 'gridworld.values');
     expect(gw.agentPath.length).toBeGreaterThan(1);
+    for (const cell of gw.agentPath) {
+      expect(gw.walls[cell]).toBe(0);
+    }
+    const actionDeltas: readonly [number, number][] = [
+      [-1, 0],
+      [0, 1],
+      [1, 0],
+      [0, -1],
+    ];
+    for (let r = 0; r < gw.rows; r++) {
+      for (let c = 0; c < gw.cols; c++) {
+        const idx = r * gw.cols + c;
+        const action = gw.policy[idx];
+        if (gw.walls[idx] === 1 || idx === gw.goalIndex) {
+          expect(action).toBe(-1);
+          continue;
+        }
+        expect(action).toBeGreaterThanOrEqual(0);
+        expect(action).toBeLessThan(4);
+        const nr = r + actionDeltas[action][0];
+        const nc = c + actionDeltas[action][1];
+        expect(nr).toBeGreaterThanOrEqual(0);
+        expect(nr).toBeLessThan(gw.rows);
+        expect(nc).toBeGreaterThanOrEqual(0);
+        expect(nc).toBeLessThan(gw.cols);
+        expect(gw.walls[nr * gw.cols + nc]).toBe(0);
+      }
+    }
   });
 
   it('generates a valid ExportedRunPayload that round-trips through InMemoryStorageRepository', () => {

@@ -156,6 +156,8 @@ export function mountWorkbench(
 
   const switchBench = (nextId: string): void => {
     instance.dispose();
+    stageOverlay.replaceChildren();
+    scene.mountScene(null);
     activeEntry = getBenchEntry(nextId);
     instance = activeEntry.mount({ scene, stageOverlay });
     benchSelect.value = activeEntry.id;

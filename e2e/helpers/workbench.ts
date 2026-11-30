@@ -31,8 +31,12 @@ export async function openWorkbench(
     errors.push(`pageerror: ${err.message}`);
   });
   page.on('console', (msg) => {
-    if (msg.type() === 'error') {
-      errors.push(`console.error: ${msg.text()}`);
+    const type = msg.type();
+    const text = msg.text();
+    if (type === 'error') {
+      errors.push(`console.error: ${text}`);
+    } else if (type === 'warning' && /webgl|three\.webgl|context lost|shader/i.test(text)) {
+      errors.push(`console.warn(webgl): ${text}`);
     }
   });
 
