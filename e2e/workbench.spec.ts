@@ -2,11 +2,20 @@ import { expect, test } from '@playwright/test';
 import { openWorkbench } from './helpers/workbench';
 
 test.describe('Isolated Visualization Workbench (?bench=)', () => {
-  test('cad-stage renders cleanly with WebGL and matches golden screenshot', async ({ page }) => {
+  test('cad-stage renders cleanly with WebGL, switches presets cleanly, and matches golden screenshot', async ({
+    page,
+  }) => {
     const wb = await openWorkbench(page, { bench: 'cad-stage', view: 'iso' });
     const stats = await wb.getStats();
     expect(stats.drawCalls).toBeGreaterThan(0);
     expect(stats.geometries).toBeGreaterThan(0);
+
+    for (const preset of ['top', 'front', 'side', 'iso'] as const) {
+      await wb.setView(preset);
+      const next = await wb.getStats();
+      expect(next.geometries).toBe(stats.geometries);
+      expect(next.textures).toBe(stats.textures);
+    }
 
     await expect(page).toHaveScreenshot('cad-stage-iso.png', {
       maxDiffPixelRatio: 0.01,

@@ -14,6 +14,7 @@ export interface WorkbenchSession {
   getStats(): Promise<RendererStats>;
   setStep(step: number): Promise<void>;
   setFixture(fixtureId: string): Promise<void>;
+  setView(preset: ViewPreset): Promise<void>;
   assertNoErrors(): void;
 }
 
@@ -79,6 +80,16 @@ export async function openWorkbench(
         if (!h) throw new Error('window.__VML_BENCH__ not initialized');
         h.setFixture(id);
       }, fixtureId);
+      await page.evaluate(
+        () => new Promise<void>((resolve) => requestAnimationFrame(() => resolve())),
+      );
+    },
+    async setView(preset: ViewPreset) {
+      await page.evaluate((p) => {
+        const h = (window as unknown as { __VML_BENCH__?: WorkbenchHandle }).__VML_BENCH__;
+        if (!h) throw new Error('window.__VML_BENCH__ not initialized');
+        h.setView(p);
+      }, preset);
       await page.evaluate(
         () => new Promise<void>((resolve) => requestAnimationFrame(() => resolve())),
       );
