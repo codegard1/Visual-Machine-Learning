@@ -71,4 +71,32 @@ test.describe('Isolated Visualization Workbench (?bench=)', () => {
     });
     wb.assertNoErrors();
   });
+
+  test('loss-surface renders Wave 1 surface + trails, cleans GPU memory on switch, and matches golden screenshot', async ({
+    page,
+  }) => {
+    const wb = await openWorkbench(page, {
+      bench: 'loss-surface',
+      fixture: 'quadratic',
+      step: 25,
+      view: 'iso',
+    });
+
+    const baseline = await wb.getStats();
+    expect(baseline.drawCalls).toBeGreaterThan(0);
+
+    await wb.setFixture('rosenbrock');
+    await wb.setStep(25);
+    await wb.setFixture('quadratic');
+    await wb.setStep(25);
+    const afterStats = await wb.getStats();
+    expect(afterStats.geometries).toBe(baseline.geometries);
+    expect(afterStats.textures).toBe(baseline.textures);
+
+    await expect(page).toHaveScreenshot('loss-surface-quadratic-step25.png', {
+      maxDiffPixelRatio: 0.01,
+      mask: [page.locator('[data-stat="fps"]')],
+    });
+    wb.assertNoErrors();
+  });
 });

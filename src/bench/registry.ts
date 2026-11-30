@@ -1,12 +1,15 @@
 import {
+  createLossSurfaceFixture,
   createNetworkFixture,
   type FixtureSequence,
+  type LossSurfacePreset,
   type NetworkFixturePreset,
 } from '../fixtures';
 import { Sparkline } from '../hud/sparkline';
+import { LossSurfaceView } from '../scene/lossSurfaceView';
 import { NetworkView } from '../scene/networkView';
 import type { SceneController } from '../scene/sceneController';
-import type { NetworkPayload } from '../telemetry/types';
+import type { LossSurfacePayload, NetworkPayload } from '../telemetry/types';
 
 export interface BenchFixtureOption {
   readonly id: string;
@@ -190,9 +193,56 @@ function createSparklineBench(): BenchEntry {
   };
 }
 
+const LOSS_SURFACE_PRESETS: readonly { readonly id: LossSurfacePreset; readonly label: string }[] = [
+  { id: 'quadratic', label: 'Anisotropic Quadratic Bowl' },
+  { id: 'saddle', label: 'Hyperbolic Saddle' },
+  { id: 'rosenbrock', label: 'Rosenbrock Valley' },
+];
+
+function createLossSurfaceBench(): BenchEntry {
+  return {
+    id: 'loss-surface',
+    label: 'LossSurfaceView (Wave 1 Optimizers)',
+    mount(ctx) {
+      let currentPreset: LossSurfacePreset = LOSS_SURFACE_PRESETS.some(
+        (p) => p.id === ctx.initialFixtureId,
+      )
+        ? (ctx.initialFixtureId as LossSurfacePreset)
+        : 'quadratic';
+      let seq: FixtureSequence<LossSurfacePayload> = createLossSurfaceFixture(currentPreset);
+      const view = new LossSurfaceView();
+      ctx.scene.mountScene(view);
+      view.apply(seq.getStep(0));
+
+      return {
+        get stepCount() {
+          return seq.stepCount;
+        },
+        fixtures: LOSS_SURFACE_PRESETS,
+        get activeFixtureId() {
+          return currentPreset;
+        },
+        setFixture(fixtureId) {
+          currentPreset =
+            LOSS_SURFACE_PRESETS.find((p) => p.id === fixtureId)?.id ?? 'quadratic';
+          seq = createLossSurfaceFixture(currentPreset);
+          view.apply(seq.getStep(0));
+        },
+        applyStep(step) {
+          view.apply(seq.getStep(step));
+        },
+        dispose() {
+          ctx.scene.mountScene(null);
+        },
+      };
+    },
+  };
+}
+
 export const BENCH_REGISTRY: readonly BenchEntry[] = [
   createCadStageBench(),
   createNetworkViewBench(),
+  createLossSurfaceBench(),
   createSparklineBench(),
 ];
 
