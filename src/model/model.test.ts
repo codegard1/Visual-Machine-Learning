@@ -58,6 +58,13 @@ describe('Trainer', () => {
     expect(recent).toBeLessThan(first - 0.5);
   });
 
+  it('accepts custom corpora without spaces and rejects too-short ones', () => {
+    const trainer = new Trainer({ corpus: 'abcabcabd' });
+    trainer.trainStep();
+    expect(Number.isFinite(trainer.snapshot().prediction.targetProbability)).toBe(true);
+    expect(() => new Trainer({ corpus: 'abc' })).toThrow();
+  });
+
   it('produces well-formed telemetry', () => {
     const trainer = new Trainer({ seed: 2, topK: 5 });
     trainer.trainStep();

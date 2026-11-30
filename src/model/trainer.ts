@@ -61,12 +61,17 @@ export class Trainer {
   /** Probe example (first item of the last batch). */
   private probeContext: Int32Array;
   private probeTarget = 0;
+  /** Token used to left-pad contexts at the start of the corpus. */
+  private readonly padToken: number;
 
   constructor(config: Partial<TrainerConfig> = {}) {
     this.config = { ...DEFAULT_TRAINER_CONFIG, ...config };
     const { corpus, contextSize, seed } = this.config;
-    if (corpus.length < 2) throw new Error('Corpus must contain at least 2 characters');
+    if (corpus.length <= contextSize) {
+      throw new Error(`Corpus must be longer than contextSize (${contextSize})`);
+    }
     this.vocab = new Vocabulary(corpus);
+    this.padToken = Math.max(0, this.vocab.tokens.indexOf(' '));
     this.data = this.vocab.encode(corpus);
     this.rng = new Rng(seed);
     this.sampleRng = new Rng(seed ^ 0x9e3779b9);
@@ -199,10 +204,9 @@ export class Trainer {
   /** Writes the N tokens preceding position `t` (space-padded) into `dst` at `offset`. */
   private fillExample(t: number, dst: Int32Array, offset: number): void {
     const N = this.config.contextSize;
-    const pad = this.vocab.encode(' ')[0] ?? 0;
     for (let n = 0; n < N; n++) {
       const src = t - N + n;
-      dst[offset + n] = src >= 0 ? this.data[src] : pad;
+      dst[offset + n] = src >= 0 ? this.data[src] : this.padToken;
     }
   }
 }
