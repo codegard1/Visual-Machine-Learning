@@ -10,6 +10,7 @@ export interface CollectedGpuResources {
 
 export interface DisposalTracker {
   readonly resources: CollectedGpuResources;
+  track(root: THREE.Object3D): void;
   assertAllDisposed(): void;
 }
 
@@ -44,41 +45,46 @@ export function collectGpuResources(root: THREE.Object3D): CollectedGpuResources
 
 /**
  * Wraps `.dispose()` on every collected GPU resource under `root` and returns
- * a tracker whose `assertAllDisposed()` fails with exact leaked counts if any
+ * a tracker whose `track()` can enroll newly created resources across updates
+ * and whose `assertAllDisposed()` fails with exact leaked counts if any
  * resource was missed.
  */
 export function trackDisposals(root: THREE.Object3D): DisposalTracker {
-  const resources = collectGpuResources(root);
+  const resources: CollectedGpuResources = {
+    geometries: new Set<THREE.BufferGeometry>(),
+    materials: new Set<THREE.Material>(),
+    textures: new Set<THREE.Texture>(),
+  };
   const disposedGeometries = new Set<THREE.BufferGeometry>();
   const disposedMaterials = new Set<THREE.Material>();
   const disposedTextures = new Set<THREE.Texture>();
 
-  for (const geom of resources.geometries) {
-    const orig = geom.dispose.bind(geom);
-    geom.dispose = () => {
-      disposedGeometries.add(geom);
+  const wrapResource = <T extends { dispose(): void }>(
+    item: T,
+    tracked: Set<T>,
+    disposed: Set<T>,
+  ): void => {
+    if (tracked.has(item)) return;
+    tracked.add(item);
+    const orig = item.dispose.bind(item);
+    item.dispose = () => {
+      disposed.add(item);
       orig();
     };
-  }
+  };
 
-  for (const mat of resources.materials) {
-    const orig = mat.dispose.bind(mat);
-    mat.dispose = () => {
-      disposedMaterials.add(mat);
-      orig();
-    };
-  }
+  const track = (target: THREE.Object3D): void => {
+    const next = collectGpuResources(target);
+    for (const geom of next.geometries) wrapResource(geom, resources.geometries, disposedGeometries);
+    for (const mat of next.materials) wrapResource(mat, resources.materials, disposedMaterials);
+    for (const tex of next.textures) wrapResource(tex, resources.textures, disposedTextures);
+  };
 
-  for (const tex of resources.textures) {
-    const orig = tex.dispose.bind(tex);
-    tex.dispose = () => {
-      disposedTextures.add(tex);
-      orig();
-    };
-  }
+  track(root);
 
   return {
     resources,
+    track,
     assertAllDisposed() {
       const leakedGeometries = resources.geometries.size - disposedGeometries.size;
       const leakedMaterials = resources.materials.size - disposedMaterials.size;
@@ -162,12 +168,15 @@ export function assertSceneLifecycle<TPayload extends VisualizationPayload>(
 
   for (const payload of payloads) {
     scene.apply(payload);
+    tracker.track(scene.root);
     scene.update(1 / 60);
     scene.update(1 / 60);
+    tracker.track(scene.root);
     assertFiniteGeometry(scene.root);
   }
 
   scene.clearTransient?.();
+  tracker.track(scene.root);
   scene.dispose();
   tracker.assertAllDisposed();
   if (scene.root.parent !== null) {

@@ -48,6 +48,35 @@ describe('AttentionArcView (isolated)', () => {
     tracker.assertAllDisposed();
     expect(view.root.parent).toBeNull();
   });
+
+  it('clearTransient clears active pulses and prevents update() from animating them until next apply()', () => {
+    const view = new AttentionArcView();
+    const seq = createAttentionFixture(202);
+    view.apply(seq.getStep(4));
+
+    let points: THREE.Points | null = null;
+    view.root.traverse((obj) => {
+      if (obj instanceof THREE.Points) points = obj;
+    });
+    expect(points).not.toBeNull();
+    const initialDrawCount = points!.geometry.drawRange.count;
+    expect(initialDrawCount).toBeGreaterThan(0);
+
+    view.clearTransient();
+    expect(points!.geometry.drawRange.count).toBe(0);
+
+    view.update(0.25);
+    expect(points!.geometry.drawRange.count).toBe(0);
+
+    view.apply(seq.getStep(5));
+    let nextPoints: THREE.Points | null = null;
+    view.root.traverse((obj) => {
+      if (obj instanceof THREE.Points) nextPoints = obj;
+    });
+    expect(nextPoints!.geometry.drawRange.count).toBeGreaterThan(0);
+
+    view.dispose();
+  });
 });
 
 describe('MatrixHeatmapView (isolated)', () => {

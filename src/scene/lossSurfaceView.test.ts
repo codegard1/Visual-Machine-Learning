@@ -60,4 +60,53 @@ describe('LossSurfaceView (isolated)', () => {
     tracker.assertAllDisposed();
     expect(view.root.parent).toBeNull();
   });
+
+  it('rebuilds surface geometry when interior height or xRange/zRange changes with identical extrema/endpoints', () => {
+    const view = new LossSurfaceView();
+    const baseHeights = new Float32Array([
+      0, 0.2, 0.4,
+      0.5, 0.5, 0.5,
+      0.6, 0.8, 1.0,
+    ]);
+    const basePayload: LossSurfacePayload = {
+      kind: 'loss-surface',
+      step: 0,
+      gridWidth: 3,
+      gridDepth: 3,
+      xRange: [-2, 2],
+      zRange: [-2, 2],
+      heights: baseHeights,
+      trajectories: [],
+    };
+    view.apply(basePayload);
+
+    const getSurfaceMesh = (): THREE.Mesh => {
+      let mesh: THREE.Mesh | null = null;
+      view.root.traverse((obj) => {
+        if (obj instanceof THREE.Mesh && !mesh) mesh = obj;
+      });
+      if (!mesh) throw new Error('Expected surface mesh');
+      return mesh;
+    };
+
+    const initialMesh = getSurfaceMesh();
+    // Mutate only index 1 (not min/max/first/mid/last) and widen xRange/zRange.
+    const nextHeights = baseHeights.slice();
+    nextHeights[1] = 0.9;
+    view.apply({
+      ...basePayload,
+      step: 1,
+      xRange: [-10, 10],
+      zRange: [-10, 10],
+      heights: nextHeights,
+    });
+
+    const updatedMesh = getSurfaceMesh();
+    expect(updatedMesh).not.toBe(initialMesh);
+    const pos = updatedMesh.geometry.getAttribute('position') as THREE.BufferAttribute;
+    // Center Y at vertex index 1 changed from 0.2 -> 0.9 on [0, 1] scale.
+    expect(pos.getY(1)).toBeGreaterThan(3.5);
+
+    view.dispose();
+  });
 });

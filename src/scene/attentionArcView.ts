@@ -177,6 +177,7 @@ export class AttentionArcView implements VisualizationScene<AttentionArcPayload>
       this.pulseColAttr.setUsage(THREE.DynamicDrawUsage);
       pulseGeom.setAttribute('position', this.pulsePosAttr);
       pulseGeom.setAttribute('color', this.pulseColAttr);
+      pulseGeom.setDrawRange(0, this.activeArcs.length);
       this.pulsePoints = new THREE.Points(
         pulseGeom,
         new THREE.PointsMaterial({
@@ -199,7 +200,8 @@ export class AttentionArcView implements VisualizationScene<AttentionArcPayload>
 
   clearTransient(): void {
     this.elapsed = 0;
-    this.updatePulseBuffers();
+    this.activeArcs = [];
+    this.pulsePoints?.geometry.setDrawRange(0, 0);
   }
 
   update(dt: number): void {

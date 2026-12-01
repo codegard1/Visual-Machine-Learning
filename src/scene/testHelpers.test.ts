@@ -4,6 +4,7 @@ import { createNetworkFixture } from '../fixtures';
 import { createCadGrid } from './cadGrid';
 import { disposeObject } from './dispose';
 import { NetworkView } from './networkView';
+import type { VisualizationScene } from './types';
 import { assertFiniteGeometry, assertSceneLifecycle, trackDisposals } from './testHelpers';
 
 describe('Headless Three.js scene-graph & disposal helpers', () => {
@@ -56,5 +57,32 @@ describe('Headless Three.js scene-graph & disposal helpers', () => {
     geom.dispose();
     tex.dispose();
     tracker.assertAllDisposed();
+  });
+
+  it('assertSceneLifecycle detects resources leaked between apply() calls', () => {
+    const fixture = createNetworkFixture('tiny', 7);
+    const leakedGeom = new THREE.BoxGeometry(1, 1, 1);
+
+    const leakySceneFactory = (): VisualizationScene<ReturnType<typeof fixture.getStep>> => {
+      const root = new THREE.Group();
+      return {
+        kind: 'network',
+        root,
+        apply() {
+          root.clear();
+          root.add(new THREE.Mesh(leakedGeom, new THREE.MeshBasicMaterial()));
+        },
+        update() {},
+        dispose() {
+          disposeObject(root);
+        },
+      };
+    };
+
+    expect(() =>
+      assertSceneLifecycle(leakySceneFactory, [fixture.getStep(0), fixture.getStep(1)]),
+    ).toThrow(/Undisposed GPU resources/);
+
+    leakedGeom.dispose();
   });
 });

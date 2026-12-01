@@ -21,6 +21,16 @@ interface SurfaceScale {
   readonly flat: boolean;
 }
 
+interface SurfaceCache {
+  readonly gridWidth: number;
+  readonly gridDepth: number;
+  readonly xMin: number;
+  readonly xMax: number;
+  readonly zMin: number;
+  readonly zMax: number;
+  readonly heights: Float32Array;
+}
+
 /**
  * 3D CAD visualization for optimization loss landscapes: wireframe heightfield
  * grid, subtle translucent surface, floor contour isolines, and multi-optimizer
@@ -34,7 +44,7 @@ export class LossSurfaceView implements VisualizationScene<LossSurfacePayload> {
   private readonly trajectoriesGroup = new THREE.Group();
   private readonly headGroup = new THREE.Group();
   private readonly headBrackets: THREE.LineSegments[] = [];
-  private surfaceSignature = '';
+  private surfaceCache: SurfaceCache | null = null;
   private scale: SurfaceScale = {
     xMin: -4,
     xSpan: 8,
@@ -63,12 +73,10 @@ export class LossSurfaceView implements VisualizationScene<LossSurfacePayload> {
   }
 
   apply(payload: LossSurfacePayload): void {
-    const nextScale = computeScale(payload);
-    const sig = buildSurfaceSignature(payload, nextScale);
-    if (sig !== this.surfaceSignature) {
-      this.surfaceSignature = sig;
-      this.scale = nextScale;
-      this.rebuildSurface(payload, nextScale);
+    if (!matchesSurfaceCache(this.surfaceCache, payload)) {
+      this.surfaceCache = snapshotSurfaceCache(payload);
+      this.scale = computeScale(payload);
+      this.rebuildSurface(payload, this.scale);
     }
     this.rebuildTrajectories(payload, this.scale);
   }
@@ -88,6 +96,7 @@ export class LossSurfaceView implements VisualizationScene<LossSurfacePayload> {
   }
 
   dispose(): void {
+    this.surfaceCache = null;
     this.headBrackets.length = 0;
     disposeObject(this.root);
   }
@@ -340,12 +349,35 @@ function computeScale(payload: LossSurfacePayload): SurfaceScale {
   };
 }
 
-function buildSurfaceSignature(payload: LossSurfacePayload, scale: SurfaceScale): string {
-  const h = payload.heights;
-  const mid = h.length > 0 ? h[Math.floor(h.length / 2)] : 0;
-  const first = h.length > 0 ? h[0] : 0;
-  const last = h.length > 0 ? h[h.length - 1] : 0;
-  return `${payload.gridWidth}x${payload.gridDepth}:${scale.hMin.toFixed(4)}:${scale.hSpan.toFixed(4)}:${first.toFixed(4)}:${mid.toFixed(4)}:${last.toFixed(4)}`;
+function matchesSurfaceCache(cache: SurfaceCache | null, payload: LossSurfacePayload): boolean {
+  if (
+    !cache ||
+    cache.gridWidth !== payload.gridWidth ||
+    cache.gridDepth !== payload.gridDepth ||
+    !Object.is(cache.xMin, payload.xRange[0]) ||
+    !Object.is(cache.xMax, payload.xRange[1]) ||
+    !Object.is(cache.zMin, payload.zRange[0]) ||
+    !Object.is(cache.zMax, payload.zRange[1]) ||
+    cache.heights.length !== payload.heights.length
+  ) {
+    return false;
+  }
+  for (let i = 0; i < payload.heights.length; i++) {
+    if (!Object.is(cache.heights[i], payload.heights[i])) return false;
+  }
+  return true;
+}
+
+function snapshotSurfaceCache(payload: LossSurfacePayload): SurfaceCache {
+  return {
+    gridWidth: payload.gridWidth,
+    gridDepth: payload.gridDepth,
+    xMin: payload.xRange[0],
+    xMax: payload.xRange[1],
+    zMin: payload.zRange[0],
+    zMax: payload.zRange[1],
+    heights: payload.heights.slice(),
+  };
 }
 
 function sampleHeightColor(norm: number, out: THREE.Color): void {

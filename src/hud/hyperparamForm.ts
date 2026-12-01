@@ -58,7 +58,7 @@ export class HyperparamForm {
   }
 
   render(state: HyperparamFormState): void {
-    const sig = state.specs.map((s) => `${s.kind}:${s.key}:${s.label}`).join('|');
+    const sig = JSON.stringify(state.specs);
     if (sig !== this.schemaSignature) {
       this.schemaSignature = sig;
       this.rebuildFields(state.specs);

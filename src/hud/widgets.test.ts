@@ -174,6 +174,85 @@ describe('Isolated HUD widgets', () => {
     expect(container.children).toHaveLength(0);
   });
 
+  it('HyperparamForm rebuilds controls when min/max/step/logScale/options change for same kind:key:label', () => {
+    const container = document.createElement('section');
+    document.body.appendChild(container);
+    const updates: [string, HyperparameterValue][] = [];
+
+    const form = new HyperparamForm(container, {
+      onChange: (key, value) => updates.push([key, value]),
+    });
+
+    form.render({
+      specs: [
+        {
+          kind: 'number',
+          key: 'lr',
+          label: 'Learning rate',
+          min: 0.01,
+          max: 1,
+          step: 0.01,
+          defaultValue: 0.1,
+        },
+        {
+          kind: 'select',
+          key: 'mode',
+          label: 'Mode',
+          options: [{ value: 'a', label: 'A' }],
+          defaultValue: 'a',
+        },
+      ],
+      values: { lr: 0.1, mode: 'a' },
+    });
+
+    const firstSlider = container.querySelector<HTMLInputElement>('input[data-param-key="lr"]');
+    expect(firstSlider?.min).toBe('0.01');
+    expect(firstSlider?.max).toBe('1');
+
+    // Switch same kind:key:label to logScale [0.001, 2] and expanded select options.
+    form.render({
+      specs: [
+        {
+          kind: 'number',
+          key: 'lr',
+          label: 'Learning rate',
+          min: 0.001,
+          max: 2,
+          step: 0.001,
+          logScale: true,
+          defaultValue: 0.01,
+        },
+        {
+          kind: 'select',
+          key: 'mode',
+          label: 'Mode',
+          options: [
+            { value: 'a', label: 'A' },
+            { value: 'b', label: 'B' },
+          ],
+          defaultValue: 'b',
+        },
+      ],
+      values: { lr: 0.01, mode: 'b' },
+    });
+
+    const rebuiltSlider = container.querySelector<HTMLInputElement>('input[data-param-key="lr"]');
+    const rebuiltSelect = container.querySelector<HTMLSelectElement>('select[data-param-key="mode"]');
+    expect(rebuiltSlider).not.toBe(firstSlider);
+    expect(rebuiltSlider?.min).toBe('-3.000');
+    expect(rebuiltSelect?.options).toHaveLength(2);
+
+    if (rebuiltSlider) {
+      rebuiltSlider.value = '-2';
+      rebuiltSlider.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+    expect(updates).toHaveLength(1);
+    expect(updates[0][0]).toBe('lr');
+    expect(Number(updates[0][1])).toBeCloseTo(0.01, 6);
+
+    form.dispose();
+  });
+
   it('Sparkline draws plotted polyline on 2D canvas without throwing', () => {
     const canvas = document.createElement('canvas');
     Object.defineProperty(canvas, 'clientWidth', { value: 240 });
