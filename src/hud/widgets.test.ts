@@ -2,6 +2,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { AlgorithmDescriptor, HyperparameterValue } from '../telemetry/types';
 import { AlgorithmPicker } from './algorithmPicker';
+import { ComparisonPanel, computeWeightDistance } from './comparisonPanel';
 import { HyperparamForm } from './hyperparamForm';
 import { RunScrubber } from './runScrubber';
 import { Sparkline } from './sparkline';
@@ -48,6 +49,7 @@ const SAMPLE_ALGORITHMS: readonly AlgorithmDescriptor[] = [
 
 describe('Isolated HUD widgets', () => {
   afterEach(() => {
+    vi.restoreAllMocks();
     document.body.replaceChildren();
   });
 
@@ -316,5 +318,71 @@ describe('Isolated HUD widgets', () => {
     expect(ops).toContain('clearRect');
     expect(ops.some((op) => op.startsWith('fillText:MAX 3.200'))).toBe(true);
     expect(ops.some((op) => op.startsWith('fillText:MIN 1.200'))).toBe(true);
+  });
+
+  it('ComparisonPanel renders multi-optimizer cards, toggles trajectories, and computes checkpoint diffs', () => {
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({
+      clearRect: () => {},
+      beginPath: () => {},
+      moveTo: () => {},
+      lineTo: () => {},
+      stroke: () => {},
+      fillText: () => {},
+      lineWidth: 1,
+      strokeStyle: '',
+      fillStyle: '',
+      font: '',
+      textBaseline: 'top',
+    } as unknown as CanvasRenderingContext2D);
+
+    const container = document.createElement('section');
+    document.body.appendChild(container);
+    const onToggleSeries = vi.fn();
+    const onPinBaseline = vi.fn();
+    const onClearBaseline = vi.fn();
+
+    const panel = new ComparisonPanel(container, {
+      onToggleSeries,
+      onPinBaseline,
+      onClearBaseline,
+    });
+
+    const wA = { W: new Float32Array([0, 0]) };
+    const wB = { W: new Float32Array([3, 4]) };
+    expect(computeWeightDistance(wA, wB)).toBeCloseTo(5, 5);
+
+    panel.render({
+      visible: true,
+      compareMode: true,
+      series: [
+        { id: 'sgd', label: 'SGD', colorKey: 'phosphor', value: 1.2, extra: '|∇| 0.5', history: [2, 1.2], enabled: true },
+        { id: 'adam', label: 'Adam', colorKey: 'magenta', value: 0.4, extra: '|∇| 0.1', history: [2, 0.4], enabled: false },
+      ],
+      baseline: { label: 'PIN A', step: 2, loss: 2.0, weights: wA },
+      current: { label: 'LIVE', step: 10, loss: 0.5, weights: wB },
+      checkpoints: [
+        { index: 0, step: 2, loss: 2.0 },
+        { index: 1, step: 10, loss: 0.5 },
+      ],
+      selectedCheckpointA: 0,
+      selectedCheckpointB: 1,
+    });
+
+    expect(container.hidden).toBe(false);
+    expect(container.querySelectorAll('.compare-card')).toHaveLength(2);
+    expect(container.textContent).toContain('2 → 10');
+    expect(container.textContent).toContain('-1.5000');
+    expect(container.textContent).toContain('5.0000');
+
+    container.querySelector<HTMLButtonElement>('[data-series-toggle="adam"]')?.click();
+    container.querySelector<HTMLButtonElement>('[data-compare-action="pin"]')?.click();
+    container.querySelector<HTMLButtonElement>('[data-compare-action="clear"]')?.click();
+
+    expect(onToggleSeries).toHaveBeenCalledWith('adam');
+    expect(onPinBaseline).toHaveBeenCalledTimes(1);
+    expect(onClearBaseline).toHaveBeenCalledTimes(1);
+
+    panel.dispose();
+    expect(container.children).toHaveLength(0);
   });
 });

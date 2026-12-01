@@ -13,7 +13,7 @@ export class Sparkline {
     this.ctx = ctx;
   }
 
-  draw(values: readonly number[]): void {
+  draw(values: readonly number[], strokeColor?: string): void {
     const { canvas, ctx } = this;
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
     const w = Math.max(1, Math.round(canvas.clientWidth * dpr));
@@ -23,7 +23,7 @@ export class Sparkline {
       canvas.height = h;
     }
     const css = getComputedStyle(canvas);
-    const line = css.getPropertyValue('--phosphor').trim() || '#39ff9c';
+    const line = strokeColor ?? (css.getPropertyValue('--phosphor').trim() || '#39ff9c');
     const grid = css.getPropertyValue('--grid').trim() || '#145c3d';
     const text = css.getPropertyValue('--amber').trim() || '#ffb02e';
 

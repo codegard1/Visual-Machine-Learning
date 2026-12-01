@@ -74,4 +74,30 @@ describe('AlgorithmRegistry & leak-free switching (#26)', () => {
       tracker.assertAllDisposed();
     }
   });
+
+  it('supports optimizer series filtering and baseline ghost trajectories on LossSurfaceView', () => {
+    const registry = new AlgorithmRegistry();
+    const entry = registry.get('gradient-optimizers');
+    const engine = entry.createEngine(99);
+    const scene = entry.createScene(engine);
+    const tracker = trackDisposals(scene.root);
+
+    engine.trainStep();
+    const snapA = engine.snapshot();
+    for (let i = 0; i < 4; i++) engine.trainStep();
+    const snapB = engine.snapshot();
+
+    const summary = entry.summarize(snapB, engine);
+    expect(summary.series).toHaveLength(4);
+
+    entry.applySnapshot(scene, snapB, {
+      enabledSeriesIds: new Set(['sgd', 'adam']),
+      baselineSnapshot: snapA,
+    });
+    scene.update(0.1);
+    assertFiniteGeometry(scene.root);
+
+    scene.dispose();
+    tracker.assertAllDisposed();
+  });
 });

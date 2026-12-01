@@ -1,5 +1,8 @@
 import {
   AlgorithmPicker,
+  ComparisonPanel,
+  type ComparisonEndpoint,
+  type ComparisonSeriesEntry,
   HyperparamForm,
   PersistenceController,
   type PersistableCheckpoint,
@@ -9,6 +12,8 @@ import {
 import {
   AlgorithmRegistry,
   type AlgorithmEntry,
+  type AlgorithmTelemetrySummary,
+  type AlgorithmWeights,
   MAX_STEPS_PER_TICK,
   SimulationLoop,
   Trainer,
@@ -42,6 +47,7 @@ export interface WorkstationHandle {
   reset(): void;
   setView(preset: ViewPreset): void;
   setOption<K extends keyof ViewOptions>(key: K, value: ViewOptions[K]): void;
+  setCompareMode(enabled: boolean): void;
   getStats(): RendererStats;
   getLossHistoryLength(): number;
   getPersistenceSummary(): ReturnType<PersistenceController['getStateSummary']>;
@@ -86,6 +92,7 @@ export class WorkstationController {
   // Modular widgets
   private readonly picker: AlgorithmPicker;
   private readonly hyperparams: HyperparamForm;
+  private readonly comparison: ComparisonPanel;
   private readonly sparkline: Sparkline;
   private readonly persistence: PersistenceController;
 
@@ -94,6 +101,7 @@ export class WorkstationController {
   private readonly topkListEl: HTMLOListElement;
   private topkRows: { label: HTMLElement; bar: HTMLElement; value: HTMLElement }[] = [];
   private readonly playBtn: HTMLButtonElement;
+  private readonly compareBtn: HTMLButtonElement;
   private readonly speedInput: HTMLInputElement;
   private readonly speedOutEl: HTMLElement;
 
@@ -102,6 +110,17 @@ export class WorkstationController {
   private activeScene: VisualizationSceneHandle | null = null;
   private simulation!: SimulationLoop<unknown, unknown>;
   private readonly lossHistory: number[] = [];
+  private readonly seriesHistories = new Map<string, number[]>();
+  private readonly enabledSeries = new Set<string>();
+  private compareMode = false;
+  private latestSnapshot: unknown = null;
+  private latestSummary: AlgorithmTelemetrySummary | null = null;
+  private pinnedBaseline: {
+    readonly endpoint: ComparisonEndpoint;
+    readonly snapshot: unknown;
+  } | null = null;
+  private selectedCkptA: number | null = null;
+  private selectedCkptB: number | null = null;
   private rateSample: { step: number; time: number } | null = null;
   private stepsPerSecond = 0;
 
@@ -171,8 +190,9 @@ export class WorkstationController {
       <h3>MODEL SAMPLE</h3>
       <pre class="sample" data-field="sample"></pre>
     `;
+    const compareRoot = document.createElement('section');
     const scrubberRoot = document.createElement('section');
-    this.rightColEl.append(pickerRoot, this.softmaxPanelEl, scrubberRoot);
+    this.rightColEl.append(pickerRoot, this.softmaxPanelEl, compareRoot, scrubberRoot);
 
     this.controlsEl = document.createElement('section');
     this.controlsEl.className = 'panel controls';
@@ -193,8 +213,9 @@ export class WorkstationController {
       </div>
       <div class="row toggles">
         ${TOGGLES.map((t) => `<button type="button" data-toggle="${t}">${t.toUpperCase()}</button>`).join('')}
+        <button type="button" data-action="compare">COMPARE</button>
       </div>
-      <div class="keys">SPACE run/halt · . step · R reset · 1-4 view · G L P O toggles · drag/wheel camera</div>
+      <div class="keys">SPACE run/halt · . step · R reset · 1-4 view · G L P O C toggles · drag/wheel camera</div>
     `;
 
     this.hudEl.append(this.leftColEl, this.rightColEl, this.controlsEl);
@@ -205,6 +226,7 @@ export class WorkstationController {
     });
     this.topkListEl = this.query<HTMLOListElement>(this.softmaxPanelEl, '.topk');
     this.playBtn = this.query<HTMLButtonElement>(this.controlsEl, '[data-action="play"]');
+    this.compareBtn = this.query<HTMLButtonElement>(this.controlsEl, '[data-action="compare"]');
     this.speedInput = this.query<HTMLInputElement>(this.controlsEl, '[data-input="speed"]');
     this.speedOutEl = this.query<HTMLElement>(this.controlsEl, '[data-field="speedOut"]');
     this.sparkline = new Sparkline(this.query<HTMLCanvasElement>(this.metricsPanelEl, 'canvas.sparkline'));
@@ -223,6 +245,17 @@ export class WorkstationController {
 
     this.hyperparams = new HyperparamForm(paramsRoot, {
       onChange: (key, value) => this.handleHyperparamChange(key, value),
+    });
+
+    this.comparison = new ComparisonPanel(compareRoot, {
+      onToggleSeries: (seriesId) => this.toggleSeries(seriesId),
+      onPinBaseline: () => this.pinBaseline(),
+      onClearBaseline: () => this.clearBaseline(),
+      onSelectCheckpointPair: (idxA, idxB) => {
+        this.selectedCkptA = idxA;
+        this.selectedCkptB = idxB;
+        this.renderComparison();
+      },
     });
 
     const persistable: PersistableSimulation = {
@@ -249,6 +282,7 @@ export class WorkstationController {
       root: scrubberRoot,
       autoSaveEvery: 50,
       onCheckpointApplied: () => this.scene.clearTransient(),
+      onCheckpointsChanged: () => this.renderComparison(),
     });
 
     this.controlsEl.addEventListener('click', this.onControlsClick);
@@ -348,6 +382,12 @@ export class WorkstationController {
     this.syncControlButtons();
   }
 
+  setCompareMode(enabled: boolean): void {
+    this.compareMode = enabled;
+    this.syncControlButtons();
+    this.renderComparison();
+  }
+
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
@@ -364,6 +404,7 @@ export class WorkstationController {
 
     this.simulation.pause();
     this.persistence.dispose();
+    this.comparison.dispose();
     this.picker.dispose();
     this.hyperparams.dispose();
     this.scene.dispose();
@@ -386,6 +427,7 @@ export class WorkstationController {
       reset: () => this.reset(),
       setView: (preset) => this.setView(preset),
       setOption: (key, value) => this.setOption(key, value),
+      setCompareMode: (enabled) => this.setCompareMode(enabled),
       getStats: () => this.getSceneStats(),
       getLossHistoryLength: () => this.getLossHistoryLength(),
       getPersistenceSummary: () => this.getPersistenceSummary(),
@@ -394,6 +436,13 @@ export class WorkstationController {
 
   private mountAlgorithm(entry: AlgorithmEntry, resetPersistence: boolean): void {
     this.lossHistory.length = 0;
+    this.seriesHistories.clear();
+    this.enabledSeries.clear();
+    this.pinnedBaseline = null;
+    this.selectedCkptA = null;
+    this.selectedCkptB = null;
+    this.latestSnapshot = null;
+    this.latestSummary = null;
     this.rateSample = null;
     this.stepsPerSecond = 0;
 
@@ -422,12 +471,18 @@ export class WorkstationController {
             this.activeScene = nextScene;
             this.scene.mountScene(nextScene);
             this.lossHistory.length = 0;
+            this.seriesHistories.clear();
+            this.pinnedBaseline = null;
             this.syncHyperparamForm();
           },
           onSnapshot: (snapshot) => this.handleSnapshot(snapshot),
           onStatus: (status) => this.handleStatus(status.running, status.stepsPerTick),
           onReset: () => {
             this.lossHistory.length = 0;
+            this.seriesHistories.clear();
+            this.pinnedBaseline = null;
+            this.selectedCkptA = null;
+            this.selectedCkptB = null;
             this.rateSample = null;
             this.scene.clearTransient();
           },
@@ -455,11 +510,25 @@ export class WorkstationController {
   }
 
   private handleSnapshot(snapshot: unknown): void {
-    if (this.activeScene) {
-      this.activeEntry.applySnapshot(this.activeScene, snapshot);
+    this.latestSnapshot = snapshot;
+    const summary = this.activeEntry.summarize(snapshot, this.simulation.currentEngine);
+    this.latestSummary = summary;
+
+    if (summary.series) {
+      for (const s of summary.series) {
+        if (!this.seriesHistories.has(s.id)) {
+          this.seriesHistories.set(s.id, []);
+          this.enabledSeries.add(s.id);
+        }
+        const arr = this.seriesHistories.get(s.id)!;
+        if (Number.isFinite(s.value)) {
+          arr.push(s.value);
+          if (arr.length > 300) arr.splice(0, arr.length - 300);
+        }
+      }
     }
 
-    const summary = this.activeEntry.summarize(snapshot, this.simulation.currentEngine);
+    this.applySceneWithComparison(snapshot);
 
     if (Number.isFinite(summary.loss)) {
       this.lossHistory.push(summary.loss);
@@ -487,7 +556,105 @@ export class WorkstationController {
       this.softmaxPanelEl.hidden = true;
     }
 
+    this.renderComparison();
     this.persistence.onLiveSnapshot({ step: summary.step });
+  }
+
+  private applySceneWithComparison(snapshot: unknown): void {
+    if (!this.activeScene) return;
+    this.activeEntry.applySnapshot(this.activeScene, snapshot, {
+      enabledSeriesIds:
+        this.seriesHistories.size > 1 ? this.enabledSeries : undefined,
+      baselineSnapshot: this.pinnedBaseline?.snapshot,
+    });
+  }
+
+  private toggleSeries(seriesId: string): void {
+    if (this.enabledSeries.has(seriesId)) {
+      if (this.enabledSeries.size > 1) this.enabledSeries.delete(seriesId);
+    } else {
+      this.enabledSeries.add(seriesId);
+    }
+    if (this.latestSnapshot) {
+      this.applySceneWithComparison(this.latestSnapshot);
+      this.scene.render();
+    }
+    this.renderComparison();
+  }
+
+  private pinBaseline(): void {
+    if (!this.latestSummary) return;
+    this.pinnedBaseline = {
+      endpoint: {
+        label: `STEP ${this.latestSummary.step}`,
+        step: this.latestSummary.step,
+        loss: this.latestSummary.loss,
+        weights: cloneWeights(this.simulation.getWeights()),
+      },
+      snapshot: this.latestSnapshot,
+    };
+    this.selectedCkptA = null;
+    if (this.latestSnapshot) {
+      this.applySceneWithComparison(this.latestSnapshot);
+      this.scene.render();
+    }
+    this.renderComparison();
+  }
+
+  private clearBaseline(): void {
+    this.pinnedBaseline = null;
+    this.selectedCkptA = null;
+    this.selectedCkptB = null;
+    if (this.latestSnapshot) {
+      this.applySceneWithComparison(this.latestSnapshot);
+      this.scene.render();
+    }
+    this.renderComparison();
+  }
+
+  private renderComparison(): void {
+    const rawSeries = this.latestSummary?.series ?? [];
+    const series: ComparisonSeriesEntry[] = rawSeries.map((s) => ({
+      id: s.id,
+      label: s.label,
+      colorKey: s.colorKey,
+      value: s.value,
+      extra: s.extra,
+      history: this.seriesHistories.get(s.id) ?? [],
+      enabled: this.enabledSeries.has(s.id),
+    }));
+
+    const ckpts = this.persistence.getCheckpoints();
+    const ckptA =
+      this.selectedCkptA !== null && ckpts[this.selectedCkptA] ? ckpts[this.selectedCkptA] : null;
+    const ckptB =
+      this.selectedCkptB !== null && ckpts[this.selectedCkptB] ? ckpts[this.selectedCkptB] : null;
+
+    const baseline: ComparisonEndpoint | null = ckptA
+      ? { label: `CKPT ${ckptA.step}`, step: ckptA.step, loss: ckptA.loss, weights: ckptA.weights }
+      : this.pinnedBaseline?.endpoint ?? null;
+
+    const current: ComparisonEndpoint | null = ckptB
+      ? { label: `CKPT ${ckptB.step}`, step: ckptB.step, loss: ckptB.loss, weights: ckptB.weights }
+      : this.latestSummary
+        ? {
+            label: 'LIVE',
+            step: this.latestSummary.step,
+            loss: this.latestSummary.loss,
+            weights: this.simulation.getWeights(),
+          }
+        : null;
+
+    this.comparison.render({
+      visible: this.compareMode || series.length > 1 || baseline !== null,
+      compareMode: this.compareMode,
+      series,
+      baseline,
+      current,
+      checkpoints: ckpts.map((c, index) => ({ index, step: c.step, loss: c.loss })),
+      selectedCheckpointA: this.selectedCkptA,
+      selectedCheckpointB: this.selectedCkptB,
+    });
   }
 
   private handleStatus(running: boolean, stepsPerTick: number): void {
@@ -624,6 +791,7 @@ export class WorkstationController {
       const key = btn.dataset.toggle as keyof ViewOptions;
       btn.classList.toggle('active', this.viewOptions[key]);
     });
+    this.compareBtn.classList.toggle('active', this.compareMode);
   }
 
   private setField(field: string, text: string): void {
@@ -655,6 +823,7 @@ export class WorkstationController {
     if (action === 'play') this.setRunning(!this.simulation.isRunning);
     else if (action === 'step') this.stepOnce();
     else if (action === 'reset') this.reset();
+    else if (action === 'compare') this.setCompareMode(!this.compareMode);
     else if (view && (VIEWS as readonly string[]).includes(view)) {
       this.setView(view as ViewPreset);
     } else if (toggle && (TOGGLES as readonly string[]).includes(toggle)) {
@@ -688,6 +857,8 @@ export class WorkstationController {
       this.stepOnce();
     } else if (key === 'r') {
       this.reset();
+    } else if (key === 'c') {
+      this.setCompareMode(!this.compareMode);
     } else if (/^[1-4]$/.test(key)) {
       this.setView(VIEWS[Number(key) - 1]);
     } else if (Object.hasOwn(TOGGLE_KEYS, key)) {
@@ -722,4 +893,10 @@ export class WorkstationController {
 
 function visible(s: string): string {
   return s.replace(/ /g, '␣').replace(/\n/g, '⏎');
+}
+
+function cloneWeights(weights: AlgorithmWeights): AlgorithmWeights {
+  const out: Record<string, Float32Array> = {};
+  for (const [k, v] of Object.entries(weights)) out[k] = v.slice();
+  return out;
 }

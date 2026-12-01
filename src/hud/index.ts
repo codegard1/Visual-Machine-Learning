@@ -4,3 +4,4 @@ export * from './runScrubber';
 export * from './algorithmPicker';
 export * from './hyperparamForm';
 export * from './persistenceController';
+export * from './comparisonPanel';
