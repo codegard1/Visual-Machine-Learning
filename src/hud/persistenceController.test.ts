@@ -198,4 +198,103 @@ describe('PersistenceController (#23)', () => {
     controller.dispose();
     apiCtrl.dispose();
   });
+
+  it('waits for storagePromise, captures save state synchronously, sorts checkpoints chronologically, and invalidates stale saves on reset', async () => {
+    const apiRepo = new InMemoryStorageRepository();
+    const baseApi = { ...createMemoryRuntimeStorage(apiRepo), backend: 'api' as const };
+    let resolveProbe!: (storage: typeof baseApi) => void;
+    const storagePromise = new Promise<typeof baseApi>((resolve) => {
+      resolveProbe = resolve;
+    });
+
+    let releaseCreateRun!: () => void;
+    const delayedApi = {
+      ...baseApi,
+      createRun: async (input: Parameters<typeof baseApi.createRun>[0]) => {
+        await new Promise<void>((resolve) => {
+          releaseCreateRun = resolve;
+        });
+        return baseApi.createRun(input);
+      },
+    };
+
+    const store = new TelemetryStore(20);
+    const loop = new TrainingLoop(store, { seed: 21 }, 1);
+    const root = document.createElement('section');
+    document.body.appendChild(root);
+
+    const controller = new PersistenceController({
+      storage: createMemoryRuntimeStorage(),
+      storagePromise,
+      loop,
+      root,
+      autoSaveEvery: 0,
+    });
+
+    const initPromise = controller.init();
+    loop.stepOnce();
+    loop.stepOnce();
+    const step2Weights = loop.getWeights();
+
+    // Trigger save before storagePromise resolves; advance loop before createRun finishes.
+    const savePromise = controller.saveCurrentCheckpoint();
+    loop.stepOnce();
+    loop.stepOnce();
+    expect(loop.currentTrainer.step).toBe(4);
+
+    resolveProbe(delayedApi);
+    await new Promise((r) => setTimeout(r, 0));
+    releaseCreateRun();
+
+    const savedAt2 = await savePromise;
+    await initPromise;
+
+    expect(savedAt2?.step).toBe(2);
+    expect(areFloat32ArraysBitEqual(savedAt2!.weights.W1, step2Weights.W1)).toBe(true);
+    expect(controller.getStateSummary().backend).toBe('api');
+
+    // Save a second checkpoint at step 4, then scrub back to step 2 and save step 1 (out of order).
+    await controller.saveCurrentCheckpoint();
+    controller.scrubToIndex(0);
+    loop.restoreCheckpoint({
+      step: 1,
+      loss: 1.5,
+      learningRate: 0.2,
+      weights: step2Weights,
+    });
+    await controller.saveCurrentCheckpoint();
+    expect(controller.getStateSummary().activeIndex).toBe(0);
+    expect(controller.getStateSummary().checkpointCount).toBe(3);
+
+    // An in-flight save interrupted by notifyReset() must not clobber the new session.
+    const memStorage = createMemoryRuntimeStorage();
+    let releaseResetSave!: () => void;
+    const slowStorage = {
+      ...memStorage,
+      saveCheckpoint: async (input: Parameters<typeof memStorage.saveCheckpoint>[0]) => {
+        await new Promise<void>((resolve) => {
+          releaseResetSave = resolve;
+        });
+        return memStorage.saveCheckpoint(input);
+      },
+    };
+    const resetRoot = document.createElement('section');
+    document.body.appendChild(resetRoot);
+    const resetCtrl = new PersistenceController({
+      storage: slowStorage,
+      loop,
+      root: resetRoot,
+      autoSaveEvery: 0,
+    });
+    const staleSave = resetCtrl.saveCurrentCheckpoint();
+    await new Promise((r) => setTimeout(r, 0));
+    resetCtrl.notifyReset();
+    releaseResetSave();
+    expect(await staleSave).toBeNull();
+    expect(resetCtrl.getStateSummary().activeRunId).toBeNull();
+    expect(resetCtrl.getStateSummary().checkpointCount).toBe(0);
+
+    controller.dispose();
+    resetCtrl.dispose();
+  });
 });

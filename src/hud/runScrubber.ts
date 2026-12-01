@@ -44,8 +44,8 @@ export class RunScrubber {
   private readonly nextButton: HTMLButtonElement;
   private readonly readout: HTMLElement;
   private readonly actionRow: HTMLElement;
-  private readonly autoSaveSelect: HTMLSelectElement | null = null;
-  private readonly importInput: HTMLInputElement | null = null;
+  private readonly autoSaveSelect: HTMLSelectElement | null;
+  private readonly importInput: HTMLInputElement | null;
   private statusEl: HTMLElement | null = null;
   private readonly modeBadge: HTMLElement;
   private state: RunScrubberState = {
@@ -114,6 +114,8 @@ export class RunScrubber {
       }
       autoRow.append(autoLbl, this.autoSaveSelect);
       children.push(autoRow);
+    } else {
+      this.autoSaveSelect = null;
     }
 
     this.readout = document.createElement('div');
@@ -135,6 +137,8 @@ export class RunScrubber {
       this.importInput.hidden = true;
       this.importInput.dataset.scrubberImportInput = 'true';
       children.push(this.importInput);
+    } else {
+      this.importInput = null;
     }
     root.replaceChildren(...children);
 

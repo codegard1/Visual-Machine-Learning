@@ -181,6 +181,27 @@ describe('TrainingLoop', () => {
       new Uint32Array(step6Weights.W1.buffer),
     );
 
+    // Restoring context updates probeTarget consistently with the restored context (from explicit target or corpus lookup).
+    const probeTrainer = new Trainer({ corpus: 'abcdefgh', contextSize: 3, seed: 11 });
+    probeTrainer.restoreCheckpoint({
+      step: 1,
+      loss: 1.2,
+      learningRate: 0.2,
+      context: 'abc',
+      weights: probeTrainer.getWeights(),
+    });
+    expect(probeTrainer.snapshot().prediction.target).toBe('d');
+
+    probeTrainer.restoreCheckpoint({
+      step: 1,
+      loss: 1.2,
+      learningRate: 0.2,
+      context: 'abc',
+      target: 'h',
+      weights: probeTrainer.getWeights(),
+    });
+    expect(probeTrainer.snapshot().prediction.target).toBe('h');
+
     // Invalid weight shape leaves existing step/weights untouched.
     expect(() =>
       loop.restoreCheckpoint({

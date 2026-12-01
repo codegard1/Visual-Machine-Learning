@@ -1,22 +1,37 @@
-import type { TrainingLoop } from '../model';
+import type { AlgorithmWeights, TrainingLoop } from '../model';
 import {
   parseExportedRunPayload,
   type CheckpointRecord,
   type ExportedRunPayload,
   type RuntimeStorage,
+  type TrainingRunConfig,
   type TrainingRunRecord,
 } from '../storage';
-import type { TrainingSnapshot } from '../telemetry/types';
+import type { TokenProbability, TrainingSnapshot } from '../telemetry/types';
 import { RunScrubber } from './runScrubber';
 
 export interface PersistenceControllerOptions {
   readonly storage: RuntimeStorage;
+  /** Optional startup storage probe (e.g. `probeStorageBackend()`) awaited before reads/writes. */
+  readonly storagePromise?: Promise<RuntimeStorage>;
   readonly loop: TrainingLoop;
   readonly root: HTMLElement;
   readonly autoSaveEvery?: number;
   readonly onCheckpointApplied?: () => void;
   readonly downloadUrl?: (url: string, filename: string) => void;
   readonly downloadBlob?: (json: string, filename: string) => void;
+}
+
+interface CapturedSaveState {
+  readonly corpusName: string;
+  readonly vocabSize: number;
+  readonly config: TrainingRunConfig;
+  readonly step: number;
+  readonly loss: number;
+  readonly learningRate: number;
+  readonly context: string;
+  readonly topPredictions: readonly TokenProbability[];
+  readonly weights: AlgorithmWeights;
 }
 
 /**
@@ -26,6 +41,8 @@ export interface PersistenceControllerOptions {
  */
 export class PersistenceController {
   private storage: RuntimeStorage;
+  private readyStorage: Promise<RuntimeStorage> | null;
+  private storageGeneration = 0;
   private readonly loop: TrainingLoop;
   private readonly scrubber: RunScrubber;
   private readonly onCheckpointApplied?: () => void;
@@ -40,12 +57,16 @@ export class PersistenceController {
   private autoSaveEvery: number;
   private lastAutoSavedStep = 0;
   private saveInFlight: Promise<CheckpointRecord | null> | null = null;
+  private sessionId = 0;
   private statusMessage = 'READY';
   private statusError = false;
   private disposed = false;
 
   constructor(options: PersistenceControllerOptions) {
     this.storage = options.storage;
+    this.readyStorage = options.storagePromise
+      ? this.attachStoragePromise(options.storagePromise)
+      : null;
     this.loop = options.loop;
     this.autoSaveEvery = options.autoSaveEvery ?? 50;
     this.onCheckpointApplied = options.onCheckpointApplied;
@@ -80,14 +101,21 @@ export class PersistenceController {
   }
 
   async init(): Promise<void> {
+    const session = this.sessionId;
     try {
-      this.runs = await this.storage.listRuns();
+      const storage = await this.getReadyStorage();
+      if (this.disposed || session !== this.sessionId) return;
+      const runs = await storage.listRuns();
+      if (this.disposed || session !== this.sessionId) return;
+      this.runs = runs;
       this.setStatus(
         this.runs.length > 0 ? `${this.runs.length} SAVED RUN(S)` : 'READY',
         false,
       );
     } catch (err) {
-      this.setStatus(errorMessage(err), true);
+      if (!this.disposed && session === this.sessionId) {
+        this.setStatus(errorMessage(err), true);
+      }
     }
   }
 
@@ -98,6 +126,8 @@ export class PersistenceController {
   async setStorage(nextStorage: RuntimeStorage): Promise<void> {
     if (this.disposed) return;
     if (this.activeRunId === null) {
+      this.storageGeneration++;
+      this.readyStorage = null;
       this.storage = nextStorage;
       await this.init();
     }
@@ -115,22 +145,34 @@ export class PersistenceController {
       return;
     }
     this.lastAutoSavedStep = snapshot.step;
-    void this.saveCurrentCheckpoint();
+    void this.saveCurrentCheckpoint(this.captureSaveState());
   }
 
-  async saveCurrentCheckpoint(): Promise<CheckpointRecord | null> {
+  async saveCurrentCheckpoint(captured?: CapturedSaveState): Promise<CheckpointRecord | null> {
+    if (this.disposed) return null;
     if (this.saveInFlight) return this.saveInFlight;
-    this.saveInFlight = this.doSaveCheckpoint().finally(() => {
-      this.saveInFlight = null;
+    // Capture synchronously before any async storage probe / createRun await mutates the trainer.
+    const snapshotToSave = captured ?? this.captureSaveState();
+    const session = this.sessionId;
+    const pending = this.doSaveCheckpoint(snapshotToSave, session).finally(() => {
+      if (this.saveInFlight === pending) {
+        this.saveInFlight = null;
+      }
     });
-    return this.saveInFlight;
+    this.saveInFlight = pending;
+    return pending;
   }
 
   async selectRun(runId: string): Promise<void> {
     this.loop.pause();
+    this.sessionId++;
+    this.saveInFlight = null;
+    const session = this.sessionId;
     try {
-      const loaded = await this.storage.listCheckpoints(runId);
-      if (this.disposed) return;
+      const storage = await this.getReadyStorage();
+      if (this.disposed || session !== this.sessionId) return;
+      const loaded = await storage.listCheckpoints(runId);
+      if (this.disposed || session !== this.sessionId) return;
       this.activeRunId = runId;
       this.checkpoints = loaded;
       this.liveMode = false;
@@ -145,7 +187,9 @@ export class PersistenceController {
       this.applyCheckpointAtIndex(targetIndex);
       this.setStatus(`LOADED STEP ${loaded[targetIndex].step}`, false);
     } catch (err) {
-      this.setStatus(errorMessage(err), true);
+      if (!this.disposed && session === this.sessionId) {
+        this.setStatus(errorMessage(err), true);
+      }
     }
   }
 
@@ -159,28 +203,35 @@ export class PersistenceController {
   }
 
   async exportActiveRun(): Promise<ExportedRunPayload | null> {
+    const session = this.sessionId;
     try {
       if (this.checkpoints.length === 0) {
         const saved = await this.saveCurrentCheckpoint();
-        if (!saved) return null;
+        if (!saved || this.disposed || session !== this.sessionId) return null;
       }
       const runId = this.activeRunId;
-      if (!runId) return null;
+      if (!runId || session !== this.sessionId) return null;
+
+      const storage = await this.getReadyStorage();
+      if (this.disposed || session !== this.sessionId) return null;
 
       const filename = `run-${safeFilePart(runId)}.json`;
-      const downloadUrl = this.storage.getExportDownloadUrl(runId);
+      const downloadUrl = storage.getExportDownloadUrl(runId);
       if (downloadUrl !== null) {
         this.downloadUrl(downloadUrl, filename);
         this.setStatus(`EXPORTED ${filename}`, false);
         return null;
       }
 
-      const payload = await this.storage.exportRun(runId);
+      const payload = await storage.exportRun(runId);
+      if (this.disposed || session !== this.sessionId) return null;
       this.downloadBlob(JSON.stringify(payload, null, 2), filename);
       this.setStatus(`EXPORTED ${filename}`, false);
       return payload;
     } catch (err) {
-      this.setStatus(errorMessage(err), true);
+      if (!this.disposed && session === this.sessionId) {
+        this.setStatus(errorMessage(err), true);
+      }
       return null;
     }
   }
@@ -197,9 +248,15 @@ export class PersistenceController {
 
   async importJsonText(text: string): Promise<TrainingRunRecord | null> {
     this.loop.pause();
+    this.sessionId++;
+    this.saveInFlight = null;
+    const session = this.sessionId;
     try {
+      const storage = await this.getReadyStorage();
+      if (this.disposed || session !== this.sessionId) return null;
       const parsed = parseExportedRunPayload(text);
-      const latestRuns = await this.storage.listRuns();
+      const latestRuns = await storage.listRuns();
+      if (this.disposed || session !== this.sessionId) return null;
       const existingIds = new Set(latestRuns.map((r) => r.id));
       const importOptions = existingIds.has(parsed.run.id)
         ? {
@@ -208,14 +265,19 @@ export class PersistenceController {
           }
         : undefined;
 
-      const imported = await this.storage.importRun(parsed, importOptions);
-      if (this.disposed) return imported;
-      this.runs = await this.storage.listRuns();
+      const imported = await storage.importRun(parsed, importOptions);
+      if (this.disposed || session !== this.sessionId) return imported;
+      this.runs = await storage.listRuns();
+      if (this.disposed || session !== this.sessionId) return imported;
       await this.selectRun(imported.id);
-      this.setStatus(`IMPORTED ${imported.name}`, false);
+      if (!this.disposed) {
+        this.setStatus(`IMPORTED ${imported.name}`, false);
+      }
       return imported;
     } catch (err) {
-      this.setStatus(errorMessage(err), true);
+      if (!this.disposed && session === this.sessionId) {
+        this.setStatus(errorMessage(err), true);
+      }
       return null;
     }
   }
@@ -229,6 +291,8 @@ export class PersistenceController {
   }
 
   notifyReset(): void {
+    this.sessionId++;
+    this.saveInFlight = null;
     this.activeRunId = null;
     this.checkpoints = [];
     this.activeIndex = 0;
@@ -263,19 +327,68 @@ export class PersistenceController {
 
   dispose(): void {
     this.disposed = true;
+    this.sessionId++;
+    this.saveInFlight = null;
     this.scrubber.dispose();
   }
 
-  protected async ensureActiveRunId(): Promise<string> {
-    if (this.activeRunId) return this.activeRunId;
+  private attachStoragePromise(promise: Promise<RuntimeStorage>): Promise<RuntimeStorage> {
+    const gen = this.storageGeneration;
+    const pending = promise
+      .then(
+        (nextStorage) => {
+          if (!this.disposed && gen === this.storageGeneration && this.activeRunId === null) {
+            this.storage = nextStorage;
+          }
+          return this.storage;
+        },
+        () => this.storage,
+      )
+      .finally(() => {
+        if (this.readyStorage === pending) {
+          this.readyStorage = null;
+        }
+      });
+    return pending;
+  }
+
+  private async getReadyStorage(): Promise<RuntimeStorage> {
+    if (this.readyStorage) {
+      return this.readyStorage;
+    }
+    return this.storage;
+  }
+
+  private captureSaveState(): CapturedSaveState {
     const trainer = this.loop.currentTrainer;
-    const timestamp = new Date().toISOString().slice(11, 19);
-    const run = await this.storage.createRun({
-      name: `char-mlp ${timestamp}`,
+    const snap = trainer.snapshot();
+    return {
       corpusName: 'default',
       vocabSize: trainer.vocab.size,
       config: { ...trainer.config },
+      step: snap.step,
+      loss: snap.loss,
+      learningRate: snap.learningRate,
+      context: snap.prediction.context,
+      topPredictions: snap.prediction.topK,
+      weights: this.loop.getWeights(),
+    };
+  }
+
+  protected async ensureActiveRunId(
+    storage: RuntimeStorage,
+    captured: CapturedSaveState,
+    session: number,
+  ): Promise<string | null> {
+    if (this.activeRunId) return this.activeRunId;
+    const timestamp = new Date().toISOString().slice(11, 19);
+    const run = await storage.createRun({
+      name: `char-mlp ${timestamp}`,
+      corpusName: captured.corpusName,
+      vocabSize: captured.vocabSize,
+      config: captured.config,
     });
+    if (this.disposed || session !== this.sessionId) return null;
     this.activeRunId = run.id;
     return run.id;
   }
@@ -319,32 +432,43 @@ export class PersistenceController {
     this.onCheckpointApplied?.();
   }
 
-  private async doSaveCheckpoint(): Promise<CheckpointRecord | null> {
+  private async doSaveCheckpoint(
+    captured: CapturedSaveState,
+    session: number,
+  ): Promise<CheckpointRecord | null> {
     try {
-      const runId = await this.ensureActiveRunId();
-      const trainer = this.loop.currentTrainer;
-      const snap = trainer.snapshot();
-      const weights = this.loop.getWeights();
+      const storage = await this.getReadyStorage();
+      if (this.disposed || session !== this.sessionId) return null;
+      const runId = await this.ensureActiveRunId(storage, captured, session);
+      if (!runId || this.disposed || session !== this.sessionId) return null;
 
-      const saved = await this.storage.saveCheckpoint({
+      const saved = await storage.saveCheckpoint({
         runId,
-        step: snap.step,
-        loss: snap.loss,
-        learningRate: snap.learningRate,
-        context: snap.prediction.context,
-        topPredictions: snap.prediction.topK,
-        weights,
+        step: captured.step,
+        loss: captured.loss,
+        learningRate: captured.learningRate,
+        context: captured.context,
+        topPredictions: captured.topPredictions,
+        weights: captured.weights,
       });
 
-      if (this.disposed) return saved;
-      this.checkpoints = [...this.checkpoints, saved];
-      this.activeIndex = this.checkpoints.length - 1;
+      if (this.disposed || session !== this.sessionId) return null;
+      const sorted = [...this.checkpoints, saved].sort(
+        (a, b) => a.step - b.step || a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id),
+      );
+      this.checkpoints = sorted;
+      const nextIndex = sorted.findIndex((c) => c.id === saved.id);
+      this.activeIndex = nextIndex >= 0 ? nextIndex : sorted.length - 1;
       this.lastAutoSavedStep = saved.step;
-      this.runs = await this.storage.listRuns();
+      const runs = await storage.listRuns();
+      if (this.disposed || session !== this.sessionId) return null;
+      this.runs = runs;
       this.setStatus(`SAVED STEP ${saved.step}`, false);
       return saved;
     } catch (err) {
-      this.setStatus(errorMessage(err), true);
+      if (!this.disposed && session === this.sessionId) {
+        this.setStatus(errorMessage(err), true);
+      }
       return null;
     }
   }
