@@ -93,7 +93,10 @@ describe('Trainer', () => {
     checkpoint.C[1] = 1e-42;
 
     const target = new Trainer({ seed: 9 });
+    target.trainStep();
     target.loadWeights(checkpoint);
+    expect(Object.keys(checkpoint).sort()).toEqual(['C', 'W1', 'W2', 'b1', 'b2']);
+    expect(target.step).toBe(1);
     expect(new Uint32Array(target.model.C.buffer)).toEqual(new Uint32Array(checkpoint.C.buffer));
 
     checkpoint.C[0] = checkpoint.C[0] + 1;

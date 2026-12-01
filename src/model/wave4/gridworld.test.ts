@@ -53,6 +53,7 @@ describe('GridWorldEngine (Wave 4 RL)', () => {
       DEFAULT_GRIDWORLD_CONFIG;
     const dists = bfsDistances(rows, cols, walls, goalIndex);
     expect(snap.agentPath).toHaveLength(dists[0] + 1);
+    expect(snap.episodeReturn).toBeCloseTo(snap.values[0], 5);
 
     for (let s = 0; s < rows * cols; s++) {
       if (snap.walls[s] === 1) {
@@ -89,6 +90,7 @@ describe('GridWorldEngine (Wave 4 RL)', () => {
     const greedySnap = qEngine.snapshot();
     expect(greedySnap.reachedGoal).toBe(true);
     expect(greedySnap.agentPath[greedySnap.agentPath.length - 1]).toBe(35);
+    expect(greedySnap.episodeReturn).toBeGreaterThan(0.25);
 
     const tdEngine = new GridWorldEngine({
       seed: 4003,

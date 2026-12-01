@@ -143,6 +143,11 @@ export class Trainer implements AlgorithmEngine<TrainingSnapshot, NetworkTopolog
     this.learningRate = value;
   }
 
+  /**
+   * Returns copies of the parameter tensors only (`C`, `W1`, `b1`, `W2`, `b2`).
+   * Does not include `stepCount` or PRNG state (`rng`/`sampleRng`), which are
+   * persisted alongside weights as external checkpoint metadata in `StorageRepository`.
+   */
   getWeights(): AlgorithmWeights {
     return {
       C: this.model.C.slice(),
@@ -153,6 +158,10 @@ export class Trainer implements AlgorithmEngine<TrainingSnapshot, NetworkTopolog
     };
   }
 
+  /**
+   * Atomically hydrates parameter tensors (`C`, `W1`, `b1`, `W2`, `b2`) without
+   * mutating `stepCount` or PRNG state.
+   */
   loadWeights(weights: AlgorithmWeights): void {
     const destinations: Readonly<Record<string, Float32Array>> = {
       C: this.model.C,

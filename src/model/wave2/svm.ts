@@ -185,8 +185,16 @@ export class SvmEngine implements AlgorithmEngine<SvmSnapshot, AlgorithmDescript
     if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) {
       throw new Error(`${key} must be positive and finite`);
     }
-    if (key === 'c') this.#c = value;
-    else this.#gamma = value;
+    if (key === 'c') {
+      this.#c = value;
+      if (this.#alphas.some((alpha) => alpha > value)) {
+        // Re-feasible dual variables so box constraints 0 <= alpha_i <= C stay satisfied.
+        this.#alphas.fill(0);
+        this.#bias = 0;
+      }
+    } else {
+      this.#gamma = value;
+    }
   }
 
   getWeights(): AlgorithmWeights {
@@ -275,7 +283,7 @@ export class SvmEngine implements AlgorithmEngine<SvmSnapshot, AlgorithmDescript
       low = Math.max(0, ai + aj - this.#c);
       high = Math.min(this.#c, ai + aj);
     }
-    if (low === high) return false;
+    if (low >= high) return false;
 
     const eta = 2 * this.kernel(i, j) - this.kernel(i, i) - this.kernel(j, j);
     if (eta >= 0) return false;

@@ -92,7 +92,11 @@ export class LogisticEngine implements AlgorithmEngine<LogisticSnapshot, Algorit
     if (!Number.isFinite(this.#config.learningRate) || this.#config.learningRate <= 0) {
       throw new Error('learningRate must be positive and finite');
     }
-    if (this.#config.threshold <= 0 || this.#config.threshold >= 1) {
+    if (
+      !Number.isFinite(this.#config.threshold) ||
+      this.#config.threshold <= 0 ||
+      this.#config.threshold >= 1
+    ) {
       throw new Error('threshold must be between 0 and 1');
     }
     if (this.#config.sampleCount < 4) throw new Error('sampleCount must be at least 4');
@@ -183,7 +187,7 @@ export class LogisticEngine implements AlgorithmEngine<LogisticSnapshot, Algorit
       return;
     }
     if (key === 'threshold') {
-      if (typeof value !== 'number' || value <= 0 || value >= 1) {
+      if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0 || value >= 1) {
         throw new Error('threshold must be between 0 and 1');
       }
       this.#threshold = value;
