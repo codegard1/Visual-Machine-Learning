@@ -220,8 +220,8 @@ export class NetworkView implements VisualizationScene<NetworkPayload> {
   }
 
   private buildLayer(desc: LayerDescriptor, x: number): LayerView {
-    const cols = Math.ceil(Math.sqrt(desc.size));
-    const rows = Math.ceil(desc.size / cols);
+    const cols = Math.max(1, Math.ceil(Math.sqrt(desc.size)));
+    const rows = Math.max(1, Math.ceil(desc.size / cols));
     const positions = new Float32Array(desc.size * 3);
     for (let i = 0; i < desc.size; i++) {
       const c = i % cols;
@@ -234,8 +234,9 @@ export class NetworkView implements VisualizationScene<NetworkPayload> {
     const mesh = new THREE.InstancedMesh(
       new THREE.BoxGeometry(1, 1, 1),
       new THREE.MeshBasicMaterial({ color: 0xffffff }),
-      desc.size,
+      Math.max(1, desc.size),
     );
+    mesh.count = desc.size;
     mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
     const black = new THREE.Color(0, 0, 0);
     for (let i = 0; i < desc.size; i++) mesh.setColorAt(i, black);
@@ -243,7 +244,9 @@ export class NetworkView implements VisualizationScene<NetworkPayload> {
     this.root.add(mesh);
 
     // Static wireframe "cells" around each node: the crisp CAD look.
-    const cellEdges = new THREE.EdgesGeometry(new THREE.BoxGeometry(NODE_SIZE, NODE_SIZE, NODE_SIZE));
+    const cellBox = new THREE.BoxGeometry(NODE_SIZE, NODE_SIZE, NODE_SIZE);
+    const cellEdges = new THREE.EdgesGeometry(cellBox);
+    cellBox.dispose();
     const edgePos = cellEdges.getAttribute('position').array;
     const merged = new Float32Array(edgePos.length * desc.size);
     for (let i = 0; i < desc.size; i++) {
