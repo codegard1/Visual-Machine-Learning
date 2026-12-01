@@ -13,10 +13,10 @@
  * a remote telemetry source) here.
  */
 import './style.css';
-import { Hud, type HudActions } from './hud';
+import { Hud, type HudActions, PersistenceController } from './hud';
 import { MAX_LEARNING_RATE, MAX_STEPS_PER_TICK, MIN_LEARNING_RATE, TrainingLoop } from './model';
 import { DEFAULT_VIEW_OPTIONS, SceneController, type ViewPreset } from './scene';
-import { probeStorageBackend } from './storage';
+import { createMemoryRuntimeStorage, probeStorageBackend } from './storage';
 import { TelemetryStore } from './telemetry';
 
 const app = document.querySelector<HTMLDivElement>('#app');
@@ -55,13 +55,25 @@ if (benchId) {
   const store = new TelemetryStore();
   const scene = new SceneController(viewport);
 
-  // `loop` is created after subscribers are attached so they receive the
-  // initial topology/snapshot; actions are only invoked after that.
+  // `loop` and `persistence` are created after subscribers are attached so
+  // they receive the initial topology/snapshot cleanly.
   let loop: TrainingLoop | null = null;
+  let persistence: PersistenceController | null = null;
   const actions: HudActions = {
-    togglePlay: () => loop?.toggle(),
-    step: () => loop?.stepOnce(),
-    reset: () => loop?.reset(),
+    togglePlay: () => {
+      if (!loop) return;
+      const wasRunning = loop.isRunning;
+      loop.toggle();
+      if (!wasRunning) persistence?.notifyResumed();
+    },
+    step: () => {
+      persistence?.notifyResumed();
+      loop?.stepOnce();
+    },
+    reset: () => {
+      loop?.reset();
+      persistence?.notifyReset();
+    },
     setLearningRate: (lr) => loop?.setLearningRate(lr),
     setStepsPerTick: (n) => loop?.setStepsPerTick(n),
     setView: (preset) => scene.setView(preset),
@@ -79,6 +91,9 @@ if (benchId) {
     DEFAULT_VIEW_OPTIONS,
   );
 
+  const scrubberRoot = document.createElement('section');
+  hudRoot.appendChild(scrubberRoot);
+
   const unsubscribe = store.subscribe((event, state) => {
     switch (event.type) {
       case 'topology':
@@ -86,6 +101,7 @@ if (benchId) {
         break;
       case 'snapshot':
         scene.applySnapshot(event.snapshot);
+        persistence?.onLiveSnapshot(event.snapshot);
         break;
       case 'reset':
         scene.clearTransient();
@@ -97,11 +113,18 @@ if (benchId) {
   });
 
   loop = new TrainingLoop(store);
+  persistence = new PersistenceController({
+    storage: createMemoryRuntimeStorage(),
+    loop,
+    root: scrubberRoot,
+    autoSaveEvery: 50,
+    onCheckpointApplied: () => scene.clearTransient(),
+  });
   loop.play();
 
   let disposed = false;
   void probeStorageBackend().then((storage) => {
-    if (!disposed) void storage.listRuns().catch(() => {});
+    if (!disposed) void persistence?.setStorage(storage);
   });
 
   let last = performance.now();
@@ -121,6 +144,7 @@ if (benchId) {
       cancelAnimationFrame(rafId);
       unsubscribe();
       loop?.pause();
+      persistence?.dispose();
       hud.dispose();
       scene.dispose();
     });

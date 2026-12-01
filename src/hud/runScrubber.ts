@@ -15,6 +15,10 @@ export interface RunScrubberState {
   readonly checkpoints: readonly RunScrubberCheckpointSummary[];
   readonly activeIndex: number;
   readonly liveMode?: boolean;
+  readonly storageLabel?: string;
+  readonly autoSaveEvery?: number;
+  readonly statusMessage?: string;
+  readonly statusError?: boolean;
 }
 
 export interface RunScrubberActions {
@@ -23,6 +27,7 @@ export interface RunScrubberActions {
   onSaveCheckpoint(): void;
   onExportJson(): void;
   onImportJson(): void;
+  onAutoSaveChange?(every: number): void;
 }
 
 /**
@@ -37,6 +42,9 @@ export class RunScrubber {
   private readonly slider: HTMLInputElement;
   private readonly nextButton: HTMLButtonElement;
   private readonly readout: HTMLElement;
+  private readonly actionRow: HTMLElement;
+  private readonly autoSaveSelect: HTMLSelectElement | null = null;
+  private statusEl: HTMLElement | null = null;
   private readonly modeBadge: HTMLElement;
   private state: RunScrubberState = {
     runs: [],
@@ -81,20 +89,47 @@ export class RunScrubber {
     this.nextButton = makeActionButton('NEXT', 'next');
     scrubRow.append(this.prevButton, this.slider, this.nextButton);
 
+    const children: HTMLElement[] = [header, runRow, scrubRow];
+
+    if (actions.onAutoSaveChange) {
+      const autoRow = document.createElement('label');
+      autoRow.className = 'widget-field';
+      const autoLbl = document.createElement('span');
+      autoLbl.textContent = 'AUTO';
+      this.autoSaveSelect = document.createElement('select');
+      this.autoSaveSelect.className = 'widget-select';
+      this.autoSaveSelect.dataset.scrubberAutosave = 'true';
+      for (const [val, text] of [
+        ['0', 'OFF'],
+        ['25', 'EVERY 25 STEPS'],
+        ['50', 'EVERY 50 STEPS'],
+        ['100', 'EVERY 100 STEPS'],
+      ] as const) {
+        const opt = document.createElement('option');
+        opt.value = val;
+        opt.textContent = text;
+        this.autoSaveSelect.appendChild(opt);
+      }
+      autoRow.append(autoLbl, this.autoSaveSelect);
+      children.push(autoRow);
+    }
+
     this.readout = document.createElement('div');
     this.readout.className = 'scrubber-readout';
 
-    const actionRow = document.createElement('div');
-    actionRow.className = 'widget-actions';
-    actionRow.append(
+    this.actionRow = document.createElement('div');
+    this.actionRow.className = 'widget-actions';
+    this.actionRow.append(
       makeActionButton('SAVE CKPT', 'save'),
       makeActionButton('EXPORT', 'export'),
       makeActionButton('IMPORT', 'import'),
     );
 
-    root.replaceChildren(header, runRow, scrubRow, this.readout, actionRow);
+    children.push(this.readout, this.actionRow);
+    root.replaceChildren(...children);
 
     this.runSelect.addEventListener('change', this.onRunChange);
+    this.autoSaveSelect?.addEventListener('change', this.onAutoSaveSelectChange);
     this.slider.addEventListener('input', this.onSliderInput);
     root.addEventListener('click', this.onClick);
     this.render(this.state);
@@ -143,15 +178,42 @@ export class RunScrubber {
       const cp = nextState.checkpoints[clampedIdx];
       this.readout.textContent = `CKPT ${clampedIdx + 1}/${total} · STEP ${String(cp.step).padStart(4, '0')} · LOSS ${cp.loss.toFixed(4)}`;
     }
+
+    if (this.autoSaveSelect && nextState.autoSaveEvery !== undefined) {
+      this.autoSaveSelect.value = String(nextState.autoSaveEvery);
+    }
+
+    if (nextState.storageLabel !== undefined || nextState.statusMessage !== undefined) {
+      if (!this.statusEl) {
+        this.statusEl = document.createElement('div');
+        this.statusEl.className = 'scrubber-status';
+        this.statusEl.dataset.scrubberStatus = 'true';
+        this.root.appendChild(this.statusEl);
+      }
+      const prefix = nextState.storageLabel ? `[${nextState.storageLabel}] ` : '';
+      this.statusEl.textContent = `${prefix}${nextState.statusMessage ?? ''}`.trim();
+      this.statusEl.classList.toggle('is-error', Boolean(nextState.statusError));
+    } else if (this.statusEl) {
+      this.statusEl.remove();
+      this.statusEl = null;
+    }
   }
 
   dispose(): void {
     this.runSelect.removeEventListener('change', this.onRunChange);
+    this.autoSaveSelect?.removeEventListener('change', this.onAutoSaveSelectChange);
     this.slider.removeEventListener('input', this.onSliderInput);
     this.root.removeEventListener('click', this.onClick);
+    this.statusEl = null;
     this.root.replaceChildren();
     this.root.classList.remove('panel', 'run-scrubber');
   }
+
+  private readonly onAutoSaveSelectChange = (): void => {
+    if (this.autoSaveSelect) {
+      this.actions.onAutoSaveChange?.(Number(this.autoSaveSelect.value));
+    }
+  };
 
   private readonly onRunChange = (): void => {
     if (this.runSelect.value) {

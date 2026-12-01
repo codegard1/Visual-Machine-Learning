@@ -616,3 +616,57 @@ pre {
 .hyperparam-fields .slider {
   grid-template-columns: 72px 1fr 4.2em;
 }
+
+/* Live HUD Run Scrubber & JSON Replay (Epic 4 / #23, #24) */
+.hud > .run-scrubber {
+  right: 16px;
+  bottom: 16px;
+  width: 280px;
+  z-index: 2;
+}
+
+.run-scrubber button {
+  flex: 1;
+  font: inherit;
+  font-size: 10px;
+  letter-spacing: 0.08em;
+  color: var(--phosphor);
+  background: transparent;
+  border: 1px solid var(--line);
+  padding: 4px 6px;
+  cursor: pointer;
+}
+
+.run-scrubber button:hover:not(:disabled):not(.active) {
+  background: rgba(57, 255, 156, 0.08);
+}
+
+.run-scrubber button:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.scrubber-status {
+  margin-top: 6px;
+  font-size: 10px;
+  letter-spacing: 0.06em;
+  color: var(--cyan);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.scrubber-status.is-error {
+  color: var(--magenta);
+}
+
+.run-scrubber.is-drag-over {
+  border-color: var(--amber);
+  box-shadow: 0 0 0 1px var(--amber), 0 0 20px rgba(255, 176, 46, 0.25) inset;
+}
+
+@media (max-width: 1180px) {
+  .hud > .run-scrubber {
+    display: none;
+  }
+}

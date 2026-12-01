@@ -74,6 +74,15 @@ export class TelemetryStore {
     this.emit({ type: 'reset' });
   }
 
+  /** Replaces buffered loss history (e.g. when scrubbing checkpoints). */
+  setLossHistory(losses: readonly number[]): void {
+    this.history.length = 0;
+    const start = Math.max(0, losses.length - this.historyLength);
+    for (let i = start; i < losses.length; i++) {
+      this.history.push(losses[i]);
+    }
+  }
+
   private emit(event: TelemetryEvent): void {
     const state = this.getState();
     for (const listener of this.listeners) listener(event, state);

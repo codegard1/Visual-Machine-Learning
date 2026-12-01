@@ -26,6 +26,14 @@ export interface TrainerConfig {
   readonly sampleLength: number;
 }
 
+export interface TrainerCheckpointState {
+  readonly step: number;
+  readonly loss: number;
+  readonly learningRate: number;
+  readonly context?: string;
+  readonly weights: AlgorithmWeights;
+}
+
 export const DEFAULT_TRAINER_CONFIG: TrainerConfig = {
   corpus: DEFAULT_CORPUS,
   contextSize: 3,
@@ -174,6 +182,37 @@ export class Trainer implements AlgorithmEngine<TrainingSnapshot, NetworkTopolog
       }
     }
     for (const key of expectedKeys) destinations[key].set(weights[key]);
+  }
+
+  /** Atomically restores weights, step, loss, learning rate, and optional probe context. */
+  restoreCheckpoint(checkpoint: TrainerCheckpointState): void {
+    if (!Number.isInteger(checkpoint.step) || checkpoint.step < 0) {
+      throw new Error(`checkpoint.step must be a non-negative integer, got ${checkpoint.step}`);
+    }
+    if (!Number.isFinite(checkpoint.loss)) {
+      throw new Error('checkpoint.loss must be finite');
+    }
+    if (!Number.isFinite(checkpoint.learningRate) || checkpoint.learningRate <= 0) {
+      throw new Error('checkpoint.learningRate must be positive and finite');
+    }
+    this.loadWeights(checkpoint.weights);
+
+    this.stepCount = checkpoint.step;
+    this.lastLoss = checkpoint.loss;
+    this.smoothed = checkpoint.loss;
+    this.learningRate = checkpoint.learningRate;
+
+    if (
+      typeof checkpoint.context === 'string' &&
+      checkpoint.context.length === this.config.contextSize
+    ) {
+      try {
+        this.probeContext = this.vocab.encode(checkpoint.context);
+      } catch {
+        // Keep existing probeContext if external checkpoint context uses unfamiliar tokens.
+      }
+    }
+    this.sampleText = this.generate(this.config.sampleLength);
   }
 
   /** Runs one minibatch SGD update and returns its loss. */
