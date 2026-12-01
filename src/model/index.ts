@@ -14,3 +14,4 @@ export * from './wave2/tree';
 export * from './wave2/neighbors';
 export * from './wave3/mlp';
 export * from './wave3/cnn';
+export * from './wave3/transformer';
