@@ -47,4 +47,15 @@ describe('SvmEngine', () => {
     expect(restored.getWeights()).toEqual(source.getWeights());
     expect(() => restored.setHyperparameter('gamma', 0)).toThrow();
   });
+
+  it('keeps dual alphas within updated box constraints when C is reduced', () => {
+    const engine = new SvmEngine({ seed: 3, kernel: 'linear', c: 10 });
+    for (let i = 0; i < 20; i++) engine.trainStep();
+    expect(engine.snapshot().alphas.some((a) => a > 0.5)).toBe(true);
+
+    engine.setHyperparameter('c', 0.25);
+    engine.trainStep();
+    const after = engine.snapshot();
+    expect(after.alphas.every((a) => a >= 0 && a <= 0.25 + 1e-6)).toBe(true);
+  });
 });

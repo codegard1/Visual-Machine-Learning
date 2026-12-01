@@ -52,4 +52,15 @@ describe('LogisticEngine', () => {
     expect(restored.getWeights()).toEqual(source.getWeights());
     expect(() => restored.loadWeights({ weights: new Float32Array(2) })).toThrow();
   });
+
+  it('rejects non-finite and out-of-range threshold values in constructor and setter', () => {
+    for (const bad of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, 0, 1]) {
+      expect(() => new LogisticEngine({ mode: 'binary', threshold: bad })).toThrow(/threshold/);
+    }
+
+    const engine = new LogisticEngine({ mode: 'binary', threshold: 0.5 });
+    for (const bad of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, 0, 1]) {
+      expect(() => engine.setHyperparameter('threshold', bad)).toThrow(/threshold/);
+    }
+  });
 });
