@@ -71,6 +71,9 @@ export class Trainer implements AlgorithmEngine<TrainingSnapshot, NetworkTopolog
   /** Probe example (first item of the last batch). */
   private probeContext: Int32Array;
   private probeTarget = 0;
+  private probePosition: number;
+  private lastTableBefore: Float32Array | null = null;
+  private lastTableDelta: Float32Array | null = null;
   /** Token used to left-pad contexts at the start of the corpus. */
   private readonly padToken: number;
 
@@ -98,6 +101,7 @@ export class Trainer implements AlgorithmEngine<TrainingSnapshot, NetworkTopolog
     this.probeContext = new Int32Array(contextSize);
     this.fillExample(contextSize, this.probeContext, 0);
     this.probeTarget = this.data[contextSize];
+    this.probePosition = contextSize;
     // Uniform-guess baseline so the EMA starts somewhere sensible.
     this.lastLoss = Math.log(this.vocab.size);
     this.smoothed = this.lastLoss;
@@ -118,7 +122,7 @@ export class Trainer implements AlgorithmEngine<TrainingSnapshot, NetworkTopolog
     return {
       vocab: this.vocab.tokens,
       layers: [
-        { id: 'embed', label: `EMBED ${N}x${E}`, size: N * E, kind: 'input' },
+        { id: 'embed', label: `EMBED ${N}x${E}`, size: N * E, kind: 'input', rows: N, cols: E },
         { id: 'hidden', label: `TANH ${H}`, size: H, kind: 'hidden' },
         { id: 'output', label: `SOFTMAX ${V}`, size: V, kind: 'output' },
       ],
@@ -126,6 +130,12 @@ export class Trainer implements AlgorithmEngine<TrainingSnapshot, NetworkTopolog
         { id: 'W1', fromLayer: 'embed', toLayer: 'hidden', rows: N * E, cols: H },
         { id: 'W2', fromLayer: 'hidden', toLayer: 'output', rows: H, cols: V },
       ],
+      embedding: {
+        layerId: 'embed',
+        contextSize: N,
+        embedDim: E,
+        vocabSize: V,
+      },
     };
   }
 
@@ -201,6 +211,8 @@ export class Trainer implements AlgorithmEngine<TrainingSnapshot, NetworkTopolog
     this.lastLoss = checkpoint.loss;
     this.smoothed = checkpoint.loss;
     this.learningRate = checkpoint.learningRate;
+    this.lastTableBefore = null;
+    this.lastTableDelta = null;
 
     if (
       typeof checkpoint.context === 'string' &&
@@ -208,6 +220,8 @@ export class Trainer implements AlgorithmEngine<TrainingSnapshot, NetworkTopolog
     ) {
       try {
         this.probeContext = this.vocab.encode(checkpoint.context);
+        const idx = this.config.corpus.indexOf(checkpoint.context);
+        this.probePosition = idx >= 0 ? idx + this.config.contextSize : -1;
       } catch {
         // Keep existing probeContext if external checkpoint context uses unfamiliar tokens.
       }
@@ -222,13 +236,21 @@ export class Trainer implements AlgorithmEngine<TrainingSnapshot, NetworkTopolog
     const targets = new Int32Array(B);
     for (let b = 0; b < B; b++) {
       const t = this.rng.int(this.data.length);
+      if (b === 0) this.probePosition = t;
       this.fillExample(t, contexts, b * N);
       targets[b] = this.data[t];
     }
     this.probeContext = contexts.slice(0, N);
     this.probeTarget = targets[0];
 
+    const tableBefore = this.model.C.slice();
     const loss = this.model.trainStep(contexts, targets, B, this.learningRate);
+    const tableDelta = new Float32Array(tableBefore.length);
+    for (let i = 0; i < tableBefore.length; i++) {
+      tableDelta[i] = this.model.C[i] - tableBefore[i];
+    }
+    this.lastTableBefore = tableBefore;
+    this.lastTableDelta = tableDelta;
     this.lastLoss = loss;
     this.smoothed = this.stepCount === 0 ? loss : this.smoothed + LOSS_EMA * (loss - this.smoothed);
     this.stepCount++;
@@ -254,6 +276,21 @@ export class Trainer implements AlgorithmEngine<TrainingSnapshot, NetworkTopolog
       { id: 'output', activations: cache.probs },
     ];
     const weights: WeightTelemetry[] = [weightStats('W1', this.model.W1), weightStats('W2', this.model.W2)];
+    const context = this.vocab.decode(this.probeContext);
+    const table = this.model.C.slice();
+    let tableMaxAbs = 0;
+    for (let i = 0; i < table.length; i++) {
+      const a = Math.abs(table[i]);
+      if (a > tableMaxAbs) tableMaxAbs = a;
+    }
+    let maxDeltaAbs = 0;
+    if (this.lastTableDelta) {
+      for (let i = 0; i < this.lastTableDelta.length; i++) {
+        const a = Math.abs(this.lastTableDelta[i]);
+        if (a > maxDeltaAbs) maxDeltaAbs = a;
+      }
+    }
+    const { snippet, snippetContextStart, snippetContextLength } = this.buildSnippet(context);
 
     return {
       step: this.stepCount,
@@ -264,12 +301,57 @@ export class Trainer implements AlgorithmEngine<TrainingSnapshot, NetworkTopolog
       layers,
       weights,
       prediction: {
-        context: this.vocab.decode(this.probeContext),
+        context,
         target: this.vocab.tokens[this.probeTarget],
         targetProbability: cache.probs[this.probeTarget],
         topK: ranked.slice(0, this.config.topK),
       },
       sample: this.sampleText,
+      embedding: {
+        contextIndices: Array.from(this.probeContext),
+        table,
+        maxAbs: tableMaxAbs,
+        ...(this.lastTableBefore && this.lastTableDelta
+          ? {
+              tableBefore: this.lastTableBefore.slice(),
+              tableDelta: this.lastTableDelta.slice(),
+              maxDeltaAbs,
+            }
+          : {}),
+        snippet,
+        snippetContextStart,
+        snippetContextLength,
+      },
+    };
+  }
+
+  private buildSnippet(context: string): {
+    snippet: string;
+    snippetContextStart: number;
+    snippetContextLength: number;
+  } {
+    if (this.probePosition < 0) {
+      return {
+        snippet: context,
+        snippetContextStart: 0,
+        snippetContextLength: context.length,
+      };
+    }
+    const beforeLen = 7;
+    const afterLen = 7;
+    const { corpus, contextSize } = this.config;
+    const ctxStart = Math.max(0, this.probePosition - contextSize);
+    const ctxEnd = this.probePosition;
+    const beforeStart = Math.max(0, ctxStart - beforeLen);
+    const afterEnd = Math.min(corpus.length, ctxEnd + afterLen);
+    const prefix = beforeStart > 0 ? '...' : '';
+    const suffix = afterEnd < corpus.length ? '...' : '';
+    const before = corpus.slice(beforeStart, ctxStart);
+    const after = corpus.slice(ctxEnd, afterEnd);
+    return {
+      snippet: `${prefix}${before}${context}${after}${suffix}`,
+      snippetContextStart: prefix.length + before.length,
+      snippetContextLength: context.length,
     };
   }
 

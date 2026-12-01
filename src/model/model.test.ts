@@ -5,6 +5,12 @@ import { Rng } from './rng';
 import { Trainer } from './trainer';
 import { TrainingLoop } from './loop';
 import { SimulationLoop } from './simulationLoop';
+import {
+  SPEED_STOPS,
+  findSpeedStopIndex,
+  formatSpeedLabel,
+  speedStopAt,
+} from './speedScale';
 import type { AlgorithmWeights } from './engine';
 import { TelemetryStore } from '../telemetry/store';
 
@@ -69,6 +75,10 @@ describe('Trainer', () => {
 
   it('produces well-formed telemetry', () => {
     const trainer = new Trainer({ seed: 2, topK: 5 });
+    const step0 = trainer.snapshot();
+    expect(step0.embedding?.tableBefore).toBeUndefined();
+    expect(step0.embedding?.tableDelta).toBeUndefined();
+
     trainer.trainStep();
     const snap = trainer.snapshot();
     const topo = trainer.topology();
@@ -83,6 +93,45 @@ describe('Trainer', () => {
     const output = snap.layers[2].activations;
     expect(output.reduce((a, b) => a + b, 0)).toBeCloseTo(1, 4);
     expect(snap.prediction.topK[0].probability).toBeGreaterThanOrEqual(snap.prediction.topK[1].probability);
+
+    // Embedding metadata & telemetry (including pre-update C & delta)
+    expect(topo.layers[0].rows).toBe(trainer.config.contextSize);
+    expect(topo.layers[0].cols).toBe(trainer.config.embedDim);
+    expect(topo.embedding).toEqual({
+      layerId: 'embed',
+      contextSize: trainer.config.contextSize,
+      embedDim: trainer.config.embedDim,
+      vocabSize: trainer.vocab.size,
+    });
+    expect(snap.embedding).toBeDefined();
+    expect(snap.embedding?.contextIndices).toHaveLength(trainer.config.contextSize);
+    const expectedTableLen = trainer.vocab.size * trainer.config.embedDim;
+    expect(snap.embedding?.table.length).toBe(expectedTableLen);
+    expect(snap.embedding?.tableBefore?.length).toBe(expectedTableLen);
+    expect(snap.embedding?.tableDelta?.length).toBe(expectedTableLen);
+    expect(snap.embedding?.maxDeltaAbs).toBeGreaterThan(0);
+    for (let i = 0; i < expectedTableLen; i++) {
+      expect(snap.embedding!.tableBefore![i] + snap.embedding!.tableDelta![i]).toBeCloseTo(
+        snap.embedding!.table[i],
+        5,
+      );
+    }
+    const { snippet, snippetContextStart, snippetContextLength } = snap.embedding!;
+    expect(
+      snippet.slice(snippetContextStart, snippetContextStart + snippetContextLength),
+    ).toBe(snap.prediction.context);
+
+    // Checkpoint restore clears transient step delta
+    trainer.restoreCheckpoint({
+      step: 1,
+      loss: snap.loss,
+      learningRate: snap.learningRate,
+      context: snap.prediction.context,
+      weights: trainer.getWeights(),
+    });
+    const restoredSnap = trainer.snapshot();
+    expect(restoredSnap.embedding?.tableBefore).toBeUndefined();
+    expect(restoredSnap.embedding?.tableDelta).toBeUndefined();
   });
 
   it('hydrates exact independent weight checkpoints', () => {
@@ -239,10 +288,45 @@ describe('SimulationLoop', () => {
 
     loop.setStepsPerTick(1000);
     expect(loop.stepsPerTick).toBe(64);
+    expect(loop.stepIntervalSec).toBe(0);
     loop.play();
     expect(running).toBe(true);
     loop.pause();
     expect(running).toBe(false);
+  });
+
+  it('supports time-paced slow-mo intervals and transitions cleanly back to frame-paced', () => {
+    const store = new TelemetryStore(10);
+    const loop = new TrainingLoop(store, { seed: 11 }, 1, 2.0);
+    expect(store.getState().status.stepIntervalSec).toBe(2.0);
+
+    // Pausing prevents ticks; playing primes one immediate step, then paces every 2s.
+    expect(loop.tick(1.0)).toBe(false);
+    loop.play();
+    expect(loop.tick(0.016)).toBe(true);
+    expect(store.getState().latest?.step).toBe(1);
+
+    expect(loop.tick(0.5)).toBe(false);
+    expect(loop.tick(1.0)).toBe(false);
+    expect(loop.tick(0.6)).toBe(true);
+    expect(store.getState().latest?.step).toBe(2);
+
+    loop.setStepsPerTick(4);
+    expect(store.getState().status.stepIntervalSec).toBe(0);
+    expect(store.getState().status.stepsPerTick).toBe(4);
+    expect(loop.tick(0.016)).toBe(true);
+    expect(store.getState().latest?.step).toBe(6);
+  });
+});
+
+describe('speedScale', () => {
+  it('maps exponential speed stops monotonically and formats labels', () => {
+    expect(speedStopAt(-5)).toEqual(SPEED_STOPS[0]);
+    expect(speedStopAt(999)).toEqual(SPEED_STOPS[SPEED_STOPS.length - 1]);
+    expect(findSpeedStopIndex(1, 2)).toBe(SPEED_STOPS.findIndex((s) => s.label === '0.5/s'));
+    expect(findSpeedStopIndex(16, 0)).toBe(SPEED_STOPS.findIndex((s) => s.label === '16/f'));
+    expect(formatSpeedLabel(1, 4)).toBe('0.25/s');
+    expect(formatSpeedLabel(32, 0)).toBe('32/f');
   });
 });
 

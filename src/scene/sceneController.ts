@@ -99,6 +99,14 @@ export class SceneController {
     this.mounted?.clearTransient?.();
   }
 
+  setStepInterval(seconds: number): void {
+    this.network?.setStepDuration(seconds);
+  }
+
+  triggerStagedStep(durationSec = 3.0): void {
+    this.network?.requestStagedStep(durationSec);
+  }
+
   setView(preset: ViewPreset): void {
     this.rig.setPreset(preset);
   }

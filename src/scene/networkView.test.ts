@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { describe, expect, it } from 'vitest';
 import { createNetworkFixture, type NetworkFixturePreset } from '../fixtures';
+import { Trainer } from '../model/trainer';
 import type { NetworkPayload, NetworkTopology } from '../telemetry/types';
 import { NetworkView } from './networkView';
 import { assertFiniteGeometry, assertSceneLifecycle, trackDisposals } from './testHelpers';
@@ -126,5 +127,75 @@ describe('NetworkView (isolated)', () => {
       connections: [{ id: 'bad', fromLayer: 'only', toLayer: 'missing', rows: 1, cols: 1 }],
     };
     expect(() => new NetworkView(invalidTopology)).toThrow(/references unknown layer/);
+  });
+
+  it('renders Trainer EMBED 3x6 grid, staged lookup pipeline (including repeated tokens), and disposes without leaks', () => {
+    const trainer = new Trainer({ seed: 42 });
+    const topo = trainer.topology();
+    const view = new NetworkView(topo);
+    const parent = new THREE.Group();
+    parent.add(view.root);
+
+    view.setStepDuration(2.0);
+    trainer.trainStep();
+    const snap1 = trainer.snapshot();
+    view.apply(snap1);
+
+    const baselineRes = trackDisposals(view.root).resources;
+    const baselineTexCount = baselineRes.textures.size;
+    const baselineGeomCount = baselineRes.geometries.size;
+
+    // Step across all 4 staged phases: latch, 3 row extractions, forward wave, backprop return & C update.
+    for (const dt of [0.1, 0.35, 0.35, 0.45, 0.3, 0.25, 0.25]) {
+      view.update(dt);
+      assertFiniteGeometry(view.root);
+    }
+
+    // Verify EMBED 3x6 layer nodes form exactly 3 rows x 6 columns.
+    const embedMesh = view.root.children.find(
+      (obj): obj is THREE.InstancedMesh => obj instanceof THREE.InstancedMesh,
+    );
+    expect(embedMesh).toBeDefined();
+    expect(embedMesh!.count).toBe(18);
+    const ys = new Set<string>();
+    const zs = new Set<string>();
+    const mat = new THREE.Matrix4();
+    const pos = new THREE.Vector3();
+    for (let i = 0; i < embedMesh!.count; i++) {
+      embedMesh!.getMatrixAt(i, mat);
+      pos.setFromMatrixPosition(mat);
+      ys.add(pos.y.toFixed(3));
+      zs.add(pos.z.toFixed(3));
+    }
+    expect(ys.size).toBe(3);
+    expect(zs.size).toBe(6);
+
+    // Repeated characters in context (e.g. 'eee') and multiple apply() cycles must not leak GPU resources.
+    const eIdx = topo.vocab.indexOf('e');
+    const repeatedSnap = {
+      ...snap1,
+      embedding: {
+        ...snap1.embedding!,
+        contextIndices: [eIdx, eIdx, eIdx],
+        snippet: '...eee...',
+        snippetContextStart: 3,
+        snippetContextLength: 3,
+      },
+    };
+    for (let cycle = 0; cycle < 4; cycle++) {
+      view.apply(repeatedSnap);
+      view.update(0.65);
+      view.update(0.65);
+      view.update(0.45);
+      view.update(0.45);
+      assertFiniteGeometry(view.root);
+    }
+
+    const finalTracker = trackDisposals(view.root);
+    expect(finalTracker.resources.textures.size).toBe(baselineTexCount);
+    expect(finalTracker.resources.geometries.size).toBe(baselineGeomCount);
+
+    view.dispose();
+    finalTracker.assertAllDisposed();
   });
 });

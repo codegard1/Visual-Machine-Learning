@@ -8,7 +8,12 @@ import type {
 
 export type TelemetryListener = (event: TelemetryEvent, state: TelemetryState) => void;
 
-const DEFAULT_STATUS: TrainingStatus = { running: false, learningRate: 0, stepsPerTick: 1 };
+const DEFAULT_STATUS: TrainingStatus = {
+  running: false,
+  learningRate: 0,
+  stepsPerTick: 1,
+  stepIntervalSec: 0,
+};
 
 /**
  * Minimal synchronous event/state store for training telemetry.
