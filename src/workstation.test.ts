@@ -1,0 +1,77 @@
+import { describe, expect, it } from 'vitest';
+import { AlgorithmRegistry } from './model/registry';
+import { assertFiniteGeometry, trackDisposals } from './scene/testHelpers';
+
+describe('AlgorithmRegistry & leak-free switching (#26)', () => {
+  it('registers all 14 Wave 0–4 algorithms with finite telemetry, snapshots, and weight round-trips', () => {
+    const registry = new AlgorithmRegistry();
+    const descriptors = registry.listDescriptors();
+    expect(descriptors).toHaveLength(14);
+
+    for (const desc of descriptors) {
+      const entry = registry.get(desc.id);
+      const engine = entry.createEngine(1337, desc.defaultHyperparams);
+      const scene = entry.createScene(engine);
+      const tracker = trackDisposals(scene.root);
+
+      const snap0 = engine.snapshot();
+      entry.applySnapshot(scene, snap0);
+      scene.update(0.1);
+      assertFiniteGeometry(scene.root);
+
+      engine.trainStep();
+      const snap1 = engine.snapshot();
+      entry.applySnapshot(scene, snap1);
+      scene.update(0.1);
+      assertFiniteGeometry(scene.root);
+
+      const summary = entry.summarize(snap1, engine);
+      expect(summary.step).toBe(1);
+      expect(Number.isFinite(summary.loss)).toBe(true);
+      expect(summary.primaryLabel.length).toBeGreaterThan(0);
+      expect(summary.primaryValue.length).toBeGreaterThan(0);
+
+      // Weight checkpoint round-trip
+      const weights = engine.getWeights();
+      engine.trainStep();
+      engine.loadWeights(weights);
+      expect(engine.getWeights()).toEqual(weights);
+
+      scene.dispose();
+      tracker.assertAllDisposed();
+    }
+  });
+
+  it('switches sequentially across Wave 0–4 scenes without leaking GPU geometries, materials, or textures', () => {
+    const registry = new AlgorithmRegistry();
+    const sequence = [
+      'char-mlp',
+      'gradient-optimizers',
+      'logistic-softmax',
+      'kmeans-gmm',
+      'pca-svd',
+      'tree-forest',
+      'tiny-transformer',
+      'gridworld-rl',
+      'multi-armed-bandits',
+      'char-mlp',
+    ];
+
+    for (const id of sequence) {
+      const entry = registry.get(id);
+      const engine = entry.createEngine(42);
+      const scene = entry.createScene(engine);
+      const tracker = trackDisposals(scene.root);
+
+      for (let i = 0; i < 3; i++) {
+        engine.trainStep();
+        entry.applySnapshot(scene, engine.snapshot());
+        scene.update(0.1);
+      }
+      assertFiniteGeometry(scene.root);
+
+      scene.dispose();
+      tracker.assertAllDisposed();
+    }
+  });
+});
