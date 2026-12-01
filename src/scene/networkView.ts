@@ -174,6 +174,18 @@ export class NetworkView implements VisualizationScene<NetworkPayload> {
     this.forceStagedDuration = Math.max(0.45, durationSec);
   }
 
+  pickEmbeddingRow(ray: THREE.Ray): number | null {
+    return this.embeddingStage?.pickRow(ray) ?? null;
+  }
+
+  setSelectedEmbeddingRow(row: number | null): void {
+    this.embeddingStage?.setSelectedRow(row);
+  }
+
+  setHoveredEmbeddingRow(row: number | null): void {
+    this.embeddingStage?.setHoveredRow(row);
+  }
+
   setOption<K extends keyof ViewOptions>(key: K, value: ViewOptions[K]): void {
     if (key === 'links') this.setLinksVisible(Boolean(value));
     else if (key === 'pulses') this.setPulsesVisible(Boolean(value));

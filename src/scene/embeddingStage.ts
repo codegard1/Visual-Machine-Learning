@@ -59,6 +59,8 @@ export class EmbeddingStage {
   // Table C floor plate
   private readonly tableMesh: THREE.InstancedMesh;
   private readonly tableBrackets: THREE.LineSegments[] = [];
+  private readonly selectedBracket: THREE.LineSegments;
+  private readonly hoverBracket: THREE.LineSegments;
   private readonly embedRowBracket: THREE.LineSegments;
 
   // Lasers, guide rails & mid-flight ghost slice
@@ -101,10 +103,16 @@ export class EmbeddingStage {
   private pulsesVisible = true;
   private readonly dockedRows: boolean[];
   private hasData = false;
+  private selectedRow: number | null = null;
+  private hoveredRow: number | null = null;
+  private currentMorph = 1;
+  private currentSpikeEnv = 0;
 
   // Scratch objects to avoid per-frame allocations
   private readonly tmpMat = new THREE.Matrix4();
   private readonly tmpColor = new THREE.Color();
+  private readonly pickPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), -0.06);
+  private readonly pickHit = new THREE.Vector3();
 
   constructor(
     desc: EmbeddingDescriptor,
@@ -141,8 +149,29 @@ export class EmbeddingStage {
     // 1. Context rail stand + corpus snippet
     this.snippetSprite = this.buildContextStand(N);
 
-    // 2. Table C floor drafting plate
+    // 2. Table C floor drafting plate + user selection/hover brackets
     this.tableMesh = this.buildTablePlate(V, E, rowPitch);
+    const selGeom = new THREE.EdgesGeometry(
+      new THREE.BoxGeometry(Math.max(0.18, rowPitch * 0.96), 0.22, E * nodeGap + 0.14),
+    );
+    this.selectedBracket = new THREE.LineSegments(
+      selGeom,
+      new THREE.LineBasicMaterial({ color: PALETTE.amber }),
+    );
+    this.selectedBracket.visible = false;
+    this.selectedBracket.renderOrder = 5;
+    this.root.add(this.selectedBracket);
+
+    const hoverGeom = new THREE.EdgesGeometry(
+      new THREE.BoxGeometry(Math.max(0.17, rowPitch * 0.94), 0.17, E * nodeGap + 0.11),
+    );
+    this.hoverBracket = new THREE.LineSegments(
+      hoverGeom,
+      new THREE.LineBasicMaterial({ color: PALETTE.phosphor, transparent: true, opacity: 0.6 }),
+    );
+    this.hoverBracket.visible = false;
+    this.hoverBracket.renderOrder = 4;
+    this.root.add(this.hoverBracket);
 
     // 3. EMBED 3x6 row dividers, d0..d{E-1} column ticks, row glyphs & target bracket
     this.embedRowBracket = this.buildEmbedAnnotations(N, E, embedPositions);
@@ -347,6 +376,52 @@ export class EmbeddingStage {
       this.railDots.visible = false;
       this.backpropDotPoints.visible = false;
     }
+  }
+
+  pickRow(ray: THREE.Ray): number | null {
+    if (this.desc.vocabSize <= 0) return null;
+    if (!ray.intersectPlane(this.pickPlane, this.pickHit)) return null;
+    const { x: hx, z: hz } = this.pickHit;
+    if (
+      hx < TABLE_MIN_X ||
+      hx > TABLE_MAX_X ||
+      hz < -this.halfW - 0.08 ||
+      hz > this.halfW + 0.44
+    ) {
+      return null;
+    }
+    const row = Math.floor(((hx - TABLE_MIN_X) / TABLE_LENGTH) * this.desc.vocabSize);
+    return Math.max(0, Math.min(this.desc.vocabSize - 1, row));
+  }
+
+  setSelectedRow(row: number | null): void {
+    const valid = row !== null && Number.isInteger(row) && row >= 0 && row < this.desc.vocabSize;
+    this.selectedRow = valid ? row : null;
+    if (this.selectedRow === null) {
+      this.selectedBracket.visible = false;
+    } else {
+      this.selectedBracket.position.set(this.rowX(this.selectedRow), 0.12, 0);
+      this.selectedBracket.visible = true;
+    }
+    this.syncHoverBracket();
+    if (this.hasData) this.updateTableVisuals(this.currentMorph, this.currentSpikeEnv);
+  }
+
+  setHoveredRow(row: number | null): void {
+    const valid = row !== null && Number.isInteger(row) && row >= 0 && row < this.desc.vocabSize;
+    const next = valid ? row : null;
+    if (next === this.hoveredRow) return;
+    this.hoveredRow = next;
+    this.syncHoverBracket();
+  }
+
+  private syncHoverBracket(): void {
+    if (this.hoveredRow === null || this.hoveredRow === this.selectedRow) {
+      this.hoverBracket.visible = false;
+      return;
+    }
+    this.hoverBracket.position.set(this.rowX(this.hoveredRow), 0.095, 0);
+    this.hoverBracket.visible = true;
   }
 
   clearTransient(): void {
@@ -826,6 +901,8 @@ export class EmbeddingStage {
   }
 
   private updateTableVisuals(morph = 1, spikeEnv = 0): void {
+    this.currentMorph = morph;
+    this.currentSpikeEnv = spikeEnv;
     const { vocabSize: V, embedDim: E } = this.desc;
     const selected = new Set(this.contextIndices);
     const inv = 1 / this.tableMaxAbs;
@@ -834,7 +911,7 @@ export class EmbeddingStage {
     for (let r = 0; r < V; r++) {
       const rx = this.rowX(r);
       const isSelected = selected.has(r);
-      const rowBoost = isSelected ? 1.0 : 0.32;
+      const rowBoost = isSelected || r === this.selectedRow ? 1.0 : 0.32;
 
       for (let c = 0; c < E; c++) {
         const idx = r * E + c;

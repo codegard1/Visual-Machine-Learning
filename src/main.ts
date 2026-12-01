@@ -13,7 +13,7 @@
  * a remote telemetry source) here.
  */
 import './style.css';
-import { Hud, type HudActions, PersistenceController } from './hud';
+import { EmbeddingInspector, Hud, type HudActions, PersistenceController } from './hud';
 import { MAX_LEARNING_RATE, MAX_STEPS_PER_TICK, MIN_LEARNING_RATE, TrainingLoop } from './model';
 import { DEFAULT_VIEW_OPTIONS, SceneController, type ViewPreset } from './scene';
 import { createMemoryRuntimeStorage, probeStorageBackend } from './storage';
@@ -95,6 +95,16 @@ if (benchId) {
   const scrubberRoot = document.createElement('section');
   hudRoot.appendChild(scrubberRoot);
 
+  const inspectorRoot = document.createElement('section');
+  hudRoot.appendChild(inspectorRoot);
+  const inspector = new EmbeddingInspector(inspectorRoot, {
+    onSelectRow: (row) => {
+      scene.setSelectedEmbeddingRow(row);
+      inspector.setSelectedRow(row);
+    },
+  });
+  scene.setOnEmbeddingRowSelect((row) => inspector.setSelectedRow(row));
+
   const unsubscribe = store.subscribe((event, state) => {
     switch (event.type) {
       case 'topology':
@@ -112,6 +122,7 @@ if (benchId) {
         break;
     }
     hud.render(event, state);
+    inspector.render(state);
   });
 
   // Start in slow-mo (0.5 steps/s = 2.0s/step) so the staged embedding lookup is clearly visible.
@@ -173,6 +184,7 @@ if (benchId) {
       app.removeEventListener('drop', onWindowDrop);
       unsubscribe();
       loop?.pause();
+      inspector.dispose();
       persistence?.dispose();
       hud.dispose();
       scene.dispose();

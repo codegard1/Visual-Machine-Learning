@@ -198,4 +198,44 @@ describe('NetworkView (isolated)', () => {
     view.dispose();
     finalTracker.assertAllDisposed();
   });
+
+  it('picks TABLE C rows by raycast (including bottom vocab label strip) and preserves clean disposal', () => {
+    const trainer = new Trainer({ seed: 42 });
+    const topo = trainer.topology();
+    const view = new NetworkView(topo);
+    const parent = new THREE.Group();
+    parent.add(view.root);
+
+    trainer.trainStep();
+    view.apply(trainer.snapshot());
+    view.update(0.1);
+
+    const V = topo.vocab.length;
+    const down = new THREE.Vector3(0, -1, 0);
+    const rowPitch = 5.0 / V;
+
+    // Row 0 center
+    expect(view.pickEmbeddingRow(new THREE.Ray(new THREE.Vector3(-8.1 + rowPitch * 0.5, 5, 0), down))).toBe(0);
+    // Middle row hit on bottom vocab label strip (+Z)
+    const midRow = Math.floor(V / 2);
+    expect(
+      view.pickEmbeddingRow(new THREE.Ray(new THREE.Vector3(-8.1 + rowPitch * (midRow + 0.5), 5, 1.85), down)),
+    ).toBe(midRow);
+    // Last row
+    expect(view.pickEmbeddingRow(new THREE.Ray(new THREE.Vector3(-3.1 - rowPitch * 0.5, 5, 0), down))).toBe(V - 1);
+    // Outside TABLE C bounds
+    expect(view.pickEmbeddingRow(new THREE.Ray(new THREE.Vector3(0, 5, 0), down))).toBeNull();
+    expect(view.pickEmbeddingRow(new THREE.Ray(new THREE.Vector3(-5.6, 5, 4), down))).toBeNull();
+
+    view.setHoveredEmbeddingRow(midRow);
+    view.setSelectedEmbeddingRow(midRow);
+    view.setHoveredEmbeddingRow(0);
+    view.setSelectedEmbeddingRow(null);
+    view.update(0.1);
+    assertFiniteGeometry(view.root);
+
+    const tracker = trackDisposals(view.root);
+    view.dispose();
+    tracker.assertAllDisposed();
+  });
 });
