@@ -1,9 +1,12 @@
 import type { TelemetryStore } from '../telemetry/store';
-import { Trainer, type TrainerConfig } from './trainer';
+import type { NetworkTopology, TrainingSnapshot } from '../telemetry/types';
+import type { AlgorithmWeights } from './engine';
+import { MAX_STEPS_PER_TICK, SimulationLoop } from './simulationLoop';
+import { DEFAULT_TRAINER_CONFIG, Trainer, type TrainerConfig } from './trainer';
 
 export const MIN_LEARNING_RATE = 0.001;
 export const MAX_LEARNING_RATE = 2;
-export const MAX_STEPS_PER_TICK = 64;
+export { MAX_STEPS_PER_TICK };
 
 /**
  * Play / pause / step / reset controller around a `Trainer`.
@@ -16,97 +19,93 @@ export const MAX_STEPS_PER_TICK = 64;
  * this class post messages instead of calling it directly.
  */
 export class TrainingLoop {
-  private trainer: Trainer;
-  private running = false;
-  private stepsPerTick: number;
-  private resets = 0;
-  private readonly baseConfig: Partial<TrainerConfig>;
-  private readonly store: TelemetryStore;
+  private readonly simulation: SimulationLoop<TrainingSnapshot, NetworkTopology, Trainer>;
 
   constructor(store: TelemetryStore, config: Partial<TrainerConfig> = {}, stepsPerTick = 2) {
-    this.store = store;
-    this.baseConfig = config;
-    this.stepsPerTick = clampInt(stepsPerTick, 1, MAX_STEPS_PER_TICK);
-    this.trainer = new Trainer(config);
-    this.store.setTopology(this.trainer.topology());
-    this.store.publish(this.trainer.snapshot());
-    this.emitStatus();
+    this.simulation = new SimulationLoop<TrainingSnapshot, NetworkTopology, Trainer>(
+      ({ seed, hyperparameters }) => {
+        const learningRate =
+          typeof hyperparameters.learningRate === 'number'
+            ? hyperparameters.learningRate
+            : config.learningRate;
+        return new Trainer(
+          learningRate === undefined
+            ? { ...config, seed }
+            : { ...config, seed, learningRate },
+        );
+      },
+      {
+        seed: config.seed ?? DEFAULT_TRAINER_CONFIG.seed,
+        stepsPerTick,
+        hooks: {
+          onEngineChanged: (engine) => store.setTopology(engine.topology()),
+          onSnapshot: (snapshot) => store.publish(snapshot),
+          onStatus: (status) => {
+            const learningRate = status.hyperparameters.learningRate;
+            store.setStatus({
+              running: status.running,
+              learningRate: typeof learningRate === 'number' ? learningRate : 0,
+              stepsPerTick: status.stepsPerTick,
+            });
+          },
+          onReset: () => store.reset(),
+        },
+      },
+    );
   }
 
   get isRunning(): boolean {
-    return this.running;
+    return this.simulation.isRunning;
   }
 
   get currentTrainer(): Trainer {
-    return this.trainer;
+    return this.simulation.currentEngine;
   }
 
   play(): void {
-    if (this.running) return;
-    this.running = true;
-    this.emitStatus();
+    this.simulation.play();
   }
 
   pause(): void {
-    if (!this.running) return;
-    this.running = false;
-    this.emitStatus();
+    this.simulation.pause();
   }
 
   toggle(): void {
-    if (this.running) this.pause();
-    else this.play();
+    this.simulation.toggle();
   }
 
   /** Performs exactly one SGD step (pausing first) and publishes it. */
   stepOnce(): void {
-    this.pause();
-    this.trainer.trainStep();
-    this.store.publish(this.trainer.snapshot());
+    this.simulation.stepOnce();
   }
 
   /** Re-initialises the model with a fresh seed, keeping the current learning rate. */
   reset(): void {
-    const lr = this.trainer.learningRate;
-    this.resets++;
-    const seed = (this.baseConfig.seed ?? this.trainer.config.seed) + this.resets;
-    this.trainer = new Trainer({ ...this.baseConfig, seed, learningRate: lr });
-    this.running = false;
-    this.store.reset();
-    this.store.setTopology(this.trainer.topology());
-    this.store.publish(this.trainer.snapshot());
-    this.emitStatus();
+    this.simulation.reset();
   }
 
   setLearningRate(lr: number): void {
     if (!Number.isFinite(lr)) return;
-    this.trainer.learningRate = Math.min(MAX_LEARNING_RATE, Math.max(MIN_LEARNING_RATE, lr));
-    this.emitStatus();
+    this.simulation.setHyperparameter(
+      'learningRate',
+      Math.min(MAX_LEARNING_RATE, Math.max(MIN_LEARNING_RATE, lr)),
+    );
   }
 
   setStepsPerTick(steps: number): void {
-    this.stepsPerTick = clampInt(steps, 1, MAX_STEPS_PER_TICK);
-    this.emitStatus();
+    this.simulation.setStepsPerTick(steps);
+  }
+
+  getWeights(): AlgorithmWeights {
+    return this.simulation.getWeights();
+  }
+
+  loadWeights(weights: AlgorithmWeights): void {
+    this.simulation.loadWeights(weights);
   }
 
   /** Advance the loop; returns true if a new snapshot was published. */
   tick(): boolean {
-    if (!this.running) return false;
-    for (let i = 0; i < this.stepsPerTick; i++) this.trainer.trainStep();
-    this.store.publish(this.trainer.snapshot());
-    return true;
+    return this.simulation.tick();
   }
-
-  private emitStatus(): void {
-    this.store.setStatus({
-      running: this.running,
-      learningRate: this.trainer.learningRate,
-      stepsPerTick: this.stepsPerTick,
-    });
-  }
-}
-
-function clampInt(v: number, lo: number, hi: number): number {
-  if (!Number.isFinite(v)) return lo;
-  return Math.min(hi, Math.max(lo, Math.round(v)));
 }

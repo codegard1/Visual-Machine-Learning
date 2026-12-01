@@ -4,6 +4,8 @@ import { Vocabulary } from './corpus';
 import { Rng } from './rng';
 import { Trainer } from './trainer';
 import { TrainingLoop } from './loop';
+import { SimulationLoop } from './simulationLoop';
+import type { AlgorithmWeights } from './engine';
 import { TelemetryStore } from '../telemetry/store';
 
 describe('Vocabulary', () => {
@@ -82,6 +84,37 @@ describe('Trainer', () => {
     expect(output.reduce((a, b) => a + b, 0)).toBeCloseTo(1, 4);
     expect(snap.prediction.topK[0].probability).toBeGreaterThanOrEqual(snap.prediction.topK[1].probability);
   });
+
+  it('hydrates exact independent weight checkpoints', () => {
+    const source = new Trainer({ seed: 8 });
+    for (let i = 0; i < 5; i++) source.trainStep();
+    const checkpoint = source.getWeights();
+    checkpoint.C[0] = -0;
+    checkpoint.C[1] = 1e-42;
+
+    const target = new Trainer({ seed: 9 });
+    target.trainStep();
+    target.loadWeights(checkpoint);
+    expect(Object.keys(checkpoint).sort()).toEqual(['C', 'W1', 'W2', 'b1', 'b2']);
+    expect(target.step).toBe(1);
+    expect(new Uint32Array(target.model.C.buffer)).toEqual(new Uint32Array(checkpoint.C.buffer));
+
+    checkpoint.C[0] = checkpoint.C[0] + 1;
+    expect(target.model.C[0]).not.toBe(checkpoint.C[0]);
+  });
+
+  it('rejects incomplete or wrongly sized checkpoints atomically', () => {
+    const trainer = new Trainer({ seed: 10 });
+    const before = trainer.getWeights();
+    const incomplete: AlgorithmWeights = { C: new Float32Array(trainer.model.C.length) };
+
+    expect(() => trainer.loadWeights(incomplete)).toThrow(/exactly/);
+    expect(trainer.getWeights()).toEqual(before);
+
+    const wrongSize = { ...trainer.getWeights(), W1: new Float32Array(1) };
+    expect(() => trainer.loadWeights(wrongSize)).toThrow(/length/);
+    expect(trainer.getWeights()).toEqual(before);
+  });
 });
 
 describe('TrainingLoop', () => {
@@ -113,6 +146,58 @@ describe('TrainingLoop', () => {
     expect(store.getState().lossHistory).toHaveLength(1);
     expect(store.getState().status.learningRate).toBe(2);
     expect(events).toContain('reset');
+  });
+});
+
+describe('SimulationLoop', () => {
+  it('recreates an engine with carried hyperparameters', () => {
+    const seeds: number[] = [];
+    const loop = new SimulationLoop(
+      ({ seed, hyperparameters }) => {
+        seeds.push(seed);
+        const trainer = new Trainer({
+          seed,
+          corpus: 'abcdabcd',
+          learningRate:
+            typeof hyperparameters.learningRate === 'number'
+              ? hyperparameters.learningRate
+              : 0.2,
+        });
+        return trainer;
+      },
+      { seed: 17, stepsPerTick: 2 },
+    );
+
+    loop.play();
+    expect(loop.tick()).toBe(true);
+    loop.pause();
+    const checkpoint = loop.getWeights();
+    loop.setHyperparameter('learningRate', 0.4);
+    loop.loadWeights(checkpoint);
+    loop.reset();
+
+    expect(seeds).toEqual([17, 18]);
+    expect(loop.currentEngine.step).toBe(0);
+    expect(loop.currentEngine.getHyperparameters()).toEqual({ learningRate: 0.4 });
+    expect(loop.isRunning).toBe(false);
+  });
+
+  it('clamps the scheduling batch size and updates generic status', () => {
+    let running = false;
+    const loop = new SimulationLoop(
+      ({ seed }) => new Trainer({ seed, corpus: 'abcdabcd' }),
+      {
+        seed: 21,
+        hooks: { onStatus: (status) => (running = status.running) },
+      },
+    );
+
+    loop.setStepsPerTick(1000);
+    expect(loop.stepsPerTick).toBe(64);
+    loop.play();
+    expect(running).toBe(true);
+    loop.pause();
+    expect(running).toBe(false);
   });
 });
 

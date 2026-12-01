@@ -5,8 +5,10 @@ import type {
   TrainingSnapshot,
   WeightTelemetry,
 } from '../telemetry/types';
+import type { HyperparameterValue } from '../telemetry/types';
 import { CharModel } from './charModel';
 import { DEFAULT_CORPUS, Vocabulary } from './corpus';
+import type { AlgorithmEngine, AlgorithmWeights } from './engine';
 import { Rng } from './rng';
 
 export interface TrainerConfig {
@@ -45,7 +47,7 @@ const LOSS_EMA = 0.05;
  * state as telemetry. The trainer is time-agnostic: scheduling lives in
  * `TrainingLoop`.
  */
-export class Trainer {
+export class Trainer implements AlgorithmEngine<TrainingSnapshot, NetworkTopology> {
   readonly config: TrainerConfig;
   readonly vocab: Vocabulary;
   readonly model: CharModel;
@@ -117,6 +119,70 @@ export class Trainer {
         { id: 'W2', fromLayer: 'hidden', toLayer: 'output', rows: H, cols: V },
       ],
     };
+  }
+
+  getHyperparameters(): Readonly<Record<string, HyperparameterValue>> {
+    return { learningRate: this.learningRate };
+  }
+
+  setHyperparameter(key: string, value: HyperparameterValue): void {
+    if (key !== 'learningRate') {
+      throw new Error(`Unknown trainer hyperparameter "${key}"`);
+    }
+    if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) {
+      throw new Error('learningRate must be a positive finite number');
+    }
+    this.learningRate = value;
+  }
+
+  /**
+   * Returns copies of the parameter tensors only (`C`, `W1`, `b1`, `W2`, `b2`).
+   * Does not include `stepCount` or PRNG state (`rng`/`sampleRng`), which are
+   * persisted alongside weights as external checkpoint metadata in `StorageRepository`.
+   */
+  getWeights(): AlgorithmWeights {
+    return {
+      C: this.model.C.slice(),
+      W1: this.model.W1.slice(),
+      b1: this.model.b1.slice(),
+      W2: this.model.W2.slice(),
+      b2: this.model.b2.slice(),
+    };
+  }
+
+  /**
+   * Atomically hydrates parameter tensors (`C`, `W1`, `b1`, `W2`, `b2`) without
+   * mutating `stepCount` or PRNG state.
+   */
+  loadWeights(weights: AlgorithmWeights): void {
+    const destinations: Readonly<Record<string, Float32Array>> = {
+      C: this.model.C,
+      W1: this.model.W1,
+      b1: this.model.b1,
+      W2: this.model.W2,
+      b2: this.model.b2,
+    };
+
+    const expectedKeys = Object.keys(destinations);
+    const providedKeys = Object.keys(weights);
+    if (
+      providedKeys.length !== expectedKeys.length ||
+      expectedKeys.some((key) => !Object.hasOwn(weights, key)) ||
+      providedKeys.some((key) => !Object.hasOwn(destinations, key))
+    ) {
+      throw new Error(`Weights must contain exactly: ${expectedKeys.join(', ')}`);
+    }
+
+    for (const key of expectedKeys) {
+      const source = weights[key];
+      const destination = destinations[key];
+      if (!(source instanceof Float32Array) || source.length !== destination.length) {
+        throw new Error(
+          `Weight "${key}" must be a Float32Array of length ${destination.length}`,
+        );
+      }
+    }
+    for (const key of expectedKeys) destinations[key].set(weights[key]);
   }
 
   /** Runs one minibatch SGD update and returns its loss. */
