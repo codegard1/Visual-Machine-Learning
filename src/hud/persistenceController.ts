@@ -1,9 +1,10 @@
 import type { TrainingLoop } from '../model';
-import type {
-  CheckpointRecord,
-  ExportedRunPayload,
-  RuntimeStorage,
-  TrainingRunRecord,
+import {
+  parseExportedRunPayload,
+  type CheckpointRecord,
+  type ExportedRunPayload,
+  type RuntimeStorage,
+  type TrainingRunRecord,
 } from '../storage';
 import type { TrainingSnapshot } from '../telemetry/types';
 import { RunScrubber } from './runScrubber';
@@ -14,18 +15,22 @@ export interface PersistenceControllerOptions {
   readonly root: HTMLElement;
   readonly autoSaveEvery?: number;
   readonly onCheckpointApplied?: () => void;
+  readonly downloadUrl?: (url: string, filename: string) => void;
+  readonly downloadBlob?: (json: string, filename: string) => void;
 }
 
 /**
  * Mediates between `RuntimeStorage` (`/api/*` SQLite or in-memory fallback),
- * `TrainingLoop`, and the `RunScrubber` HUD widget for checkpoint persistence
- * and timeline scrubbing.
+ * `TrainingLoop`, and the `RunScrubber` HUD widget for checkpoint persistence,
+ * timeline scrubbing, JSON export download, and file/drag-and-drop JSON import.
  */
 export class PersistenceController {
   private storage: RuntimeStorage;
   private readonly loop: TrainingLoop;
   private readonly scrubber: RunScrubber;
   private readonly onCheckpointApplied?: () => void;
+  private readonly downloadUrl: (url: string, filename: string) => void;
+  private readonly downloadBlob: (json: string, filename: string) => void;
 
   private runs: TrainingRunRecord[] = [];
   private activeRunId: string | null = null;
@@ -44,6 +49,8 @@ export class PersistenceController {
     this.loop = options.loop;
     this.autoSaveEvery = options.autoSaveEvery ?? 50;
     this.onCheckpointApplied = options.onCheckpointApplied;
+    this.downloadUrl = options.downloadUrl ?? defaultDownloadUrl;
+    this.downloadBlob = options.downloadBlob ?? defaultDownloadBlob;
 
     this.scrubber = new RunScrubber(options.root, {
       onSelectRun: (runId) => {
@@ -56,13 +63,16 @@ export class PersistenceController {
         void this.saveCurrentCheckpoint();
       },
       onExportJson: () => {
-        this.setStatus('EXPORT READY IN STEP 4.3', false);
+        void this.exportActiveRun();
       },
       onImportJson: () => {
-        this.setStatus('IMPORT READY IN STEP 4.3', false);
+        // Handled natively via onImportFile file picker + drag-and-drop.
       },
       onAutoSaveChange: (every) => {
         this.setAutoSaveEvery(every);
+      },
+      onImportFile: (file) => {
+        void this.importJsonFile(file);
       },
     });
 
@@ -148,6 +158,68 @@ export class PersistenceController {
     this.setStatus(`REPLAY STEP ${this.checkpoints[clamped].step}`, false);
   }
 
+  async exportActiveRun(): Promise<ExportedRunPayload | null> {
+    try {
+      if (this.checkpoints.length === 0) {
+        const saved = await this.saveCurrentCheckpoint();
+        if (!saved) return null;
+      }
+      const runId = this.activeRunId;
+      if (!runId) return null;
+
+      const filename = `run-${safeFilePart(runId)}.json`;
+      const downloadUrl = this.storage.getExportDownloadUrl(runId);
+      if (downloadUrl !== null) {
+        this.downloadUrl(downloadUrl, filename);
+        this.setStatus(`EXPORTED ${filename}`, false);
+        return null;
+      }
+
+      const payload = await this.storage.exportRun(runId);
+      this.downloadBlob(JSON.stringify(payload, null, 2), filename);
+      this.setStatus(`EXPORTED ${filename}`, false);
+      return payload;
+    } catch (err) {
+      this.setStatus(errorMessage(err), true);
+      return null;
+    }
+  }
+
+  async importJsonFile(file: File): Promise<TrainingRunRecord | null> {
+    try {
+      const text = await file.text();
+      return await this.importJsonText(text);
+    } catch (err) {
+      this.setStatus(errorMessage(err), true);
+      return null;
+    }
+  }
+
+  async importJsonText(text: string): Promise<TrainingRunRecord | null> {
+    this.loop.pause();
+    try {
+      const parsed = parseExportedRunPayload(text);
+      const latestRuns = await this.storage.listRuns();
+      const existingIds = new Set(latestRuns.map((r) => r.id));
+      const importOptions = existingIds.has(parsed.run.id)
+        ? {
+            newRunId: `${parsed.run.id}-import-${Date.now().toString(36)}`,
+            newName: `${parsed.run.name} (imported)`,
+          }
+        : undefined;
+
+      const imported = await this.storage.importRun(parsed, importOptions);
+      if (this.disposed) return imported;
+      this.runs = await this.storage.listRuns();
+      await this.selectRun(imported.id);
+      this.setStatus(`IMPORTED ${imported.name}`, false);
+      return imported;
+    } catch (err) {
+      this.setStatus(errorMessage(err), true);
+      return null;
+    }
+  }
+
   notifyResumed(): void {
     if (!this.liveMode) {
       this.liveMode = true;
@@ -192,18 +264,6 @@ export class PersistenceController {
   dispose(): void {
     this.disposed = true;
     this.scrubber.dispose();
-  }
-
-  protected getStorage(): RuntimeStorage {
-    return this.storage;
-  }
-
-  protected getRuns(): readonly TrainingRunRecord[] {
-    return this.runs;
-  }
-
-  protected getActiveRunId(): string | null {
-    return this.activeRunId;
   }
 
   protected async ensureActiveRunId(): Promise<string> {
@@ -290,7 +350,31 @@ export class PersistenceController {
   }
 }
 
-export type { ExportedRunPayload };
+function safeFilePart(raw: string): string {
+  return raw.replace(/[^a-zA-Z0-9._-]+/g, '_');
+}
+
+function defaultDownloadUrl(url: string, filename: string): void {
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename;
+  link.rel = 'noopener';
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+}
+
+function defaultDownloadBlob(json: string, filename: string): void {
+  const blob = new Blob([json], { type: 'application/json' });
+  const objectUrl = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = objectUrl;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  URL.revokeObjectURL(objectUrl);
+}
 
 function errorMessage(err: unknown): string {
   return err instanceof Error ? err.message : String(err);

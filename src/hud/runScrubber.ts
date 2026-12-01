@@ -28,6 +28,7 @@ export interface RunScrubberActions {
   onExportJson(): void;
   onImportJson(): void;
   onAutoSaveChange?(every: number): void;
+  onImportFile?(file: File): void;
 }
 
 /**
@@ -44,6 +45,7 @@ export class RunScrubber {
   private readonly readout: HTMLElement;
   private readonly actionRow: HTMLElement;
   private readonly autoSaveSelect: HTMLSelectElement | null = null;
+  private readonly importInput: HTMLInputElement | null = null;
   private statusEl: HTMLElement | null = null;
   private readonly modeBadge: HTMLElement;
   private state: RunScrubberState = {
@@ -126,10 +128,24 @@ export class RunScrubber {
     );
 
     children.push(this.readout, this.actionRow);
+    if (actions.onImportFile) {
+      this.importInput = document.createElement('input');
+      this.importInput.type = 'file';
+      this.importInput.accept = '.json,application/json';
+      this.importInput.hidden = true;
+      this.importInput.dataset.scrubberImportInput = 'true';
+      children.push(this.importInput);
+    }
     root.replaceChildren(...children);
 
     this.runSelect.addEventListener('change', this.onRunChange);
     this.autoSaveSelect?.addEventListener('change', this.onAutoSaveSelectChange);
+    this.importInput?.addEventListener('change', this.onFileInputChange);
+    if (actions.onImportFile) {
+      root.addEventListener('dragover', this.onDragOver);
+      root.addEventListener('dragleave', this.onDragLeave);
+      root.addEventListener('drop', this.onDrop);
+    }
     this.slider.addEventListener('input', this.onSliderInput);
     root.addEventListener('click', this.onClick);
     this.render(this.state);
@@ -202,12 +218,48 @@ export class RunScrubber {
   dispose(): void {
     this.runSelect.removeEventListener('change', this.onRunChange);
     this.autoSaveSelect?.removeEventListener('change', this.onAutoSaveSelectChange);
+    this.importInput?.removeEventListener('change', this.onFileInputChange);
+    this.root.removeEventListener('dragover', this.onDragOver);
+    this.root.removeEventListener('dragleave', this.onDragLeave);
+    this.root.removeEventListener('drop', this.onDrop);
     this.slider.removeEventListener('input', this.onSliderInput);
     this.root.removeEventListener('click', this.onClick);
     this.statusEl = null;
     this.root.replaceChildren();
-    this.root.classList.remove('panel', 'run-scrubber');
+    this.root.classList.remove('panel', 'run-scrubber', 'is-drag-over');
   }
+
+  private readonly onFileInputChange = (): void => {
+    const file = this.importInput?.files?.[0];
+    if (file) {
+      this.actions.onImportFile?.(file);
+    }
+    if (this.importInput) {
+      this.importInput.value = '';
+    }
+  };
+
+  private readonly onDragOver = (e: DragEvent): void => {
+    e.preventDefault();
+    if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy';
+    this.root.classList.add('is-drag-over');
+  };
+
+  private readonly onDragLeave = (e: DragEvent): void => {
+    if (e.relatedTarget instanceof Node && this.root.contains(e.relatedTarget)) {
+      return;
+    }
+    this.root.classList.remove('is-drag-over');
+  };
+
+  private readonly onDrop = (e: DragEvent): void => {
+    e.preventDefault();
+    this.root.classList.remove('is-drag-over');
+    const file = e.dataTransfer?.files?.[0];
+    if (file) {
+      this.actions.onImportFile?.(file);
+    }
+  };
 
   private readonly onAutoSaveSelectChange = (): void => {
     if (this.autoSaveSelect) {
@@ -240,7 +292,11 @@ export class RunScrubber {
     } else if (action === 'export') {
       this.actions.onExportJson();
     } else if (action === 'import') {
-      this.actions.onImportJson();
+      if (this.importInput) {
+        this.importInput.click();
+      } else {
+        this.actions.onImportJson();
+      }
     }
   };
 }

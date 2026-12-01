@@ -127,6 +127,29 @@ if (benchId) {
     if (!disposed) void persistence?.setStorage(storage);
   });
 
+  const onWindowDragOver = (e: DragEvent): void => {
+    if (e.dataTransfer?.types.includes('Files')) {
+      e.preventDefault();
+      scrubberRoot.classList.add('is-drag-over');
+    }
+  };
+  const onWindowDragLeave = (e: DragEvent): void => {
+    if (e.relatedTarget === null) {
+      scrubberRoot.classList.remove('is-drag-over');
+    }
+  };
+  const onWindowDrop = (e: DragEvent): void => {
+    const file = e.dataTransfer?.files?.[0];
+    if (!file) return;
+    e.preventDefault();
+    scrubberRoot.classList.remove('is-drag-over');
+    if (e.target instanceof Node && scrubberRoot.contains(e.target)) return;
+    void persistence?.importJsonFile(file);
+  };
+  app.addEventListener('dragover', onWindowDragOver);
+  app.addEventListener('dragleave', onWindowDragLeave);
+  app.addEventListener('drop', onWindowDrop);
+
   let last = performance.now();
   let rafId = requestAnimationFrame(function frame(now: number) {
     const dt = Math.min(0.1, Math.max(0, (now - last) / 1000));
@@ -142,6 +165,9 @@ if (benchId) {
     import.meta.hot.dispose(() => {
       disposed = true;
       cancelAnimationFrame(rafId);
+      app.removeEventListener('dragover', onWindowDragOver);
+      app.removeEventListener('dragleave', onWindowDragLeave);
+      app.removeEventListener('drop', onWindowDrop);
       unsubscribe();
       loop?.pause();
       persistence?.dispose();
