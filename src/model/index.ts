@@ -12,3 +12,4 @@ export * from './wave1/pca';
 export * from './wave2/svm';
 export * from './wave2/tree';
 export * from './wave2/neighbors';
+export * from './wave3/mlp';
