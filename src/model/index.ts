@@ -6,3 +6,4 @@ export * from './simulationLoop';
 export * from './trainer';
 export * from './loop';
 export * from './wave1/optimizers';
+export * from './wave1/logistic';
