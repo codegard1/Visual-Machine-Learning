@@ -21,8 +21,14 @@ export interface HudLimits {
 }
 
 const VIEWS: readonly ViewPreset[] = ['iso', 'top', 'front', 'side'];
-const TOGGLES: readonly (keyof ViewOptions)[] = ['grid', 'links', 'pulses', 'orbit'];
-const TOGGLE_KEYS: Record<string, keyof ViewOptions> = { g: 'grid', l: 'links', p: 'pulses', o: 'orbit' };
+const TOGGLES: readonly (keyof ViewOptions)[] = ['grid', 'links', 'pulses', 'orbit', 'bloom'];
+const TOGGLE_KEYS: Record<string, keyof ViewOptions> = {
+  g: 'grid',
+  l: 'links',
+  p: 'pulses',
+  o: 'orbit',
+  b: 'bloom',
+};
 
 // Static markup only: all dynamic values are written via `textContent`.
 const TEMPLATE = /* html */ `

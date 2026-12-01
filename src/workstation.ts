@@ -54,12 +54,13 @@ export interface WorkstationHandle {
 }
 
 const VIEWS: readonly ViewPreset[] = ['iso', 'top', 'front', 'side'];
-const TOGGLES: readonly (keyof ViewOptions)[] = ['grid', 'links', 'pulses', 'orbit'];
+const TOGGLES: readonly (keyof ViewOptions)[] = ['grid', 'links', 'pulses', 'orbit', 'bloom'];
 const TOGGLE_KEYS: Record<string, keyof ViewOptions> = {
   g: 'grid',
   l: 'links',
   p: 'pulses',
   o: 'orbit',
+  b: 'bloom',
 };
 const HISTORY_LIMIT = 400;
 
@@ -215,7 +216,7 @@ export class WorkstationController {
         ${TOGGLES.map((t) => `<button type="button" data-toggle="${t}">${t.toUpperCase()}</button>`).join('')}
         <button type="button" data-action="compare">COMPARE</button>
       </div>
-      <div class="keys">SPACE run/halt · . step · R reset · 1-4 view · G L P O C toggles · drag/wheel camera</div>
+      <div class="keys">SPACE run/halt · . step · R reset · 1-4 view · G L P O B C toggles · drag/wheel camera</div>
     `;
 
     this.hudEl.append(this.leftColEl, this.rightColEl, this.controlsEl);
