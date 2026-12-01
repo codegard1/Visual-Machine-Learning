@@ -16,6 +16,7 @@ import './style.css';
 import { Hud, type HudActions } from './hud';
 import { MAX_LEARNING_RATE, MAX_STEPS_PER_TICK, MIN_LEARNING_RATE, TrainingLoop } from './model';
 import { DEFAULT_VIEW_OPTIONS, SceneController, type ViewPreset } from './scene';
+import { probeStorageBackend } from './storage';
 import { TelemetryStore } from './telemetry';
 
 const app = document.querySelector<HTMLDivElement>('#app');
@@ -98,6 +99,11 @@ if (benchId) {
   loop = new TrainingLoop(store);
   loop.play();
 
+  let disposed = false;
+  void probeStorageBackend().then((storage) => {
+    if (!disposed) void storage.listRuns().catch(() => {});
+  });
+
   let last = performance.now();
   let rafId = requestAnimationFrame(function frame(now: number) {
     const dt = Math.min(0.1, Math.max(0, (now - last) / 1000));
@@ -111,6 +117,7 @@ if (benchId) {
   // Clean teardown so Vite HMR doesn't leak WebGL contexts or listeners.
   if (import.meta.hot) {
     import.meta.hot.dispose(() => {
+      disposed = true;
       cancelAnimationFrame(rafId);
       unsubscribe();
       loop?.pause();

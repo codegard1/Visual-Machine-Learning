@@ -4,3 +4,4 @@ export * from './types';
 export * from './serialization';
 export { InMemoryStorageRepository } from './memoryRepository';
 export { ApiClientError, StorageApiClient } from './apiClient';
+export * from './runtimeStorage';
