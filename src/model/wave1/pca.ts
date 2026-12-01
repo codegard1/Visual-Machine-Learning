@@ -1,0 +1,342 @@
+import type {
+  AlgorithmDescriptor,
+  HyperparameterValue,
+  PointCloudPayload,
+} from '../../telemetry/types';
+import type { AlgorithmEngine, AlgorithmWeights } from '../engine';
+import { Rng } from '../rng';
+
+export interface PcaEngineConfig {
+  readonly seed: number;
+  readonly sampleCount: number;
+  readonly componentCount: number;
+  readonly tolerance: number;
+}
+
+export const DEFAULT_PCA_CONFIG: PcaEngineConfig = {
+  seed: 31415,
+  sampleCount: 150,
+  componentCount: 2,
+  tolerance: 1e-7,
+};
+
+export interface PcaSnapshot extends PointCloudPayload {
+  readonly eigenvectors: Float32Array;
+  readonly planeNormal: readonly [number, number, number];
+  readonly covariance: Float32Array;
+  readonly eigenvalues: Float32Array;
+  readonly singularValues: Float32Array;
+  readonly explainedVarianceRatio: Float32Array;
+  readonly projection: Float32Array;
+  readonly reconstruction: Float32Array;
+  readonly reconstructionError: number;
+  readonly converged: boolean;
+}
+
+export const PCA_DESCRIPTOR: AlgorithmDescriptor = {
+  id: 'pca-svd',
+  name: 'PCA & SVD Dimensionality Reduction',
+  shortName: 'PCA / SVD',
+  wave: 1,
+  category: 'dimensionality',
+  description: 'Jacobi eigendecomposition of a covariance matrix for PCA and SVD telemetry.',
+  supportedViews: ['point-cloud'],
+  hyperparameters: [
+    {
+      kind: 'number',
+      key: 'componentCount',
+      label: 'Retained components',
+      min: 1,
+      max: 3,
+      step: 1,
+      defaultValue: DEFAULT_PCA_CONFIG.componentCount,
+    },
+  ],
+  defaultHyperparams: { componentCount: DEFAULT_PCA_CONFIG.componentCount },
+};
+
+/**
+ * PCA on a deterministic correlated 3D cloud. Each train step applies one
+ * maximal off-diagonal Jacobi rotation to the covariance eigensystem.
+ */
+export class PcaEngine implements AlgorithmEngine<PcaSnapshot, AlgorithmDescriptor> {
+  readonly #config: PcaEngineConfig;
+  readonly #points: Float32Array;
+  readonly #covariance: Float32Array;
+  readonly #matrix: Float32Array;
+  readonly #eigenvectors: Float32Array;
+  #componentCount: number;
+  #step = 0;
+
+  constructor(config: Partial<PcaEngineConfig> = {}) {
+    this.#config = { ...DEFAULT_PCA_CONFIG, ...config };
+    if (!Number.isInteger(this.#config.componentCount) || this.#config.componentCount < 1 ||
+      this.#config.componentCount > 3) {
+      throw new Error('componentCount must be an integer between 1 and 3');
+    }
+    if (this.#config.sampleCount < 2) throw new Error('sampleCount must be at least 2');
+    if (this.#config.tolerance <= 0) throw new Error('tolerance must be positive');
+    this.#componentCount = this.#config.componentCount;
+    this.#points = new Float32Array(this.#config.sampleCount * 3);
+    this.#covariance = new Float32Array(9);
+    this.#matrix = new Float32Array(9);
+    this.#eigenvectors = identity3();
+    this.generateCloud(new Rng(this.#config.seed));
+    this.centerAndMeasureCovariance();
+    this.#matrix.set(this.#covariance);
+  }
+
+  get step(): number {
+    return this.#step;
+  }
+
+  trainStep(): number {
+    const pivot = this.maxOffDiagonal();
+    if (Math.abs(this.#matrix[pivot.p * 3 + pivot.q]) > this.#config.tolerance) {
+      this.rotate(pivot.p, pivot.q);
+    }
+    this.#step++;
+    return this.reconstructionError();
+  }
+
+  snapshot(): PcaSnapshot {
+    const order = this.eigenvalueOrder();
+    const eigenvalues = new Float32Array(order.length);
+    const totalVariance = this.#matrix[0] + this.#matrix[4] + this.#matrix[8];
+    const singularValues = new Float32Array(order.length);
+    const explained = new Float32Array(order.length);
+    const eigenvectors = new Float32Array(9);
+    for (let component = 0; component < order.length; component++) {
+      const index = order[component];
+      eigenvalues[component] = Math.max(this.#matrix[index * 3 + index], 0);
+      singularValues[component] =
+        Math.sqrt(eigenvalues[component] * (this.#config.sampleCount - 1));
+      explained[component] = eigenvalues[component] / Math.max(totalVariance, Number.EPSILON);
+      for (let row = 0; row < 3; row++) {
+        eigenvectors[component * 3 + row] = this.#eigenvectors[row * 3 + index];
+      }
+    }
+
+    const projection = new Float32Array(this.#config.sampleCount * this.#componentCount);
+    const reconstruction = new Float32Array(this.#points.length);
+    for (let i = 0; i < this.#config.sampleCount; i++) {
+      for (let component = 0; component < this.#componentCount; component++) {
+        const score =
+          this.#points[i * 3] * eigenvectors[component * 3] +
+          this.#points[i * 3 + 1] * eigenvectors[component * 3 + 1] +
+          this.#points[i * 3 + 2] * eigenvectors[component * 3 + 2];
+        projection[i * this.#componentCount + component] = score;
+        reconstruction[i * 3] += score * eigenvectors[component * 3];
+        reconstruction[i * 3 + 1] += score * eigenvectors[component * 3 + 1];
+        reconstruction[i * 3 + 2] += score * eigenvectors[component * 3 + 2];
+      }
+    }
+
+    const positions = new Float32Array(this.#points.length);
+    positions.set(this.#points);
+    return {
+      kind: 'point-cloud',
+      step: this.#step,
+      positions,
+      labels: new Int32Array(this.#config.sampleCount),
+      eigenvectors,
+      planeNormal: [
+        eigenvectors[6],
+        eigenvectors[7],
+        eigenvectors[8],
+      ],
+      planeOffset: 0,
+      covariance: this.#covariance.slice(),
+      eigenvalues,
+      singularValues,
+      explainedVarianceRatio: explained,
+      projection,
+      reconstruction,
+      reconstructionError: this.reconstructionError(eigenvectors),
+      converged: this.maxOffDiagonal().value <= this.#config.tolerance,
+    };
+  }
+
+  topology(): AlgorithmDescriptor {
+    return PCA_DESCRIPTOR;
+  }
+
+  getHyperparameters(): Readonly<Record<string, HyperparameterValue>> {
+    return { componentCount: this.#componentCount };
+  }
+
+  setHyperparameter(key: string, value: HyperparameterValue): void {
+    if (
+      key !== 'componentCount' ||
+      typeof value !== 'number' ||
+      !Number.isInteger(value) ||
+      value < 1 ||
+      value > 3
+    ) {
+      throw new Error(`Invalid PCA hyperparameter "${key}"`);
+    }
+    this.#componentCount = value;
+  }
+
+  getWeights(): AlgorithmWeights {
+    return {
+      step: new Float32Array([this.#step]),
+      matrix: this.#matrix.slice(),
+      eigenvectors: this.#eigenvectors.slice(),
+    };
+  }
+
+  loadWeights(weights: AlgorithmWeights): void {
+    const destinations: Record<string, Float32Array> = {
+      step: new Float32Array(1),
+      matrix: this.#matrix,
+      eigenvectors: this.#eigenvectors,
+    };
+    const keys = Object.keys(destinations);
+    if (
+      Object.keys(weights).length !== keys.length ||
+      keys.some((key) => !Object.hasOwn(weights, key))
+    ) {
+      throw new Error(`Weights must contain exactly: ${keys.join(', ')}`);
+    }
+    for (const key of keys) {
+      const source = weights[key];
+      if (!(source instanceof Float32Array) || source.length !== destinations[key].length) {
+        throw new Error(
+          `Weight "${key}" must be a Float32Array of length ${destinations[key].length}`,
+        );
+      }
+    }
+    this.#step = weights.step[0];
+    this.#matrix.set(weights.matrix);
+    this.#eigenvectors.set(weights.eigenvectors);
+  }
+
+  private generateCloud(rng: Rng): void {
+    for (let i = 0; i < this.#config.sampleCount; i++) {
+      const latent = rng.gaussian();
+      const secondary = rng.gaussian() * 0.4;
+      const noise = 0.025;
+      this.#points[i * 3] = 1.8 * latent + 0.35 * secondary + rng.gaussian() * noise;
+      this.#points[i * 3 + 1] = 1.1 * latent - 0.2 * secondary + rng.gaussian() * noise;
+      this.#points[i * 3 + 2] = -0.55 * latent + 0.15 * secondary + rng.gaussian() * noise;
+    }
+  }
+
+  private centerAndMeasureCovariance(): void {
+    const means = new Float32Array(3);
+    for (let i = 0; i < this.#config.sampleCount; i++) {
+      for (let dimension = 0; dimension < 3; dimension++) {
+        means[dimension] += this.#points[i * 3 + dimension];
+      }
+    }
+    for (let dimension = 0; dimension < 3; dimension++) {
+      means[dimension] /= this.#config.sampleCount;
+    }
+    for (let i = 0; i < this.#config.sampleCount; i++) {
+      for (let dimension = 0; dimension < 3; dimension++) {
+        this.#points[i * 3 + dimension] -= means[dimension];
+      }
+      for (let row = 0; row < 3; row++) {
+        for (let col = 0; col < 3; col++) {
+          this.#covariance[row * 3 + col] +=
+            this.#points[i * 3 + row] * this.#points[i * 3 + col];
+        }
+      }
+    }
+    const divisor = this.#config.sampleCount - 1;
+    for (let i = 0; i < this.#covariance.length; i++) this.#covariance[i] /= divisor;
+  }
+
+  private maxOffDiagonal(): { p: number; q: number; value: number } {
+    const pairs = [
+      [0, 1],
+      [0, 2],
+      [1, 2],
+    ] as const;
+    let result = { p: 0, q: 1, value: Math.abs(this.#matrix[1]) };
+    for (const [p, q] of pairs.slice(1)) {
+      const value = Math.abs(this.#matrix[p * 3 + q]);
+      if (value > result.value) result = { p, q, value };
+    }
+    return result;
+  }
+
+  private rotate(p: number, q: number): void {
+    const app = this.#matrix[p * 3 + p];
+    const aqq = this.#matrix[q * 3 + q];
+    const apq = this.#matrix[p * 3 + q];
+    const tau = (aqq - app) / (2 * apq);
+    const tangent = tau >= 0 ? 1 / (tau + Math.sqrt(1 + tau * tau)) : -1 / (-tau + Math.sqrt(1 + tau * tau));
+    const cosine = 1 / Math.sqrt(1 + tangent * tangent);
+    const sine = tangent * cosine;
+
+    for (let k = 0; k < 3; k++) {
+      if (k === p || k === q) continue;
+      const akp = this.#matrix[k * 3 + p];
+      const akq = this.#matrix[k * 3 + q];
+      this.#matrix[k * 3 + p] = cosine * akp - sine * akq;
+      this.#matrix[p * 3 + k] = this.#matrix[k * 3 + p];
+      this.#matrix[k * 3 + q] = sine * akp + cosine * akq;
+      this.#matrix[q * 3 + k] = this.#matrix[k * 3 + q];
+    }
+    this.#matrix[p * 3 + p] =
+      cosine * cosine * app - 2 * sine * cosine * apq + sine * sine * aqq;
+    this.#matrix[q * 3 + q] =
+      sine * sine * app + 2 * sine * cosine * apq + cosine * cosine * aqq;
+    this.#matrix[p * 3 + q] = 0;
+    this.#matrix[q * 3 + p] = 0;
+
+    for (let row = 0; row < 3; row++) {
+      const vp = this.#eigenvectors[row * 3 + p];
+      const vq = this.#eigenvectors[row * 3 + q];
+      this.#eigenvectors[row * 3 + p] = cosine * vp - sine * vq;
+      this.#eigenvectors[row * 3 + q] = sine * vp + cosine * vq;
+    }
+  }
+
+  private eigenvalueOrder(): number[] {
+    return [0, 1, 2].sort(
+      (a, b) => this.#matrix[b * 3 + b] - this.#matrix[a * 3 + a],
+    );
+  }
+
+  private reconstructionError(eigenvectors?: Float32Array): number {
+    const snapshotVectors = eigenvectors ?? this.sortedEigenvectors();
+    let squaredError = 0;
+    let total = 0;
+    for (let i = 0; i < this.#config.sampleCount; i++) {
+      const reconstructed = new Float32Array(3);
+      for (let component = 0; component < this.#componentCount; component++) {
+        const score =
+          this.#points[i * 3] * snapshotVectors[component * 3] +
+          this.#points[i * 3 + 1] * snapshotVectors[component * 3 + 1] +
+          this.#points[i * 3 + 2] * snapshotVectors[component * 3 + 2];
+        for (let dimension = 0; dimension < 3; dimension++) {
+          reconstructed[dimension] += score * snapshotVectors[component * 3 + dimension];
+        }
+      }
+      for (let dimension = 0; dimension < 3; dimension++) {
+        const value = this.#points[i * 3 + dimension];
+        squaredError += (value - reconstructed[dimension]) ** 2;
+        total += value * value;
+      }
+    }
+    return squaredError / Math.max(total, Number.EPSILON);
+  }
+
+  private sortedEigenvectors(): Float32Array {
+    const sorted = new Float32Array(9);
+    const order = this.eigenvalueOrder();
+    for (let component = 0; component < order.length; component++) {
+      for (let row = 0; row < 3; row++) {
+        sorted[component * 3 + row] = this.#eigenvectors[row * 3 + order[component]];
+      }
+    }
+    return sorted;
+  }
+}
+
+function identity3(): Float32Array {
+  return new Float32Array([1, 0, 0, 0, 1, 0, 0, 0, 1]);
+}

@@ -8,3 +8,4 @@ export * from './loop';
 export * from './wave1/optimizers';
 export * from './wave1/logistic';
 export * from './wave1/clustering';
+export * from './wave1/pca';
