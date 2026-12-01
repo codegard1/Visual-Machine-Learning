@@ -10,6 +10,7 @@ import {
   Sparkline,
 } from './hud';
 import {
+  type AlgorithmEngine,
   AlgorithmRegistry,
   type AlgorithmEntry,
   type AlgorithmTelemetrySummary,
@@ -109,6 +110,7 @@ export class WorkstationController {
   // Active simulation state
   private activeEntry: AlgorithmEntry;
   private activeScene: VisualizationSceneHandle | null = null;
+  private activeEngine: AlgorithmEngine<unknown, unknown> | null = null;
   private simulation!: SimulationLoop<unknown, unknown>;
   private readonly lossHistory: number[] = [];
   private readonly seriesHistories = new Map<string, number[]>();
@@ -468,13 +470,14 @@ export class WorkstationController {
         stepsPerTick: entry.defaultStepsPerTick,
         hooks: {
           onEngineChanged: (engine) => {
+            this.activeEngine = engine;
             const nextScene = entry.createScene(engine);
             this.activeScene = nextScene;
             this.scene.mountScene(nextScene);
             this.lossHistory.length = 0;
             this.seriesHistories.clear();
             this.pinnedBaseline = null;
-            this.syncHyperparamForm();
+            this.syncHyperparamForm(engine);
           },
           onSnapshot: (snapshot) => this.handleSnapshot(snapshot),
           onStatus: (status) => this.handleStatus(status.running, status.stepsPerTick),
@@ -503,16 +506,20 @@ export class WorkstationController {
     }
   }
 
-  private syncHyperparamForm(): void {
+  private syncHyperparamForm(
+    engine: AlgorithmEngine<unknown, unknown> | null = this.activeEngine ?? this.simulation?.currentEngine ?? null,
+  ): void {
+    if (!engine) return;
     this.hyperparams.render({
       specs: this.activeEntry.descriptor.hyperparameters,
-      values: this.simulation.getHyperparameters(),
+      values: engine.getHyperparameters(),
     });
   }
 
   private handleSnapshot(snapshot: unknown): void {
+    const engine = this.activeEngine ?? this.simulation.currentEngine;
     this.latestSnapshot = snapshot;
-    const summary = this.activeEntry.summarize(snapshot, this.simulation.currentEngine);
+    const summary = this.activeEntry.summarize(snapshot, engine);
     this.latestSummary = summary;
 
     if (summary.series) {
@@ -538,7 +545,7 @@ export class WorkstationController {
       }
     }
 
-    this.measureRate(summary.step, this.simulation.isRunning);
+    this.measureRate(summary.step, this.simulation?.isRunning ?? false);
     this.setField('step', summary.step.toString().padStart(6, '0'));
     this.setField('primaryLabel', summary.primaryLabel);
     this.setField('primaryVal', summary.primaryValue);
@@ -625,7 +632,7 @@ export class WorkstationController {
       enabled: this.enabledSeries.has(s.id),
     }));
 
-    const ckpts = this.persistence.getCheckpoints();
+    const ckpts = this.persistence?.getCheckpoints() ?? [];
     const ckptA =
       this.selectedCkptA !== null && ckpts[this.selectedCkptA] ? ckpts[this.selectedCkptA] : null;
     const ckptB =
@@ -635,14 +642,15 @@ export class WorkstationController {
       ? { label: `CKPT ${ckptA.step}`, step: ckptA.step, loss: ckptA.loss, weights: ckptA.weights }
       : this.pinnedBaseline?.endpoint ?? null;
 
+    const activeEngine = this.activeEngine ?? this.simulation?.currentEngine;
     const current: ComparisonEndpoint | null = ckptB
       ? { label: `CKPT ${ckptB.step}`, step: ckptB.step, loss: ckptB.loss, weights: ckptB.weights }
-      : this.latestSummary
+      : this.latestSummary && activeEngine
         ? {
             label: 'LIVE',
             step: this.latestSummary.step,
             loss: this.latestSummary.loss,
-            weights: this.simulation.getWeights(),
+            weights: cloneWeights(activeEngine.getWeights()),
           }
         : null;
 

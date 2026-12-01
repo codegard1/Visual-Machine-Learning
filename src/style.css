@@ -864,3 +864,12 @@ pre {
 .compare-dl dd.is-worse {
   color: var(--magenta);
 }
+
+.hud-col-left .hyperparam-fields .slider {
+  grid-template-columns: 68px minmax(0, 1fr) 3.8em;
+}
+
+.hud-col-left .hyperparam-fields .slider input[type='range'] {
+  min-width: 0;
+  width: 100%;
+}
