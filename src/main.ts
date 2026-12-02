@@ -129,17 +129,14 @@ if (benchId) {
   loop = new TrainingLoop(store, {}, 1, 2.0);
   persistence = new PersistenceController({
     storage: createMemoryRuntimeStorage(),
+    storagePromise: probeStorageBackend(),
     loop,
     root: scrubberRoot,
     autoSaveEvery: 50,
     onCheckpointApplied: () => scene.clearTransient(),
   });
   loop.play();
-
-  let disposed = false;
-  void probeStorageBackend().then((storage) => {
-    if (!disposed) void persistence?.setStorage(storage);
-  });
+  void persistence.init();
 
   const onWindowDragOver = (e: DragEvent): void => {
     if (e.dataTransfer?.types.includes('Files')) {
@@ -177,7 +174,6 @@ if (benchId) {
   // Clean teardown so Vite HMR doesn't leak WebGL contexts or listeners.
   if (import.meta.hot) {
     import.meta.hot.dispose(() => {
-      disposed = true;
       cancelAnimationFrame(rafId);
       app.removeEventListener('dragover', onWindowDragOver);
       app.removeEventListener('dragleave', onWindowDragLeave);

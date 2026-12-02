@@ -31,6 +31,7 @@ export interface TrainerCheckpointState {
   readonly loss: number;
   readonly learningRate: number;
   readonly context?: string;
+  readonly target?: string;
   readonly weights: AlgorithmWeights;
 }
 
@@ -153,6 +154,11 @@ export class Trainer implements AlgorithmEngine<TrainingSnapshot, NetworkTopolog
     this.learningRate = value;
   }
 
+  /**
+   * Returns copies of the parameter tensors only (`C`, `W1`, `b1`, `W2`, `b2`).
+   * Does not include `stepCount` or PRNG state (`rng`/`sampleRng`), which are
+   * persisted alongside weights as external checkpoint metadata in `StorageRepository`.
+   */
   getWeights(): AlgorithmWeights {
     return {
       C: this.model.C.slice(),
@@ -163,6 +169,10 @@ export class Trainer implements AlgorithmEngine<TrainingSnapshot, NetworkTopolog
     };
   }
 
+  /**
+   * Atomically hydrates parameter tensors (`C`, `W1`, `b1`, `W2`, `b2`) without
+   * mutating `stepCount` or PRNG state.
+   */
   loadWeights(weights: AlgorithmWeights): void {
     const destinations: Readonly<Record<string, Float32Array>> = {
       C: this.model.C,
@@ -226,6 +236,7 @@ export class Trainer implements AlgorithmEngine<TrainingSnapshot, NetworkTopolog
         // Keep existing probeContext if external checkpoint context uses unfamiliar tokens.
       }
     }
+    this.probeTarget = this.resolveProbeTarget(this.probeContext, checkpoint.target);
     this.sampleText = this.generate(this.config.sampleLength);
   }
 
@@ -379,6 +390,33 @@ export class Trainer implements AlgorithmEngine<TrainingSnapshot, NetworkTopolog
     return this.vocab.decode(out);
   }
 
+  /** Resolves a consistent target token index for a restored `probeContext`. */
+  private resolveProbeTarget(context: Int32Array, explicitTarget?: string): number {
+    if (typeof explicitTarget === 'string' && explicitTarget.length === 1) {
+      try {
+        return this.vocab.encode(explicitTarget)[0];
+      } catch {
+        // Fall through to corpus/model lookup if explicit target isn't in vocabulary.
+      }
+    }
+
+    const N = this.config.contextSize;
+    const candidate = new Int32Array(N);
+    for (let t = 0; t < this.data.length; t++) {
+      this.fillExample(t, candidate, 0);
+      if (arraysEqual(candidate, context)) {
+        return this.data[t];
+      }
+    }
+
+    const { probs } = this.model.forward(context, 1);
+    let bestIdx = 0;
+    for (let k = 1; k < probs.length; k++) {
+      if (probs[k] > probs[bestIdx]) bestIdx = k;
+    }
+    return bestIdx;
+  }
+
   /** Writes the N tokens preceding position `t` (space-padded) into `dst` at `offset`. */
   private fillExample(t: number, dst: Int32Array, offset: number): void {
     const N = this.config.contextSize;
@@ -387,6 +425,14 @@ export class Trainer implements AlgorithmEngine<TrainingSnapshot, NetworkTopolog
       dst[offset + n] = src >= 0 ? this.data[src] : this.padToken;
     }
   }
+}
+
+function arraysEqual(a: Int32Array, b: Int32Array): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
 }
 
 function weightStats(id: string, w: Float32Array): WeightTelemetry {

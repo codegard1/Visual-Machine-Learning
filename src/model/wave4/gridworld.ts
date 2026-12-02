@@ -387,6 +387,9 @@ export class GridWorldEngine
       path.push(nextS);
       totalReturn += discount * stepReward;
       discount *= this.#gamma;
+      if (nextS === goalIndex) {
+        totalReturn += discount * goalReward;
+      }
 
       const nextBest =
         nextS === goalIndex ? goalReward : this.maxQ(nextS);
@@ -434,6 +437,9 @@ export class GridWorldEngine
       path.push(nextS);
       totalReturn += discount * stepReward;
       discount *= this.#gamma;
+      if (nextS === goalIndex) {
+        totalReturn += discount * goalReward;
+      }
 
       const nextVal = nextS === goalIndex ? goalReward : this.#values[nextS];
       const tdError = stepReward + this.#gamma * nextVal - this.#values[state];
@@ -526,7 +532,7 @@ export class GridWorldEngine
   }
 
   private rolloutGreedyPath(): { path: number[]; totalReturn: number; reachedGoal: boolean } {
-    const { startIndex, goalIndex, rows, cols, stepReward } = this.#config;
+    const { startIndex, goalIndex, rows, cols, stepReward, goalReward } = this.#config;
     const path: number[] = [startIndex];
     const visited = new Set<number>([startIndex]);
     let cur = startIndex;
@@ -541,7 +547,10 @@ export class GridWorldEngine
       totalReturn += discount * stepReward;
       discount *= this.#gamma;
       cur = nextS;
-      if (cur === goalIndex) return { path, totalReturn, reachedGoal: true };
+      if (cur === goalIndex) {
+        totalReturn += discount * goalReward;
+        return { path, totalReturn, reachedGoal: true };
+      }
       if (visited.has(cur)) break;
       visited.add(cur);
     }

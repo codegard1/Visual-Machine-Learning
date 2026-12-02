@@ -142,7 +142,10 @@ describe('Trainer', () => {
     checkpoint.C[1] = 1e-42;
 
     const target = new Trainer({ seed: 9 });
+    target.trainStep();
     target.loadWeights(checkpoint);
+    expect(Object.keys(checkpoint).sort()).toEqual(['C', 'W1', 'W2', 'b1', 'b2']);
+    expect(target.step).toBe(1);
     expect(new Uint32Array(target.model.C.buffer)).toEqual(new Uint32Array(checkpoint.C.buffer));
 
     checkpoint.C[0] = checkpoint.C[0] + 1;
@@ -226,6 +229,27 @@ describe('TrainingLoop', () => {
     expect(new Uint32Array(loop.currentTrainer.model.W1.buffer)).toEqual(
       new Uint32Array(step6Weights.W1.buffer),
     );
+
+    // Restoring context updates probeTarget consistently with the restored context (from explicit target or corpus lookup).
+    const probeTrainer = new Trainer({ corpus: 'abcdefgh', contextSize: 3, seed: 11 });
+    probeTrainer.restoreCheckpoint({
+      step: 1,
+      loss: 1.2,
+      learningRate: 0.2,
+      context: 'abc',
+      weights: probeTrainer.getWeights(),
+    });
+    expect(probeTrainer.snapshot().prediction.target).toBe('d');
+
+    probeTrainer.restoreCheckpoint({
+      step: 1,
+      loss: 1.2,
+      learningRate: 0.2,
+      context: 'abc',
+      target: 'h',
+      weights: probeTrainer.getWeights(),
+    });
+    expect(probeTrainer.snapshot().prediction.target).toBe('h');
 
     // Invalid weight shape leaves existing step/weights untouched.
     expect(() =>

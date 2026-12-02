@@ -253,13 +253,18 @@ export class TreeEngine implements AlgorithmEngine<TreeSnapshot, AlgorithmDescri
     if (!(weights.step instanceof Float32Array) || weights.step.length !== 1) {
       throw new Error('Weight "step" must be a Float32Array of length 1');
     }
+    const nextStep = weights.step[0];
+    if (!Number.isInteger(nextStep) || nextStep < 0) {
+      throw new Error('Weight "step" must contain a non-negative integer');
+    }
     if (!(weights.nodes instanceof Float32Array) || weights.nodes.length !== nodeCount) {
       throw new Error(`Weight "nodes" must be a Float32Array of length ${nodeCount}`);
     }
-    this.#step = weights.step[0];
-    this.#trees = Array.from({ length: this.#trees.length }, (_, tree) =>
+    const nextTrees = Array.from({ length: this.#trees.length }, (_, tree) =>
       this.deserializeNode(weights.nodes, tree * this.#nodeCapacity, 0),
     );
+    this.#step = nextStep;
+    this.#trees = nextTrees;
   }
 
   private validate(): void {
@@ -274,10 +279,16 @@ export class TreeEngine implements AlgorithmEngine<TreeSnapshot, AlgorithmDescri
       this.#config.minSamplesSplit < 2) {
       throw new Error('minSamplesSplit must be at least 2');
     }
-    if (this.#config.maxFeatures < 1 || this.#config.maxFeatures > 2) {
-      throw new Error('maxFeatures must be 1 or 2');
+    if (
+      !Number.isInteger(this.#config.maxFeatures) ||
+      this.#config.maxFeatures < 1 ||
+      this.#config.maxFeatures > 2
+    ) {
+      throw new Error('maxFeatures must be integer 1 or 2');
     }
-    if (this.#config.sampleCount < 6) throw new Error('sampleCount must be at least 6');
+    if (!Number.isInteger(this.#config.sampleCount) || this.#config.sampleCount < 6) {
+      throw new Error('sampleCount must be an integer of at least 6');
+    }
   }
 
   private generateCloud(rng: Rng): void {
@@ -483,22 +494,54 @@ export class TreeEngine implements AlgorithmEngine<TreeSnapshot, AlgorithmDescri
     base: number,
     index: number,
   ): TreeNode {
+    if (index < 0 || index >= this.#nodeCapacity) {
+      throw new Error(`Serialized tree node index ${index} out of bounds [0, ${this.#nodeCapacity - 1}]`);
+    }
     const offset = (base + index) * 7;
-    const leaf = source[offset] === 1;
+    const leafFlag = source[offset];
+    if (leafFlag !== 0 && leafFlag !== 1) {
+      throw new Error(`Invalid serialized tree node leaf flag: ${leafFlag}`);
+    }
+    const leaf = leafFlag === 1;
+    const feature = source[offset + 1];
+    const threshold = source[offset + 2];
+    const prediction = source[offset + 3];
+    const impurity = source[offset + 4];
+    const impurityDecrease = source[offset + 5];
+    const sampleCount = source[offset + 6];
+
+    if (!Number.isInteger(prediction) || prediction < 0 || prediction > 2) {
+      throw new Error(`Invalid serialized tree node prediction class: ${prediction}`);
+    }
+    if (!Number.isFinite(threshold) || !Number.isFinite(impurity) || !Number.isFinite(impurityDecrease)) {
+      throw new Error('Serialized tree node contains non-finite scalar values');
+    }
+    if (!Number.isInteger(sampleCount) || sampleCount < 0) {
+      throw new Error(`Invalid serialized tree node sampleCount: ${sampleCount}`);
+    }
+
     const node: TreeNode = {
       leaf,
-      feature: source[offset + 1],
-      threshold: source[offset + 2],
-      prediction: source[offset + 3],
-      impurity: source[offset + 4],
-      impurityDecrease: source[offset + 5],
-      sampleCount: source[offset + 6],
+      feature,
+      threshold,
+      prediction,
+      impurity,
+      impurityDecrease,
+      sampleCount,
     };
     if (leaf) return node;
+    if (feature !== 0 && feature !== 1) {
+      throw new Error(`Invalid serialized internal node feature index: ${feature}`);
+    }
+    const leftIdx = index * 2 + 1;
+    const rightIdx = index * 2 + 2;
+    if (leftIdx >= this.#nodeCapacity || rightIdx >= this.#nodeCapacity) {
+      throw new Error(`Serialized internal node at index ${index} has out-of-bounds children`);
+    }
     return {
       ...node,
-      left: this.deserializeNode(source, base, index * 2 + 1),
-      right: this.deserializeNode(source, base, index * 2 + 2),
+      left: this.deserializeNode(source, base, leftIdx),
+      right: this.deserializeNode(source, base, rightIdx),
     };
   }
 }

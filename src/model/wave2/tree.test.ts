@@ -56,4 +56,29 @@ describe('TreeEngine', () => {
     expect(restored.snapshot().leafCount).toBe(source.snapshot().leafCount);
     expect(() => restored.setHyperparameter('maxDepth', 0)).toThrow();
   });
+
+  it('rejects malformed serialized node buffers atomically and requires integer maxFeatures', () => {
+    expect(() => new TreeEngine({ maxFeatures: 1.5 })).toThrow(/maxFeatures/);
+    expect(() => new TreeEngine({ maxFeatures: Number.NaN })).toThrow(/maxFeatures/);
+
+    const engine = new TreeEngine({ seed: 9, mode: 'cart' });
+    engine.trainStep();
+    const before = engine.getWeights();
+
+    const zeroNodes = new Float32Array(before.nodes.length);
+    expect(() =>
+      engine.loadWeights({ step: new Float32Array([4]), nodes: zeroNodes }),
+    ).toThrow(/out-of-bounds/);
+    expect(engine.step).toBe(1);
+    expect(engine.getWeights()).toEqual(before);
+
+    const badFeature = before.nodes.slice();
+    badFeature[0] = 0; // internal
+    badFeature[1] = 9; // invalid feature
+    expect(() =>
+      engine.loadWeights({ step: new Float32Array([4]), nodes: badFeature }),
+    ).toThrow(/feature/);
+    expect(engine.step).toBe(1);
+    expect(engine.getWeights()).toEqual(before);
+  });
 });
