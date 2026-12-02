@@ -2,7 +2,12 @@ import type { TelemetryStore } from '../telemetry/store';
 import type { NetworkTopology, TrainingSnapshot } from '../telemetry/types';
 import type { AlgorithmWeights } from './engine';
 import { MAX_STEPS_PER_TICK, SimulationLoop } from './simulationLoop';
-import { DEFAULT_TRAINER_CONFIG, Trainer, type TrainerConfig } from './trainer';
+import {
+  DEFAULT_TRAINER_CONFIG,
+  Trainer,
+  type TrainerCheckpointState,
+  type TrainerConfig,
+} from './trainer';
 
 export const MIN_LEARNING_RATE = 0.001;
 export const MAX_LEARNING_RATE = 2;
@@ -19,9 +24,11 @@ export { MAX_STEPS_PER_TICK };
  * this class post messages instead of calling it directly.
  */
 export class TrainingLoop {
+  private readonly store: TelemetryStore;
   private readonly simulation: SimulationLoop<TrainingSnapshot, NetworkTopology, Trainer>;
 
   constructor(store: TelemetryStore, config: Partial<TrainerConfig> = {}, stepsPerTick = 2) {
+    this.store = store;
     this.simulation = new SimulationLoop<TrainingSnapshot, NetworkTopology, Trainer>(
       ({ seed, hyperparameters }) => {
         const learningRate =
@@ -102,6 +109,24 @@ export class TrainingLoop {
 
   loadWeights(weights: AlgorithmWeights): void {
     this.simulation.loadWeights(weights);
+  }
+
+  /** Pauses training, restores a persisted checkpoint, and broadcasts the hydrated telemetry. */
+  restoreCheckpoint(
+    checkpoint: TrainerCheckpointState,
+    lossHistory?: readonly number[],
+  ): void {
+    this.pause();
+    this.currentTrainer.restoreCheckpoint(checkpoint);
+    if (lossHistory) {
+      this.store.setLossHistory(lossHistory);
+    }
+    this.store.setStatus({
+      running: this.simulation.isRunning,
+      learningRate: this.currentTrainer.learningRate,
+      stepsPerTick: this.simulation.stepsPerTick,
+    });
+    this.store.publish(this.currentTrainer.snapshot());
   }
 
   /** Advance the loop; returns true if a new snapshot was published. */

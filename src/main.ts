@@ -13,9 +13,10 @@
  * a remote telemetry source) here.
  */
 import './style.css';
-import { Hud, type HudActions } from './hud';
+import { Hud, type HudActions, PersistenceController } from './hud';
 import { MAX_LEARNING_RATE, MAX_STEPS_PER_TICK, MIN_LEARNING_RATE, TrainingLoop } from './model';
 import { DEFAULT_VIEW_OPTIONS, SceneController, type ViewPreset } from './scene';
+import { createMemoryRuntimeStorage, probeStorageBackend } from './storage';
 import { TelemetryStore } from './telemetry';
 
 const app = document.querySelector<HTMLDivElement>('#app');
@@ -54,13 +55,25 @@ if (benchId) {
   const store = new TelemetryStore();
   const scene = new SceneController(viewport);
 
-  // `loop` is created after subscribers are attached so they receive the
-  // initial topology/snapshot; actions are only invoked after that.
+  // `loop` and `persistence` are created after subscribers are attached so
+  // they receive the initial topology/snapshot cleanly.
   let loop: TrainingLoop | null = null;
+  let persistence: PersistenceController | null = null;
   const actions: HudActions = {
-    togglePlay: () => loop?.toggle(),
-    step: () => loop?.stepOnce(),
-    reset: () => loop?.reset(),
+    togglePlay: () => {
+      if (!loop) return;
+      const wasRunning = loop.isRunning;
+      loop.toggle();
+      if (!wasRunning) persistence?.notifyResumed();
+    },
+    step: () => {
+      persistence?.notifyResumed();
+      loop?.stepOnce();
+    },
+    reset: () => {
+      loop?.reset();
+      persistence?.notifyReset();
+    },
     setLearningRate: (lr) => loop?.setLearningRate(lr),
     setStepsPerTick: (n) => loop?.setStepsPerTick(n),
     setView: (preset) => scene.setView(preset),
@@ -78,6 +91,9 @@ if (benchId) {
     DEFAULT_VIEW_OPTIONS,
   );
 
+  const scrubberRoot = document.createElement('section');
+  hudRoot.appendChild(scrubberRoot);
+
   const unsubscribe = store.subscribe((event, state) => {
     switch (event.type) {
       case 'topology':
@@ -85,6 +101,7 @@ if (benchId) {
         break;
       case 'snapshot':
         scene.applySnapshot(event.snapshot);
+        persistence?.onLiveSnapshot(event.snapshot);
         break;
       case 'reset':
         scene.clearTransient();
@@ -96,7 +113,39 @@ if (benchId) {
   });
 
   loop = new TrainingLoop(store);
+  persistence = new PersistenceController({
+    storage: createMemoryRuntimeStorage(),
+    storagePromise: probeStorageBackend(),
+    loop,
+    root: scrubberRoot,
+    autoSaveEvery: 50,
+    onCheckpointApplied: () => scene.clearTransient(),
+  });
   loop.play();
+  void persistence.init();
+
+  const onWindowDragOver = (e: DragEvent): void => {
+    if (e.dataTransfer?.types.includes('Files')) {
+      e.preventDefault();
+      scrubberRoot.classList.add('is-drag-over');
+    }
+  };
+  const onWindowDragLeave = (e: DragEvent): void => {
+    if (e.relatedTarget === null) {
+      scrubberRoot.classList.remove('is-drag-over');
+    }
+  };
+  const onWindowDrop = (e: DragEvent): void => {
+    const file = e.dataTransfer?.files?.[0];
+    if (!file) return;
+    e.preventDefault();
+    scrubberRoot.classList.remove('is-drag-over');
+    if (e.target instanceof Node && scrubberRoot.contains(e.target)) return;
+    void persistence?.importJsonFile(file);
+  };
+  app.addEventListener('dragover', onWindowDragOver);
+  app.addEventListener('dragleave', onWindowDragLeave);
+  app.addEventListener('drop', onWindowDrop);
 
   let last = performance.now();
   let rafId = requestAnimationFrame(function frame(now: number) {
@@ -112,8 +161,12 @@ if (benchId) {
   if (import.meta.hot) {
     import.meta.hot.dispose(() => {
       cancelAnimationFrame(rafId);
+      app.removeEventListener('dragover', onWindowDragOver);
+      app.removeEventListener('dragleave', onWindowDragLeave);
+      app.removeEventListener('drop', onWindowDrop);
       unsubscribe();
       loop?.pause();
+      persistence?.dispose();
       hud.dispose();
       scene.dispose();
     });

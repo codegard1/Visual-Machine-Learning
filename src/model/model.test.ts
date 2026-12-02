@@ -147,6 +147,75 @@ describe('TrainingLoop', () => {
     expect(store.getState().status.learningRate).toBe(2);
     expect(events).toContain('reset');
   });
+
+  it('restores checkpoints with exact Float32Array weights, pauses playback, and resumes cleanly', () => {
+    const store = new TelemetryStore(20);
+    const loop = new TrainingLoop(store, { seed: 6 }, 1);
+    loop.play();
+    for (let i = 0; i < 6; i++) loop.tick();
+
+    const step6Weights = loop.getWeights();
+    const step6Snap = loop.currentTrainer.snapshot();
+
+    for (let i = 0; i < 6; i++) loop.tick();
+    expect(store.getState().latest?.step).toBe(12);
+    expect(loop.isRunning).toBe(true);
+
+    loop.restoreCheckpoint(
+      {
+        step: step6Snap.step,
+        loss: step6Snap.loss,
+        learningRate: 0.35,
+        context: step6Snap.prediction.context,
+        weights: step6Weights,
+      },
+      [3.1, 2.8],
+    );
+
+    expect(loop.isRunning).toBe(false);
+    expect(loop.currentTrainer.step).toBe(6);
+    expect(store.getState().latest?.step).toBe(6);
+    expect(store.getState().status.learningRate).toBe(0.35);
+    expect(store.getState().lossHistory).toEqual([3.1, 2.8, step6Snap.loss]);
+    expect(new Uint32Array(loop.currentTrainer.model.W1.buffer)).toEqual(
+      new Uint32Array(step6Weights.W1.buffer),
+    );
+
+    // Restoring context updates probeTarget consistently with the restored context (from explicit target or corpus lookup).
+    const probeTrainer = new Trainer({ corpus: 'abcdefgh', contextSize: 3, seed: 11 });
+    probeTrainer.restoreCheckpoint({
+      step: 1,
+      loss: 1.2,
+      learningRate: 0.2,
+      context: 'abc',
+      weights: probeTrainer.getWeights(),
+    });
+    expect(probeTrainer.snapshot().prediction.target).toBe('d');
+
+    probeTrainer.restoreCheckpoint({
+      step: 1,
+      loss: 1.2,
+      learningRate: 0.2,
+      context: 'abc',
+      target: 'h',
+      weights: probeTrainer.getWeights(),
+    });
+    expect(probeTrainer.snapshot().prediction.target).toBe('h');
+
+    // Invalid weight shape leaves existing step/weights untouched.
+    expect(() =>
+      loop.restoreCheckpoint({
+        step: 99,
+        loss: 1,
+        learningRate: 0.1,
+        weights: { W1: new Float32Array(1) },
+      }),
+    ).toThrow(/exactly/);
+    expect(loop.currentTrainer.step).toBe(6);
+
+    loop.stepOnce();
+    expect(loop.currentTrainer.step).toBe(7);
+  });
 });
 
 describe('SimulationLoop', () => {

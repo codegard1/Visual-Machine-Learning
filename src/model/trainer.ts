@@ -26,6 +26,15 @@ export interface TrainerConfig {
   readonly sampleLength: number;
 }
 
+export interface TrainerCheckpointState {
+  readonly step: number;
+  readonly loss: number;
+  readonly learningRate: number;
+  readonly context?: string;
+  readonly target?: string;
+  readonly weights: AlgorithmWeights;
+}
+
 export const DEFAULT_TRAINER_CONFIG: TrainerConfig = {
   corpus: DEFAULT_CORPUS,
   contextSize: 3,
@@ -185,6 +194,38 @@ export class Trainer implements AlgorithmEngine<TrainingSnapshot, NetworkTopolog
     for (const key of expectedKeys) destinations[key].set(weights[key]);
   }
 
+  /** Atomically restores weights, step, loss, learning rate, and optional probe context. */
+  restoreCheckpoint(checkpoint: TrainerCheckpointState): void {
+    if (!Number.isInteger(checkpoint.step) || checkpoint.step < 0) {
+      throw new Error(`checkpoint.step must be a non-negative integer, got ${checkpoint.step}`);
+    }
+    if (!Number.isFinite(checkpoint.loss)) {
+      throw new Error('checkpoint.loss must be finite');
+    }
+    if (!Number.isFinite(checkpoint.learningRate) || checkpoint.learningRate <= 0) {
+      throw new Error('checkpoint.learningRate must be positive and finite');
+    }
+    this.loadWeights(checkpoint.weights);
+
+    this.stepCount = checkpoint.step;
+    this.lastLoss = checkpoint.loss;
+    this.smoothed = checkpoint.loss;
+    this.learningRate = checkpoint.learningRate;
+
+    if (
+      typeof checkpoint.context === 'string' &&
+      checkpoint.context.length === this.config.contextSize
+    ) {
+      try {
+        this.probeContext = this.vocab.encode(checkpoint.context);
+      } catch {
+        // Keep existing probeContext if external checkpoint context uses unfamiliar tokens.
+      }
+    }
+    this.probeTarget = this.resolveProbeTarget(this.probeContext, checkpoint.target);
+    this.sampleText = this.generate(this.config.sampleLength);
+  }
+
   /** Runs one minibatch SGD update and returns its loss. */
   trainStep(): number {
     const { contextSize: N, batchSize: B } = this.config;
@@ -267,6 +308,33 @@ export class Trainer implements AlgorithmEngine<TrainingSnapshot, NetworkTopolog
     return this.vocab.decode(out);
   }
 
+  /** Resolves a consistent target token index for a restored `probeContext`. */
+  private resolveProbeTarget(context: Int32Array, explicitTarget?: string): number {
+    if (typeof explicitTarget === 'string' && explicitTarget.length === 1) {
+      try {
+        return this.vocab.encode(explicitTarget)[0];
+      } catch {
+        // Fall through to corpus/model lookup if explicit target isn't in vocabulary.
+      }
+    }
+
+    const N = this.config.contextSize;
+    const candidate = new Int32Array(N);
+    for (let t = 0; t < this.data.length; t++) {
+      this.fillExample(t, candidate, 0);
+      if (arraysEqual(candidate, context)) {
+        return this.data[t];
+      }
+    }
+
+    const { probs } = this.model.forward(context, 1);
+    let bestIdx = 0;
+    for (let k = 1; k < probs.length; k++) {
+      if (probs[k] > probs[bestIdx]) bestIdx = k;
+    }
+    return bestIdx;
+  }
+
   /** Writes the N tokens preceding position `t` (space-padded) into `dst` at `offset`. */
   private fillExample(t: number, dst: Int32Array, offset: number): void {
     const N = this.config.contextSize;
@@ -275,6 +343,14 @@ export class Trainer implements AlgorithmEngine<TrainingSnapshot, NetworkTopolog
       dst[offset + n] = src >= 0 ? this.data[src] : this.padToken;
     }
   }
+}
+
+function arraysEqual(a: Int32Array, b: Int32Array): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
 }
 
 function weightStats(id: string, w: Float32Array): WeightTelemetry {

@@ -275,7 +275,16 @@ export class Hud {
   };
 
   private readonly onKey = (e: KeyboardEvent): void => {
-    if (e.target instanceof HTMLInputElement || e.ctrlKey || e.metaKey || e.altKey) return;
+    if (
+      e.target instanceof HTMLInputElement ||
+      e.target instanceof HTMLSelectElement ||
+      e.target instanceof HTMLTextAreaElement ||
+      e.ctrlKey ||
+      e.metaKey ||
+      e.altKey
+    ) {
+      return;
+    }
     const key = e.key.toLowerCase();
     if (key === ' ') {
       e.preventDefault();

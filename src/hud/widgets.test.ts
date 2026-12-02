@@ -117,6 +117,42 @@ describe('Isolated HUD widgets', () => {
     expect(container.classList.contains('run-scrubber')).toBe(false);
   });
 
+  it('RunScrubber supports optional auto-save select, file import picker, and drag-and-drop', () => {
+    const container = document.createElement('section');
+    document.body.appendChild(container);
+    const onAutoSaveChange = vi.fn();
+    const onImportFile = vi.fn();
+
+    const scrubber = new RunScrubber(container, {
+      onSelectRun: vi.fn(),
+      onScrubIndex: vi.fn(),
+      onSaveCheckpoint: vi.fn(),
+      onExportJson: vi.fn(),
+      onImportJson: vi.fn(),
+      onAutoSaveChange,
+      onImportFile,
+    });
+
+    const autoSelect = container.querySelector<HTMLSelectElement>('[data-scrubber-autosave]');
+    expect(autoSelect).not.toBeNull();
+    if (autoSelect) {
+      autoSelect.value = '25';
+      autoSelect.dispatchEvent(new Event('change'));
+    }
+    expect(onAutoSaveChange).toHaveBeenCalledWith(25);
+
+    const file = new File(['{}'], 'snapshot.json', { type: 'application/json' });
+    const dropEvent = new Event('drop', { bubbles: true, cancelable: true }) as Event & {
+      dataTransfer?: { files: File[] };
+    };
+    dropEvent.dataTransfer = { files: [file] };
+    container.dispatchEvent(dropEvent);
+    expect(onImportFile).toHaveBeenCalledWith(file);
+
+    scrubber.dispose();
+    expect(container.children).toHaveLength(0);
+  });
+
   it('AlgorithmPicker groups waves, emits onSelect, and disposes cleanly', () => {
     const container = document.createElement('section');
     document.body.appendChild(container);
