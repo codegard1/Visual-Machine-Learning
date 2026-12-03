@@ -239,11 +239,11 @@ export function createFloorLabelStrip(
     side: THREE.DoubleSide,
   });
   const mesh = new THREE.Mesh(geom, mat);
-  mesh.rotateX(-Math.PI / 2);
   if (!alongX) {
     // Maps local +X (canvas left->right) to world -Z (screen left->right in ISO).
-    mesh.rotateZ(Math.PI / 2);
+    mesh.rotateY(Math.PI / 2);
   }
+  mesh.rotateX(-Math.PI / 2);
   mesh.renderOrder = 4;
   return mesh;
 }

@@ -199,8 +199,7 @@ export class NetworkView implements VisualizationScene<NetworkPayload> {
         snapshot.embedding &&
         (this.forceStagedDuration !== null || this.stepIntervalSec >= 0.2),
     );
-    const durationSec =
-      this.forceStagedDuration ?? Math.min(3.8, Math.max(0.55, this.stepIntervalSec * 0.9));
+    const durationSec = this.forceStagedDuration ?? Math.min(3.8, this.stepIntervalSec * 0.9);
     this.forceStagedDuration = null;
 
     if (this.embeddingStage && snapshot.embedding) {

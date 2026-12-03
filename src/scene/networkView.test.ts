@@ -199,6 +199,34 @@ describe('NetworkView (isolated)', () => {
     finalTracker.assertAllDisposed();
   });
 
+  it('completes staged activations and backpropagation within a 4/s snapshot interval', () => {
+    const trainer = new Trainer({ seed: 42 });
+    const view = new NetworkView(trainer.topology());
+    const pulsePoints = findPulsePoints(view.root);
+
+    view.setStepDuration(0.25);
+    trainer.trainStep();
+    view.apply(trainer.snapshot());
+    view.update(0.25);
+
+    const outputMesh = view.root.children
+      .filter((obj): obj is THREE.InstancedMesh => obj instanceof THREE.InstancedMesh)
+      .at(-1);
+    expect(outputMesh).toBeDefined();
+    const matrix = new THREE.Matrix4();
+    const scale = new THREE.Vector3();
+    let largestOutputScale = 0;
+    for (let i = 0; i < outputMesh!.count; i++) {
+      outputMesh!.getMatrixAt(i, matrix);
+      matrix.decompose(new THREE.Vector3(), new THREE.Quaternion(), scale);
+      largestOutputScale = Math.max(largestOutputScale, scale.x);
+    }
+
+    expect(largestOutputScale).toBeGreaterThan(0.1);
+    expect(pulsePoints.geometry.drawRange.count).toBeGreaterThan(0);
+    view.dispose();
+  });
+
   it('picks TABLE C rows by raycast (including bottom vocab label strip) and preserves clean disposal', () => {
     const trainer = new Trainer({ seed: 42 });
     const topo = trainer.topology();

@@ -456,7 +456,7 @@ export class EmbeddingStage {
     );
 
     this.staged = staged;
-    this.stageDuration = Math.max(0.35, durationSec);
+    this.stageDuration = Math.max(0.01, durationSec);
     this.stageElapsed = 0;
 
     // Update context slot letters, embed row glyphs, and floating corpus snippet
