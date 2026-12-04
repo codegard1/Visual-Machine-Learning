@@ -670,3 +670,139 @@ pre {
     display: none;
   }
 }
+
+/* Floating TABLE C Vector Inspector */
+.hud > .embed-inspector {
+  left: 16px;
+  bottom: 16px;
+  width: 280px;
+  z-index: 2;
+}
+.embed-inspector[hidden] {
+  display: none;
+}
+.embed-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  border-bottom: 1px dashed var(--dim);
+  padding-bottom: 3px;
+  margin-bottom: 6px;
+}
+.embed-header h2 {
+  margin: 0;
+  border-bottom: none;
+  padding-bottom: 0;
+}
+.embed-close {
+  font: inherit;
+  line-height: 1;
+  color: var(--line);
+  background: transparent;
+  border: 1px solid var(--dim);
+  padding: 1px 5px;
+  cursor: pointer;
+}
+.embed-close:hover {
+  color: var(--amber);
+  border-color: var(--amber);
+}
+.embed-meta code.is-active {
+  color: var(--phosphor);
+}
+.embed-dims {
+  list-style: none;
+  margin: 0 0 8px;
+  padding: 0;
+}
+.embed-dims li {
+  display: grid;
+  grid-template-columns: 2.2em 1fr 4.4em 4.1em;
+  align-items: center;
+  gap: 5px;
+  height: 18px;
+}
+.embed-dims code {
+  color: var(--amber);
+  text-align: center;
+  border: 1px solid var(--dim);
+  font-size: 11px;
+  line-height: 14px;
+}
+.embed-dims .track {
+  position: relative;
+  height: 8px;
+  border: 1px solid var(--dim);
+  background: repeating-linear-gradient(to right, transparent 0 9px, var(--dim) 9px 10px);
+}
+.embed-dims .center-tick {
+  position: absolute;
+  top: -1px;
+  bottom: -1px;
+  left: 50%;
+  width: 1px;
+  background: var(--line);
+  z-index: 1;
+}
+.embed-dims .bar {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  transition: width 80ms linear;
+}
+.embed-dims .bar.is-pos {
+  left: 50%;
+  background: var(--phosphor);
+  box-shadow: 0 0 6px rgba(57, 255, 156, 0.5);
+}
+.embed-dims .bar.is-neg {
+  right: 50%;
+  background: var(--magenta);
+  box-shadow: 0 0 6px rgba(255, 79, 216, 0.5);
+}
+.embed-dims .value,
+.embed-dims .delta {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  font-size: 11px;
+}
+.embed-dims .value.is-pos {
+  color: var(--phosphor);
+}
+.embed-dims .value.is-neg {
+  color: var(--magenta);
+}
+.embed-dims .delta.is-pos {
+  color: var(--amber);
+}
+.embed-dims .delta.is-neg {
+  color: var(--magenta);
+}
+.embed-dims .delta.is-zero {
+  color: var(--dim);
+}
+.embed-nav {
+  display: flex;
+  gap: 6px;
+}
+.embed-nav button {
+  flex: 1;
+  font: inherit;
+  font-size: 10px;
+  letter-spacing: 0.08em;
+  color: var(--phosphor);
+  background: transparent;
+  border: 1px solid var(--line);
+  padding: 4px 6px;
+  cursor: pointer;
+}
+.embed-nav button:hover {
+  background: rgba(57, 255, 156, 0.08);
+}
+
+@media (max-width: 900px) {
+  .hud > .embed-inspector {
+    display: none;
+  }
+}

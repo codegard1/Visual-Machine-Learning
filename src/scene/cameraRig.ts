@@ -1,16 +1,24 @@
 import * as THREE from 'three';
 
-export type ViewPreset = 'iso' | 'top' | 'front' | 'side';
+export type ViewPreset = 'iso' | 'top' | 'front' | 'side' | 'embed';
 
 const DEG = Math.PI / 180;
 /** True isometric elevation: atan(1 / sqrt(2)). */
 const ISO_ELEVATION = Math.atan(1 / Math.SQRT2);
 
-const PRESETS: Record<ViewPreset, { azimuth: number; elevation: number }> = {
-  iso: { azimuth: 45 * DEG, elevation: ISO_ELEVATION },
-  top: { azimuth: 0, elevation: 89.5 * DEG },
-  front: { azimuth: 0, elevation: 0 },
-  side: { azimuth: 90 * DEG, elevation: 0 },
+interface PresetSpec {
+  readonly azimuth: number;
+  readonly elevation: number;
+  readonly target: readonly [number, number, number];
+  readonly zoom: number;
+}
+
+const PRESETS: Record<ViewPreset, PresetSpec> = {
+  iso: { azimuth: 45 * DEG, elevation: ISO_ELEVATION, target: [0, 1, 0], zoom: 1 },
+  top: { azimuth: 0, elevation: 89.5 * DEG, target: [0, 1, 0], zoom: 1 },
+  front: { azimuth: 0, elevation: 0, target: [0, 1, 0], zoom: 1 },
+  side: { azimuth: 90 * DEG, elevation: 0, target: [0, 1, 0], zoom: 1 },
+  embed: { azimuth: 42 * DEG, elevation: 28 * DEG, target: [-4.6, 1.4, 1.0], zoom: 1.65 },
 };
 
 const DISTANCE = 60;
@@ -30,6 +38,8 @@ export class CameraRig {
   private elevation = PRESETS.iso.elevation;
   private goalAzimuth = this.azimuth;
   private goalElevation = this.elevation;
+  private readonly goalTarget = new THREE.Vector3(0, 1, 0);
+  private goalZoom = 1;
   private readonly viewSize: number;
 
   /** `viewSize` is the vertical extent of the view in world units at zoom 1. */
@@ -56,6 +66,8 @@ export class CameraRig {
     const delta = Math.atan2(Math.sin(p.azimuth - this.goalAzimuth), Math.cos(p.azimuth - this.goalAzimuth));
     this.goalAzimuth += delta;
     this.goalElevation = p.elevation;
+    this.goalTarget.set(p.target[0], p.target[1], p.target[2]);
+    this.goalZoom = p.zoom;
   }
 
   rotate(dAzimuth: number, dElevation: number): void {
@@ -65,6 +77,7 @@ export class CameraRig {
 
   zoomBy(factor: number): void {
     this.camera.zoom = THREE.MathUtils.clamp(this.camera.zoom * factor, MIN_ZOOM, MAX_ZOOM);
+    this.goalZoom = this.camera.zoom;
     this.camera.updateProjectionMatrix();
   }
 
@@ -73,6 +86,11 @@ export class CameraRig {
     const k = 1 - Math.exp(-dt * 6);
     this.azimuth += (this.goalAzimuth - this.azimuth) * k;
     this.elevation += (this.goalElevation - this.elevation) * k;
+    this.target.lerp(this.goalTarget, k);
+    if (Math.abs(this.goalZoom - this.camera.zoom) > 1e-4) {
+      this.camera.zoom += (this.goalZoom - this.camera.zoom) * k;
+      this.camera.updateProjectionMatrix();
+    }
     this.applyTransform();
   }
 

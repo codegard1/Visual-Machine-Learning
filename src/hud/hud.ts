@@ -1,3 +1,4 @@
+import { findSpeedStopIndex, formatSpeedLabel, SPEED_STOPS, speedStopAt } from '../model/speedScale';
 import type { ViewPreset } from '../scene/cameraRig';
 import type { ViewOptions } from '../scene/sceneController';
 import type { TelemetryEvent, TelemetryState, TokenProbability } from '../telemetry/types';
@@ -9,7 +10,7 @@ export interface HudActions {
   step(): void;
   reset(): void;
   setLearningRate(lr: number): void;
-  setStepsPerTick(steps: number): void;
+  setSpeed(stepsPerTick: number, stepIntervalSec: number): void;
   setView(preset: ViewPreset): void;
   setOption<K extends keyof ViewOptions>(key: K, value: ViewOptions[K]): void;
 }
@@ -20,7 +21,7 @@ export interface HudLimits {
   readonly maxStepsPerTick: number;
 }
 
-const VIEWS: readonly ViewPreset[] = ['iso', 'top', 'front', 'side'];
+const VIEWS: readonly ViewPreset[] = ['iso', 'top', 'front', 'side', 'embed'];
 const TOGGLES: readonly (keyof ViewOptions)[] = ['grid', 'links', 'pulses', 'orbit'];
 const TOGGLE_KEYS: Record<string, keyof ViewOptions> = { g: 'grid', l: 'links', p: 'pulses', o: 'orbit' };
 
@@ -75,7 +76,7 @@ const TEMPLATE = /* html */ `
     </label>
     <label class="slider">
       <span>SPD</span>
-      <input type="range" data-input="speed" step="1" min="1" />
+      <input type="range" data-input="speed" step="1" min="0" />
       <output data-field="speedOut"></output>
     </label>
     <div class="row views">
@@ -84,7 +85,7 @@ const TEMPLATE = /* html */ `
     <div class="row toggles">
       ${TOGGLES.map((t) => `<button type="button" data-toggle="${t}">${t.toUpperCase()}</button>`).join('')}
     </div>
-    <div class="keys">SPACE run/halt · . step · R reset · 1-4 view · G L P O toggles · drag/wheel camera</div>
+    <div class="keys">SPACE run/halt · . step · R reset · 1-5 view · G L P O toggles · drag/wheel camera</div>
   </section>
 `;
 
@@ -128,7 +129,8 @@ export class Hud {
 
     this.lrInput.min = Math.log10(limits.minLearningRate).toFixed(2);
     this.lrInput.max = Math.log10(limits.maxLearningRate).toFixed(2);
-    this.speedInput.max = String(limits.maxStepsPerTick);
+    this.speedInput.min = '0';
+    this.speedInput.max = String(SPEED_STOPS.length - 1);
 
     root.addEventListener('click', this.onClick);
     root.addEventListener('input', this.onInput);
@@ -140,6 +142,7 @@ export class Hud {
   render(event: TelemetryEvent, state: TelemetryState): void {
     const { status, latest } = state;
     if (event.type === 'status' || event.type === 'reset') {
+      const interval = status.stepIntervalSec ?? 0;
       this.playButton.textContent = status.running ? 'HALT' : 'RUN';
       this.playButton.classList.toggle('active', status.running);
       this.set('state', status.running ? 'RUNNING' : 'HALTED');
@@ -147,19 +150,25 @@ export class Hud {
       if (document.activeElement !== this.lrInput) {
         this.lrInput.value = Math.log10(status.learningRate).toFixed(2);
       }
-      if (document.activeElement !== this.speedInput) this.speedInput.value = String(status.stepsPerTick);
+      if (document.activeElement !== this.speedInput) {
+        this.speedInput.value = String(findSpeedStopIndex(status.stepsPerTick, interval));
+      }
       this.set('lrOut', status.learningRate.toFixed(3));
-      this.set('speedOut', `${status.stepsPerTick}/f`);
+      this.set('speedOut', formatSpeedLabel(status.stepsPerTick, interval));
       if (!status.running) {
         this.stepsPerSecond = 0;
         this.rateSample = null;
         this.set('sps', '0');
+      } else if (interval > 0) {
+        const targetSps = 1 / interval;
+        this.stepsPerSecond = targetSps;
+        this.set('sps', targetSps < 10 ? targetSps.toFixed(2) : targetSps.toFixed(0));
       }
     }
     if (event.type === 'reset') this.rateSample = null;
     if (event.type !== 'snapshot' || !latest) return;
 
-    this.measureRate(latest.step, status.running);
+    this.measureRate(latest.step, status.running, status.stepIntervalSec ?? 0);
     this.set('step', latest.step.toString().padStart(6, '0'));
     this.set('loss', latest.loss.toFixed(4));
     this.set('ema', latest.smoothedLoss.toFixed(4));
@@ -212,13 +221,20 @@ export class Hud {
     });
   }
 
-  private measureRate(step: number, running: boolean): void {
+  private measureRate(step: number, running: boolean, stepIntervalSec: number): void {
     const now = performance.now();
     if (!running) return;
+    if (stepIntervalSec > 0) {
+      const targetSps = 1 / stepIntervalSec;
+      this.stepsPerSecond = targetSps;
+      this.set('sps', targetSps < 10 ? targetSps.toFixed(2) : targetSps.toFixed(0));
+      this.rateSample = { step, time: now };
+      return;
+    }
     if (this.rateSample && now > this.rateSample.time) {
       const inst = ((step - this.rateSample.step) * 1000) / (now - this.rateSample.time);
       this.stepsPerSecond += (inst - this.stepsPerSecond) * 0.1;
-      this.set('sps', this.stepsPerSecond.toFixed(0));
+      this.set('sps', this.stepsPerSecond < 10 ? this.stepsPerSecond.toFixed(2) : this.stepsPerSecond.toFixed(0));
     }
     this.rateSample = { step, time: now };
   }
@@ -271,7 +287,10 @@ export class Hud {
 
   private readonly onInput = (e: Event): void => {
     if (e.target === this.lrInput) this.actions.setLearningRate(10 ** Number(this.lrInput.value));
-    else if (e.target === this.speedInput) this.actions.setStepsPerTick(Number(this.speedInput.value));
+    else if (e.target === this.speedInput) {
+      const stop = speedStopAt(Number(this.speedInput.value));
+      this.actions.setSpeed(stop.stepsPerTick, stop.stepIntervalSec);
+    }
   };
 
   private readonly onKey = (e: KeyboardEvent): void => {
@@ -293,7 +312,7 @@ export class Hud {
       this.actions.step();
     } else if (key === 'r') {
       this.actions.reset();
-    } else if (/^[1-4]$/.test(key)) {
+    } else if (/^[1-5]$/.test(key)) {
       this.selectView(VIEWS[Number(key) - 1]);
     } else if (Object.hasOwn(TOGGLE_KEYS, key)) {
       this.toggleOption(TOGGLE_KEYS[key]);

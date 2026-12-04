@@ -13,7 +13,7 @@
  * a remote telemetry source) here.
  */
 import './style.css';
-import { Hud, type HudActions, PersistenceController } from './hud';
+import { EmbeddingInspector, Hud, type HudActions, PersistenceController } from './hud';
 import { MAX_LEARNING_RATE, MAX_STEPS_PER_TICK, MIN_LEARNING_RATE, TrainingLoop } from './model';
 import { DEFAULT_VIEW_OPTIONS, SceneController, type ViewPreset } from './scene';
 import { createMemoryRuntimeStorage, probeStorageBackend } from './storage';
@@ -68,6 +68,7 @@ if (benchId) {
     },
     step: () => {
       persistence?.notifyResumed();
+      scene.triggerStagedStep(3.0);
       loop?.stepOnce();
     },
     reset: () => {
@@ -75,7 +76,7 @@ if (benchId) {
       persistence?.notifyReset();
     },
     setLearningRate: (lr) => loop?.setLearningRate(lr),
-    setStepsPerTick: (n) => loop?.setStepsPerTick(n),
+    setSpeed: (stepsPerTick, stepIntervalSec) => loop?.setSpeed(stepsPerTick, stepIntervalSec),
     setView: (preset) => scene.setView(preset),
     setOption: (key, value) => scene.setOption(key, value),
   };
@@ -94,6 +95,16 @@ if (benchId) {
   const scrubberRoot = document.createElement('section');
   hudRoot.appendChild(scrubberRoot);
 
+  const inspectorRoot = document.createElement('section');
+  hudRoot.appendChild(inspectorRoot);
+  const inspector = new EmbeddingInspector(inspectorRoot, {
+    onSelectRow: (row) => {
+      scene.setSelectedEmbeddingRow(row);
+      inspector.setSelectedRow(row);
+    },
+  });
+  scene.setOnEmbeddingRowSelect((row) => inspector.setSelectedRow(row));
+
   const unsubscribe = store.subscribe((event, state) => {
     switch (event.type) {
       case 'topology':
@@ -107,12 +118,15 @@ if (benchId) {
         scene.clearTransient();
         break;
       case 'status':
+        scene.setStepInterval(event.status.stepIntervalSec ?? 0);
         break;
     }
     hud.render(event, state);
+    inspector.render(state);
   });
 
-  loop = new TrainingLoop(store);
+  // Start in slow-mo (0.5 steps/s = 2.0s/step) so the staged embedding lookup is clearly visible.
+  loop = new TrainingLoop(store, {}, 1, 2.0);
   persistence = new PersistenceController({
     storage: createMemoryRuntimeStorage(),
     storagePromise: probeStorageBackend(),
@@ -151,7 +165,7 @@ if (benchId) {
   let rafId = requestAnimationFrame(function frame(now: number) {
     const dt = Math.min(0.1, Math.max(0, (now - last) / 1000));
     last = now;
-    loop?.tick();
+    loop?.tick(dt);
     scene.update(dt);
     scene.render();
     rafId = requestAnimationFrame(frame);
@@ -166,6 +180,7 @@ if (benchId) {
       app.removeEventListener('drop', onWindowDrop);
       unsubscribe();
       loop?.pause();
+      inspector.dispose();
       persistence?.dispose();
       hud.dispose();
       scene.dispose();

@@ -27,7 +27,12 @@ export class TrainingLoop {
   private readonly store: TelemetryStore;
   private readonly simulation: SimulationLoop<TrainingSnapshot, NetworkTopology, Trainer>;
 
-  constructor(store: TelemetryStore, config: Partial<TrainerConfig> = {}, stepsPerTick = 2) {
+  constructor(
+    store: TelemetryStore,
+    config: Partial<TrainerConfig> = {},
+    stepsPerTick = 2,
+    stepIntervalSec = 0,
+  ) {
     this.store = store;
     this.simulation = new SimulationLoop<TrainingSnapshot, NetworkTopology, Trainer>(
       ({ seed, hyperparameters }) => {
@@ -44,6 +49,7 @@ export class TrainingLoop {
       {
         seed: config.seed ?? DEFAULT_TRAINER_CONFIG.seed,
         stepsPerTick,
+        stepIntervalSec,
         hooks: {
           onEngineChanged: (engine) => store.setTopology(engine.topology()),
           onSnapshot: (snapshot) => store.publish(snapshot),
@@ -53,6 +59,7 @@ export class TrainingLoop {
               running: status.running,
               learningRate: typeof learningRate === 'number' ? learningRate : 0,
               stepsPerTick: status.stepsPerTick,
+              stepIntervalSec: status.stepIntervalSec,
             });
           },
           onReset: () => store.reset(),
@@ -103,6 +110,14 @@ export class TrainingLoop {
     this.simulation.setStepsPerTick(steps);
   }
 
+  setStepInterval(seconds: number): void {
+    this.simulation.setStepInterval(seconds);
+  }
+
+  setSpeed(stepsPerTick: number, stepIntervalSec = 0): void {
+    this.simulation.setSpeed(stepsPerTick, stepIntervalSec);
+  }
+
   getWeights(): AlgorithmWeights {
     return this.simulation.getWeights();
   }
@@ -125,12 +140,13 @@ export class TrainingLoop {
       running: this.simulation.isRunning,
       learningRate: this.currentTrainer.learningRate,
       stepsPerTick: this.simulation.stepsPerTick,
+      stepIntervalSec: this.simulation.stepIntervalSec,
     });
     this.store.publish(this.currentTrainer.snapshot());
   }
 
   /** Advance the loop; returns true if a new snapshot was published. */
-  tick(): boolean {
-    return this.simulation.tick();
+  tick(dt = 0): boolean {
+    return this.simulation.tick(dt);
   }
 }

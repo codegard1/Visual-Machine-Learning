@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { describe, expect, it } from 'vitest';
 import { createNetworkFixture, type NetworkFixturePreset } from '../fixtures';
+import { Trainer } from '../model/trainer';
 import type { NetworkPayload, NetworkTopology } from '../telemetry/types';
 import { NetworkView } from './networkView';
 import { assertFiniteGeometry, assertSceneLifecycle, trackDisposals } from './testHelpers';
@@ -126,5 +127,143 @@ describe('NetworkView (isolated)', () => {
       connections: [{ id: 'bad', fromLayer: 'only', toLayer: 'missing', rows: 1, cols: 1 }],
     };
     expect(() => new NetworkView(invalidTopology)).toThrow(/references unknown layer/);
+  });
+
+  it('renders Trainer EMBED 3x6 grid, staged lookup pipeline (including repeated tokens), and disposes without leaks', () => {
+    const trainer = new Trainer({ seed: 42 });
+    const topo = trainer.topology();
+    const view = new NetworkView(topo);
+    const parent = new THREE.Group();
+    parent.add(view.root);
+
+    view.setStepDuration(2.0);
+    trainer.trainStep();
+    const snap1 = trainer.snapshot();
+    view.apply(snap1);
+
+    const baselineRes = trackDisposals(view.root).resources;
+    const baselineTexCount = baselineRes.textures.size;
+    const baselineGeomCount = baselineRes.geometries.size;
+
+    // Step across all 4 staged phases: latch, 3 row extractions, forward wave, backprop return & C update.
+    for (const dt of [0.1, 0.35, 0.35, 0.45, 0.3, 0.25, 0.25]) {
+      view.update(dt);
+      assertFiniteGeometry(view.root);
+    }
+
+    // Verify EMBED 3x6 layer nodes form exactly 3 rows x 6 columns.
+    const embedMesh = view.root.children.find(
+      (obj): obj is THREE.InstancedMesh => obj instanceof THREE.InstancedMesh,
+    );
+    expect(embedMesh).toBeDefined();
+    expect(embedMesh!.count).toBe(18);
+    const ys = new Set<string>();
+    const zs = new Set<string>();
+    const mat = new THREE.Matrix4();
+    const pos = new THREE.Vector3();
+    for (let i = 0; i < embedMesh!.count; i++) {
+      embedMesh!.getMatrixAt(i, mat);
+      pos.setFromMatrixPosition(mat);
+      ys.add(pos.y.toFixed(3));
+      zs.add(pos.z.toFixed(3));
+    }
+    expect(ys.size).toBe(3);
+    expect(zs.size).toBe(6);
+
+    // Repeated characters in context (e.g. 'eee') and multiple apply() cycles must not leak GPU resources.
+    const eIdx = topo.vocab.indexOf('e');
+    const repeatedSnap = {
+      ...snap1,
+      embedding: {
+        ...snap1.embedding!,
+        contextIndices: [eIdx, eIdx, eIdx],
+        snippet: '...eee...',
+        snippetContextStart: 3,
+        snippetContextLength: 3,
+      },
+    };
+    for (let cycle = 0; cycle < 4; cycle++) {
+      view.apply(repeatedSnap);
+      view.update(0.65);
+      view.update(0.65);
+      view.update(0.45);
+      view.update(0.45);
+      assertFiniteGeometry(view.root);
+    }
+
+    const finalTracker = trackDisposals(view.root);
+    expect(finalTracker.resources.textures.size).toBe(baselineTexCount);
+    expect(finalTracker.resources.geometries.size).toBe(baselineGeomCount);
+
+    view.dispose();
+    finalTracker.assertAllDisposed();
+  });
+
+  it('completes staged activations and backpropagation within a 4/s snapshot interval', () => {
+    const trainer = new Trainer({ seed: 42 });
+    const view = new NetworkView(trainer.topology());
+    const pulsePoints = findPulsePoints(view.root);
+
+    view.setStepDuration(0.25);
+    trainer.trainStep();
+    view.apply(trainer.snapshot());
+    view.update(0.25);
+
+    const outputMesh = view.root.children
+      .filter((obj): obj is THREE.InstancedMesh => obj instanceof THREE.InstancedMesh)
+      .at(-1);
+    expect(outputMesh).toBeDefined();
+    const matrix = new THREE.Matrix4();
+    const scale = new THREE.Vector3();
+    let largestOutputScale = 0;
+    for (let i = 0; i < outputMesh!.count; i++) {
+      outputMesh!.getMatrixAt(i, matrix);
+      matrix.decompose(new THREE.Vector3(), new THREE.Quaternion(), scale);
+      largestOutputScale = Math.max(largestOutputScale, scale.x);
+    }
+
+    expect(largestOutputScale).toBeGreaterThan(0.1);
+    expect(pulsePoints.geometry.drawRange.count).toBeGreaterThan(0);
+    view.dispose();
+  });
+
+  it('picks TABLE C rows by raycast (including bottom vocab label strip) and preserves clean disposal', () => {
+    const trainer = new Trainer({ seed: 42 });
+    const topo = trainer.topology();
+    const view = new NetworkView(topo);
+    const parent = new THREE.Group();
+    parent.add(view.root);
+
+    trainer.trainStep();
+    view.apply(trainer.snapshot());
+    view.update(0.1);
+
+    const V = topo.vocab.length;
+    const down = new THREE.Vector3(0, -1, 0);
+    const rowPitch = 5.0 / V;
+
+    // Row 0 center
+    expect(view.pickEmbeddingRow(new THREE.Ray(new THREE.Vector3(-8.1 + rowPitch * 0.5, 5, 0), down))).toBe(0);
+    // Middle row hit on bottom vocab label strip (+Z)
+    const midRow = Math.floor(V / 2);
+    expect(
+      view.pickEmbeddingRow(new THREE.Ray(new THREE.Vector3(-8.1 + rowPitch * (midRow + 0.5), 5, 1.85), down)),
+    ).toBe(midRow);
+    // Last row
+    expect(view.pickEmbeddingRow(new THREE.Ray(new THREE.Vector3(-3.1 - rowPitch * 0.5, 5, 0), down))).toBe(V - 1);
+    // Outside TABLE C bounds
+    expect(view.pickEmbeddingRow(new THREE.Ray(new THREE.Vector3(0, 5, 0), down))).toBeNull();
+    expect(view.pickEmbeddingRow(new THREE.Ray(new THREE.Vector3(-5.6, 5, 4), down))).toBeNull();
+
+    view.setHoveredEmbeddingRow(midRow);
+    view.setSelectedEmbeddingRow(midRow);
+    view.setHoveredEmbeddingRow(0);
+    view.setSelectedEmbeddingRow(null);
+    view.update(0.1);
+    assertFiniteGeometry(view.root);
+
+    const tracker = trackDisposals(view.root);
+    view.dispose();
+    tracker.assertAllDisposed();
   });
 });
