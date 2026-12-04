@@ -5,6 +5,7 @@ import { createCadGrid } from './cadGrid';
 import { disposeObject } from './dispose';
 import { NetworkView } from './networkView';
 import { PALETTE } from './palette';
+import { CadPostProcessor } from './postProcessing';
 import {
   DEFAULT_VIEW_OPTIONS,
   type RendererStats,
@@ -44,6 +45,7 @@ export class SceneController {
   private readonly options: ViewOptions = { ...DEFAULT_VIEW_OPTIONS };
   private mounted: VisualizationSceneHandle | null = null;
   private network: NetworkView | null = null;
+  private postProcessor: CadPostProcessor | null = null;
   private dragging: {
     x: number;
     y: number;
@@ -140,6 +142,9 @@ export class SceneController {
     this.options[key] = value;
     this.grid.visible = this.options.grid;
     this.rig.orbit = this.options.orbit;
+    if (key === 'bloom') {
+      this.syncPostProcessor(Boolean(value));
+    }
     this.mounted?.setOption?.(key, value);
   }
 
@@ -161,7 +166,11 @@ export class SceneController {
   }
 
   render(): void {
-    this.renderer.render(this.scene, this.rig.camera);
+    if (this.postProcessor) {
+      this.postProcessor.render();
+    } else {
+      this.renderer.render(this.scene, this.rig.camera);
+    }
   }
 
   dispose(): void {
@@ -173,6 +182,7 @@ export class SceneController {
     canvas.removeEventListener('pointercancel', this.onPointerUp);
     canvas.removeEventListener('pointerleave', this.onPointerLeave);
     canvas.removeEventListener('wheel', this.onWheel);
+    this.syncPostProcessor(false);
     if (this.mounted) {
       this.mounted.dispose();
       this.scene.remove(this.mounted.root);
@@ -185,11 +195,29 @@ export class SceneController {
     canvas.remove();
   }
 
+  private syncPostProcessor(enabled: boolean): void {
+    if (enabled && !this.postProcessor) {
+      const w = Math.max(1, this.container.clientWidth);
+      const h = Math.max(1, this.container.clientHeight);
+      this.postProcessor = new CadPostProcessor(
+        this.renderer,
+        this.scene,
+        this.rig.camera,
+        w,
+        h,
+      );
+    } else if (!enabled && this.postProcessor) {
+      this.postProcessor.dispose();
+      this.postProcessor = null;
+    }
+  }
+
   private resize(): void {
     const w = Math.max(1, this.container.clientWidth);
     const h = Math.max(1, this.container.clientHeight);
     this.renderer.setSize(w, h, false);
     this.rig.setAspect(w / h);
+    this.postProcessor?.setSize(w, h, this.renderer.getPixelRatio());
   }
 
   private pickEmbeddingRowAtClient(clientX: number, clientY: number): number | null {

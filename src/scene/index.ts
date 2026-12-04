@@ -9,5 +9,6 @@ export * from './matrixHeatmapView';
 export * from './gridWorldView';
 export * from './cadGrid';
 export * from './palette';
+export * from './postProcessing';
 export { disposeObject } from './dispose';
 export { createTextSprite } from './textSprite';

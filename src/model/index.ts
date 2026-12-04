@@ -6,6 +6,7 @@ export * from './simulationLoop';
 export * from './speedScale';
 export * from './trainer';
 export * from './loop';
+export * from './registry';
 export * from './wave1/optimizers';
 export * from './wave1/logistic';
 export * from './wave1/clustering';

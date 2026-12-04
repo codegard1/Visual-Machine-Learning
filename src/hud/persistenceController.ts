@@ -10,19 +10,61 @@ import {
 import type { TokenProbability, TrainingSnapshot } from '../telemetry/types';
 import { RunScrubber } from './runScrubber';
 
+export interface PersistableRunMetadata {
+  readonly algorithmId: string;
+  readonly namePrefix: string;
+  readonly corpusName: string;
+  readonly vocabSize: number;
+  readonly config: TrainingRunConfig;
+}
+
+export interface PersistableCheckpoint {
+  readonly step: number;
+  readonly loss: number;
+  readonly learningRate: number;
+  readonly context: string;
+  readonly topPredictions: readonly TokenProbability[];
+  readonly weights: AlgorithmWeights;
+}
+
+export interface PersistableSimulation {
+  readonly currentStep: number;
+  pause(): void;
+  getRunMetadata(): PersistableRunMetadata;
+  captureCheckpoint(): PersistableCheckpoint;
+  restoreCheckpoint(
+    checkpoint: {
+      readonly step: number;
+      readonly loss: number;
+      readonly learningRate: number;
+      readonly context?: string;
+      readonly weights: AlgorithmWeights;
+    },
+    lossHistory?: readonly number[],
+  ): void;
+  selectAlgorithm?(algorithmId: string): void;
+}
+
 export interface PersistenceControllerOptions {
   readonly storage: RuntimeStorage;
   /** Optional startup storage probe (e.g. `probeStorageBackend()`) awaited before reads/writes. */
   readonly storagePromise?: Promise<RuntimeStorage>;
-  readonly loop: TrainingLoop;
+  readonly loop?: TrainingLoop;
+  readonly simulation?: PersistableSimulation;
   readonly root: HTMLElement;
   readonly autoSaveEvery?: number;
   readonly onCheckpointApplied?: () => void;
+  readonly onCheckpointsChanged?: (
+    checkpoints: readonly CheckpointRecord[],
+    activeIndex: number,
+  ) => void;
   readonly downloadUrl?: (url: string, filename: string) => void;
   readonly downloadBlob?: (json: string, filename: string) => void;
 }
 
 interface CapturedSaveState {
+  readonly algorithmId: string;
+  readonly namePrefix: string;
   readonly corpusName: string;
   readonly vocabSize: number;
   readonly config: TrainingRunConfig;
@@ -34,18 +76,53 @@ interface CapturedSaveState {
   readonly weights: AlgorithmWeights;
 }
 
+function adaptTrainingLoop(loop: TrainingLoop): PersistableSimulation {
+  return {
+    get currentStep() {
+      return loop.currentTrainer.step;
+    },
+    pause: () => loop.pause(),
+    getRunMetadata: () => ({
+      algorithmId: 'char-mlp',
+      namePrefix: 'char-mlp',
+      corpusName: 'default',
+      vocabSize: loop.currentTrainer.vocab.size,
+      config: { ...loop.currentTrainer.config, algorithmId: 'char-mlp' },
+    }),
+    captureCheckpoint: () => {
+      const snap = loop.currentTrainer.snapshot();
+      return {
+        step: snap.step,
+        loss: snap.loss,
+        learningRate: snap.learningRate,
+        context: snap.prediction.context,
+        topPredictions: snap.prediction.topK,
+        weights: loop.getWeights(),
+      };
+    },
+    restoreCheckpoint: (checkpoint, lossHistory) => {
+      loop.restoreCheckpoint(checkpoint, lossHistory);
+    },
+  };
+}
+
 /**
  * Mediates between `RuntimeStorage` (`/api/*` SQLite or in-memory fallback),
- * `TrainingLoop`, and the `RunScrubber` HUD widget for checkpoint persistence,
- * timeline scrubbing, JSON export download, and file/drag-and-drop JSON import.
+ * a `PersistableSimulation` (or `TrainingLoop`), and the `RunScrubber` HUD widget
+ * for checkpoint persistence, timeline scrubbing, JSON export download, and
+ * file/drag-and-drop JSON import.
  */
 export class PersistenceController {
   private storage: RuntimeStorage;
   private readyStorage: Promise<RuntimeStorage> | null;
   private storageGeneration = 0;
-  private readonly loop: TrainingLoop;
+  private readonly simulation: PersistableSimulation;
   private readonly scrubber: RunScrubber;
   private readonly onCheckpointApplied?: () => void;
+  private readonly onCheckpointsChanged?: (
+    checkpoints: readonly CheckpointRecord[],
+    activeIndex: number,
+  ) => void;
   private readonly downloadUrl: (url: string, filename: string) => void;
   private readonly downloadBlob: (json: string, filename: string) => void;
 
@@ -67,9 +144,16 @@ export class PersistenceController {
     this.readyStorage = options.storagePromise
       ? this.attachStoragePromise(options.storagePromise)
       : null;
-    this.loop = options.loop;
+    if (options.simulation) {
+      this.simulation = options.simulation;
+    } else if (options.loop) {
+      this.simulation = adaptTrainingLoop(options.loop);
+    } else {
+      throw new Error('PersistenceController requires either simulation or loop');
+    }
     this.autoSaveEvery = options.autoSaveEvery ?? 50;
     this.onCheckpointApplied = options.onCheckpointApplied;
+    this.onCheckpointsChanged = options.onCheckpointsChanged;
     this.downloadUrl = options.downloadUrl ?? defaultDownloadUrl;
     this.downloadBlob = options.downloadBlob ?? defaultDownloadBlob;
 
@@ -133,7 +217,7 @@ export class PersistenceController {
     }
   }
 
-  onLiveSnapshot(snapshot: TrainingSnapshot): void {
+  onLiveSnapshot(snapshot: Pick<TrainingSnapshot, 'step'>): void {
     if (
       this.disposed ||
       !this.liveMode ||
@@ -164,15 +248,23 @@ export class PersistenceController {
   }
 
   async selectRun(runId: string): Promise<void> {
-    this.loop.pause();
+    this.simulation.pause();
     this.sessionId++;
     this.saveInFlight = null;
     const session = this.sessionId;
     try {
       const storage = await this.getReadyStorage();
       if (this.disposed || session !== this.sessionId) return;
-      const loaded = await storage.listCheckpoints(runId);
+      const [runRecord, loaded] = await Promise.all([
+        storage.getRun(runId),
+        storage.listCheckpoints(runId),
+      ]);
       if (this.disposed || session !== this.sessionId) return;
+
+      const algId = runRecord?.config?.algorithmId;
+      if (typeof algId === 'string') {
+        this.simulation.selectAlgorithm?.(algId);
+      }
       this.activeRunId = runId;
       this.checkpoints = loaded;
       this.liveMode = false;
@@ -195,7 +287,7 @@ export class PersistenceController {
 
   scrubToIndex(index: number): void {
     if (this.checkpoints.length === 0) return;
-    this.loop.pause();
+    this.simulation.pause();
     const clamped = Math.max(0, Math.min(this.checkpoints.length - 1, Math.trunc(index)));
     this.liveMode = false;
     this.applyCheckpointAtIndex(clamped);
@@ -247,7 +339,7 @@ export class PersistenceController {
   }
 
   async importJsonText(text: string): Promise<TrainingRunRecord | null> {
-    this.loop.pause();
+    this.simulation.pause();
     this.sessionId++;
     this.saveInFlight = null;
     const session = this.sessionId;
@@ -285,7 +377,7 @@ export class PersistenceController {
   notifyResumed(): void {
     if (!this.liveMode) {
       this.liveMode = true;
-      this.lastAutoSavedStep = this.loop.currentTrainer.step;
+      this.lastAutoSavedStep = this.simulation.currentStep;
       this.setStatus('RESUMED LIVE', false);
     }
   }
@@ -303,8 +395,16 @@ export class PersistenceController {
 
   setAutoSaveEvery(every: number): void {
     this.autoSaveEvery = Number.isFinite(every) && every >= 0 ? Math.trunc(every) : 0;
-    this.lastAutoSavedStep = this.loop.currentTrainer.step;
+    this.lastAutoSavedStep = this.simulation.currentStep;
     this.render();
+  }
+
+  getCheckpoints(): readonly CheckpointRecord[] {
+    return this.checkpoints;
+  }
+
+  getActiveIndex(): number {
+    return this.activeIndex;
   }
 
   getStateSummary(): {
@@ -360,18 +460,20 @@ export class PersistenceController {
   }
 
   private captureSaveState(): CapturedSaveState {
-    const trainer = this.loop.currentTrainer;
-    const snap = trainer.snapshot();
+    const meta = this.simulation.getRunMetadata();
+    const cp = this.simulation.captureCheckpoint();
     return {
-      corpusName: 'default',
-      vocabSize: trainer.vocab.size,
-      config: { ...trainer.config },
-      step: snap.step,
-      loss: snap.loss,
-      learningRate: snap.learningRate,
-      context: snap.prediction.context,
-      topPredictions: snap.prediction.topK,
-      weights: this.loop.getWeights(),
+      algorithmId: meta.algorithmId,
+      namePrefix: meta.namePrefix,
+      corpusName: meta.corpusName,
+      vocabSize: meta.vocabSize,
+      config: { ...meta.config, algorithmId: meta.algorithmId },
+      step: cp.step,
+      loss: cp.loss,
+      learningRate: cp.learningRate,
+      context: cp.context,
+      topPredictions: cp.topPredictions,
+      weights: cp.weights,
     };
   }
 
@@ -383,7 +485,7 @@ export class PersistenceController {
     if (this.activeRunId) return this.activeRunId;
     const timestamp = new Date().toISOString().slice(11, 19);
     const run = await storage.createRun({
-      name: `char-mlp ${timestamp}`,
+      name: `${captured.namePrefix} ${timestamp}`,
       corpusName: captured.corpusName,
       vocabSize: captured.vocabSize,
       config: captured.config,
@@ -413,13 +515,14 @@ export class PersistenceController {
       statusMessage: this.statusMessage,
       statusError: this.statusError,
     });
+    this.onCheckpointsChanged?.(this.checkpoints, this.activeIndex);
   }
 
   protected applyCheckpointAtIndex(index: number): void {
     const cp = this.checkpoints[index];
     this.activeIndex = index;
     const historyPrefix = this.checkpoints.slice(0, index).map((c) => c.loss);
-    this.loop.restoreCheckpoint(
+    this.simulation.restoreCheckpoint(
       {
         step: cp.step,
         loss: cp.loss,

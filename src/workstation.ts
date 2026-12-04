@@ -1,0 +1,976 @@
+import {
+  AlgorithmPicker,
+  ComparisonPanel,
+  type ComparisonEndpoint,
+  type ComparisonSeriesEntry,
+  EmbeddingInspector,
+  HyperparamForm,
+  PersistenceController,
+  type PersistableCheckpoint,
+  type PersistableSimulation,
+  Sparkline,
+} from './hud';
+import {
+  type AlgorithmEngine,
+  AlgorithmRegistry,
+  type AlgorithmEntry,
+  type AlgorithmTelemetrySummary,
+  type AlgorithmWeights,
+  findSpeedStopIndex,
+  formatSpeedLabel,
+  SimulationLoop,
+  SPEED_STOPS,
+  speedStopAt,
+  Trainer,
+} from './model';
+import {
+  DEFAULT_VIEW_OPTIONS,
+  type RendererStats,
+  SceneController,
+  type ViewOptions,
+  type ViewPreset,
+  type VisualizationSceneHandle,
+} from './scene';
+import { createMemoryRuntimeStorage, probeStorageBackend } from './storage';
+import type { HyperparameterValue, TokenProbability, TrainingSnapshot } from './telemetry/types';
+
+export interface WorkstationOptions {
+  readonly root: HTMLElement;
+  readonly initialAlgorithmId?: string;
+  readonly initialStep?: number;
+  readonly initialPaused?: boolean;
+  readonly initialView?: ViewPreset;
+  readonly seed?: number;
+}
+
+export interface WorkstationHandle {
+  readonly activeAlgorithmId: string;
+  readonly step: number;
+  selectAlgorithm(id: string): void;
+  setRunning(running: boolean): void;
+  stepOnce(): void;
+  reset(): void;
+  setView(preset: ViewPreset): void;
+  setOption<K extends keyof ViewOptions>(key: K, value: ViewOptions[K]): void;
+  setCompareMode(enabled: boolean): void;
+  getStats(): RendererStats;
+  getLossHistoryLength(): number;
+  getPersistenceSummary(): ReturnType<PersistenceController['getStateSummary']>;
+}
+
+const VIEWS: readonly ViewPreset[] = ['iso', 'top', 'front', 'side', 'embed'];
+const TOGGLES: readonly (keyof ViewOptions)[] = ['grid', 'links', 'pulses', 'orbit', 'bloom'];
+const TOGGLE_KEYS: Record<string, keyof ViewOptions> = {
+  g: 'grid',
+  l: 'links',
+  p: 'pulses',
+  o: 'orbit',
+  b: 'bloom',
+};
+const HISTORY_LIMIT = 400;
+
+/**
+ * Unified Multi-Algorithm Workstation composition root.
+ *
+ * Composes `AlgorithmRegistry`, `SceneController`, `SimulationLoop`, modular
+ * CAD HUD panels (`AlgorithmPicker`, `HyperparamForm`, `RunScrubber` /
+ * `PersistenceController`, telemetry trace, conditional Softmax readout), and
+ * guarantees leak-free GPU + simulation disposal when switching algorithms.
+ */
+export class WorkstationController {
+  private readonly root: HTMLElement;
+  private readonly registry: AlgorithmRegistry;
+  private readonly scene: SceneController;
+  private readonly baseSeed: number;
+  private readonly viewOptions: ViewOptions = { ...DEFAULT_VIEW_OPTIONS };
+  private activeView: ViewPreset;
+
+  // Layout containers
+  private readonly viewportEl: HTMLElement;
+  private readonly hudEl: HTMLElement;
+  private readonly leftColEl: HTMLElement;
+  private readonly rightColEl: HTMLElement;
+  private readonly titlePanelEl: HTMLElement;
+  private readonly metricsPanelEl: HTMLElement;
+  private readonly softmaxPanelEl: HTMLElement;
+  private readonly controlsEl: HTMLElement;
+
+  // Modular widgets
+  private readonly picker: AlgorithmPicker;
+  private readonly hyperparams: HyperparamForm;
+  private readonly comparison: ComparisonPanel;
+  private readonly sparkline: Sparkline;
+  private readonly persistence: PersistenceController;
+  private readonly inspector: EmbeddingInspector;
+
+  // Dynamic HUD element caches
+  private readonly fieldEls = new Map<string, HTMLElement>();
+  private readonly topkListEl: HTMLOListElement;
+  private topkRows: { label: HTMLElement; bar: HTMLElement; value: HTMLElement }[] = [];
+  private readonly playBtn: HTMLButtonElement;
+  private readonly compareBtn: HTMLButtonElement;
+  private readonly speedInput: HTMLInputElement;
+  private readonly speedOutEl: HTMLElement;
+
+  // Active simulation state
+  private activeEntry: AlgorithmEntry;
+  private activeScene: VisualizationSceneHandle | null = null;
+  private activeEngine: AlgorithmEngine<unknown, unknown> | null = null;
+  private simulation!: SimulationLoop<unknown, unknown>;
+  private readonly lossHistory: number[] = [];
+  private readonly seriesHistories = new Map<string, number[]>();
+  private readonly enabledSeries = new Set<string>();
+  private compareMode = false;
+  private latestSnapshot: unknown = null;
+  private latestSummary: AlgorithmTelemetrySummary | null = null;
+  private pinnedBaseline: {
+    readonly endpoint: ComparisonEndpoint;
+    readonly snapshot: unknown;
+  } | null = null;
+  private selectedCkptA: number | null = null;
+  private selectedCkptB: number | null = null;
+  private rateSample: { step: number; time: number } | null = null;
+  private stepsPerSecond = 0;
+
+  private rafId: number | null = null;
+  private lastFrameTime = 0;
+  private disposed = false;
+
+  constructor(options: WorkstationOptions) {
+    this.root = options.root;
+    this.registry = new AlgorithmRegistry();
+    this.baseSeed = options.seed ?? 1337;
+    this.activeView =
+      options.initialView && VIEWS.includes(options.initialView) ? options.initialView : 'iso';
+
+    this.viewportEl = document.createElement('div');
+    this.viewportEl.className = 'viewport';
+    this.hudEl = document.createElement('div');
+    this.hudEl.className = 'hud';
+
+    this.leftColEl = document.createElement('div');
+    this.leftColEl.className = 'hud-col-left';
+    this.rightColEl = document.createElement('div');
+    this.rightColEl.className = 'hud-col-right';
+
+    this.titlePanelEl = document.createElement('section');
+    this.titlePanelEl.className = 'panel title-block';
+    this.titlePanelEl.innerHTML = /* html */ `
+      <div class="title">VML<span class="sep">//</span>CAD-1</div>
+      <div class="subtitle" data-field="subtitle">CHAR-MLP · WAVE 0</div>
+      <div class="meta">
+        <span>DWG VML-001</span>
+        <span data-field="waveBadge">WAVE 0</span>
+        <span data-field="viewKind">NETWORK</span>
+      </div>
+    `;
+
+    this.metricsPanelEl = document.createElement('section');
+    this.metricsPanelEl.className = 'panel metrics';
+    this.metricsPanelEl.innerHTML = /* html */ `
+      <h2>TELEMETRY</h2>
+      <dl>
+        <dt>STATE</dt><dd data-field="state">HALTED</dd>
+        <dt>STEP</dt><dd data-field="step">000000</dd>
+        <dt data-field="primaryLabel">LOSS</dt><dd data-field="primaryVal">--</dd>
+        <dt data-field="secondaryLabel">METRIC</dt><dd data-field="secondaryVal">--</dd>
+        <dt>STEPS/S</dt><dd data-field="sps">0</dd>
+      </dl>
+      <h3>METRIC TRACE</h3>
+      <canvas class="sparkline"></canvas>
+    `;
+
+    const paramsRoot = document.createElement('section');
+    this.leftColEl.append(this.titlePanelEl, this.metricsPanelEl, paramsRoot);
+
+    const pickerRoot = document.createElement('section');
+    this.softmaxPanelEl = document.createElement('section');
+    this.softmaxPanelEl.className = 'panel softmax';
+    this.softmaxPanelEl.hidden = true;
+    this.softmaxPanelEl.innerHTML = /* html */ `
+      <h2>SOFTMAX<span class="sep">//</span>NEXT TOKEN</h2>
+      <div class="probe">
+        <span>CTX</span><code data-field="context"></code>
+        <span>TGT</span><code data-field="target"></code>
+        <span>P</span><code data-field="targetP"></code>
+      </div>
+      <ol class="topk"></ol>
+      <h3>MODEL SAMPLE</h3>
+      <pre class="sample" data-field="sample"></pre>
+    `;
+    const compareRoot = document.createElement('section');
+    const scrubberRoot = document.createElement('section');
+    this.rightColEl.append(pickerRoot, this.softmaxPanelEl, compareRoot, scrubberRoot);
+
+    this.controlsEl = document.createElement('section');
+    this.controlsEl.className = 'panel controls';
+    this.controlsEl.innerHTML = /* html */ `
+      <h2>CONTROL</h2>
+      <div class="row">
+        <button type="button" data-action="play" class="primary">RUN</button>
+        <button type="button" data-action="step">STEP</button>
+        <button type="button" data-action="reset">RESET</button>
+      </div>
+      <label class="slider">
+        <span>SPD</span>
+        <input type="range" data-input="speed" step="1" min="0" max="${SPEED_STOPS.length - 1}" />
+        <output data-field="speedOut"></output>
+      </label>
+      <div class="row views">
+        ${VIEWS.map((v) => `<button type="button" data-view="${v}">${v.toUpperCase()}</button>`).join('')}
+      </div>
+      <div class="row toggles">
+        ${TOGGLES.map((t) => `<button type="button" data-toggle="${t}">${t.toUpperCase()}</button>`).join('')}
+        <button type="button" data-action="compare">COMPARE</button>
+      </div>
+      <div class="keys">SPACE run/halt · . step · R reset · 1-5 view · G L P O B C toggles · drag/wheel camera</div>
+    `;
+
+    const inspectorRoot = document.createElement('section');
+    this.hudEl.append(this.leftColEl, this.rightColEl, this.controlsEl, inspectorRoot);
+    this.root.replaceChildren(this.viewportEl, this.hudEl);
+
+    this.hudEl.querySelectorAll<HTMLElement>('[data-field]').forEach((el) => {
+      this.fieldEls.set(el.dataset.field ?? '', el);
+    });
+    this.topkListEl = this.query<HTMLOListElement>(this.softmaxPanelEl, '.topk');
+    this.playBtn = this.query<HTMLButtonElement>(this.controlsEl, '[data-action="play"]');
+    this.compareBtn = this.query<HTMLButtonElement>(this.controlsEl, '[data-action="compare"]');
+    this.speedInput = this.query<HTMLInputElement>(this.controlsEl, '[data-input="speed"]');
+    this.speedOutEl = this.query<HTMLElement>(this.controlsEl, '[data-field="speedOut"]');
+    this.sparkline = new Sparkline(this.query<HTMLCanvasElement>(this.metricsPanelEl, 'canvas.sparkline'));
+
+    this.scene = new SceneController(this.viewportEl);
+    this.scene.setView(this.activeView);
+    this.scene.update(5);
+
+    this.picker = new AlgorithmPicker(pickerRoot, {
+      onSelect: (id) => {
+        if (id !== this.activeEntry.descriptor.id) {
+          this.selectAlgorithm(id);
+        }
+      },
+    });
+
+    this.hyperparams = new HyperparamForm(paramsRoot, {
+      onChange: (key, value) => this.handleHyperparamChange(key, value),
+    });
+
+    this.comparison = new ComparisonPanel(compareRoot, {
+      onToggleSeries: (seriesId) => this.toggleSeries(seriesId),
+      onPinBaseline: () => this.pinBaseline(),
+      onClearBaseline: () => this.clearBaseline(),
+      onSelectCheckpointPair: (idxA, idxB) => {
+        this.selectedCkptA = idxA;
+        this.selectedCkptB = idxB;
+        this.renderComparison();
+      },
+    });
+
+    const persistable: PersistableSimulation = {
+      get currentStep() {
+        return 0;
+      },
+      pause: () => this.simulation.pause(),
+      getRunMetadata: () => this.buildRunMetadata(),
+      captureCheckpoint: () => this.captureCheckpoint(),
+      restoreCheckpoint: (cp, history) => this.restoreCheckpoint(cp, history),
+      selectAlgorithm: (id) => {
+        if (this.registry.has(id) && id !== this.activeEntry.descriptor.id) {
+          this.selectAlgorithm(id, { preservePersistence: true });
+        }
+      },
+    };
+    Object.defineProperty(persistable, 'currentStep', {
+      get: () => this.simulation.currentEngine.step,
+    });
+
+    this.persistence = new PersistenceController({
+      storage: createMemoryRuntimeStorage(),
+      storagePromise: probeStorageBackend(),
+      simulation: persistable,
+      root: scrubberRoot,
+      autoSaveEvery: 50,
+      onCheckpointApplied: () => this.scene.clearTransient(),
+      onCheckpointsChanged: () => this.renderComparison(),
+    });
+
+    this.inspector = new EmbeddingInspector(inspectorRoot, {
+      onSelectRow: (row) => {
+        this.scene.setSelectedEmbeddingRow(row);
+        this.inspector.setSelectedRow(row);
+      },
+    });
+    this.scene.setOnEmbeddingRowSelect((row) => this.inspector.setSelectedRow(row));
+
+    this.controlsEl.addEventListener('click', this.onControlsClick);
+    this.controlsEl.addEventListener('input', this.onControlsInput);
+    window.addEventListener('keydown', this.onKey);
+    this.root.addEventListener('dragover', this.onDragOver);
+    this.root.addEventListener('dragleave', this.onDragLeave);
+    this.root.addEventListener('drop', this.onDrop);
+
+    this.activeEntry = this.registry.getOrDefault(options.initialAlgorithmId);
+    this.mountAlgorithm(this.activeEntry, true);
+
+    const initialStep = Math.max(0, Math.trunc(options.initialStep ?? 0));
+    for (let i = 0; i < initialStep; i++) {
+      this.simulation.stepOnce();
+    }
+    this.scene.update(0.25);
+
+    if (!options.initialPaused) {
+      this.simulation.play();
+    }
+    this.syncControlButtons();
+    this.scene.render();
+
+    void this.persistence.init();
+
+    this.lastFrameTime = performance.now();
+    this.rafId = requestAnimationFrame(this.onFrame);
+  }
+
+  get activeAlgorithmId(): string {
+    return this.activeEntry.descriptor.id;
+  }
+
+  get currentStep(): number {
+    return this.simulation.currentEngine.step;
+  }
+
+  getSceneStats(): RendererStats {
+    return this.scene.getStats();
+  }
+
+  getLossHistoryLength(): number {
+    return this.lossHistory.length;
+  }
+
+  getPersistenceSummary(): ReturnType<PersistenceController['getStateSummary']> {
+    return this.persistence.getStateSummary();
+  }
+
+  selectAlgorithm(id: string, opts: { readonly preservePersistence?: boolean } = {}): void {
+    const nextEntry = this.registry.get(id);
+    this.simulation.pause();
+    this.activeEntry = nextEntry;
+    this.mountAlgorithm(nextEntry, !opts.preservePersistence);
+    this.scene.update(0.25);
+    this.scene.render();
+  }
+
+  setRunning(running: boolean): void {
+    if (running) {
+      this.persistence.notifyResumed();
+      this.simulation.play();
+    } else {
+      this.simulation.pause();
+    }
+  }
+
+  stepOnce(): void {
+    this.persistence.notifyResumed();
+    this.scene.triggerStagedStep(3.0);
+    this.simulation.stepOnce();
+    this.scene.update(0.25);
+    this.scene.render();
+  }
+
+  reset(): void {
+    this.simulation.reset();
+    this.persistence.notifyReset();
+    this.scene.update(0.25);
+    this.scene.render();
+  }
+
+  setView(preset: ViewPreset): void {
+    this.activeView = preset;
+    this.scene.setView(preset);
+    this.scene.update(5);
+    this.scene.render();
+    this.syncControlButtons();
+  }
+
+  setOption<K extends keyof ViewOptions>(key: K, value: ViewOptions[K]): void {
+    this.viewOptions[key] = value;
+    this.scene.setOption(key, value);
+    this.scene.render();
+    this.syncControlButtons();
+  }
+
+  setCompareMode(enabled: boolean): void {
+    this.compareMode = enabled;
+    this.syncControlButtons();
+    this.renderComparison();
+  }
+
+  dispose(): void {
+    if (this.disposed) return;
+    this.disposed = true;
+    if (this.rafId !== null) {
+      cancelAnimationFrame(this.rafId);
+      this.rafId = null;
+    }
+    this.controlsEl.removeEventListener('click', this.onControlsClick);
+    this.controlsEl.removeEventListener('input', this.onControlsInput);
+    window.removeEventListener('keydown', this.onKey);
+    this.root.removeEventListener('dragover', this.onDragOver);
+    this.root.removeEventListener('dragleave', this.onDragLeave);
+    this.root.removeEventListener('drop', this.onDrop);
+
+    this.simulation.pause();
+    this.inspector.dispose();
+    this.persistence.dispose();
+    this.comparison.dispose();
+    this.picker.dispose();
+    this.hyperparams.dispose();
+    this.scene.dispose();
+    this.activeScene = null;
+    this.root.replaceChildren();
+  }
+
+  createHandle(): WorkstationHandle {
+    const controller = this;
+    return {
+      get activeAlgorithmId() {
+        return controller.activeAlgorithmId;
+      },
+      get step() {
+        return controller.currentStep;
+      },
+      selectAlgorithm: (id) => this.selectAlgorithm(id),
+      setRunning: (running) => this.setRunning(running),
+      stepOnce: () => this.stepOnce(),
+      reset: () => this.reset(),
+      setView: (preset) => this.setView(preset),
+      setOption: (key, value) => this.setOption(key, value),
+      setCompareMode: (enabled) => this.setCompareMode(enabled),
+      getStats: () => this.getSceneStats(),
+      getLossHistoryLength: () => this.getLossHistoryLength(),
+      getPersistenceSummary: () => this.getPersistenceSummary(),
+    };
+  }
+
+  private mountAlgorithm(entry: AlgorithmEntry, resetPersistence: boolean): void {
+    this.lossHistory.length = 0;
+    this.seriesHistories.clear();
+    this.enabledSeries.clear();
+    this.pinnedBaseline = null;
+    this.selectedCkptA = null;
+    this.selectedCkptB = null;
+    this.latestSnapshot = null;
+    this.latestSummary = null;
+    this.rateSample = null;
+    this.stepsPerSecond = 0;
+
+    if (resetPersistence) {
+      this.persistence.notifyReset();
+    }
+
+    const desc = entry.descriptor;
+    this.setField('subtitle', `${desc.shortName.toUpperCase()} · WAVE ${desc.wave}`);
+    this.setField('waveBadge', `WAVE ${desc.wave}`);
+    this.setField('viewKind', (desc.supportedViews[0] ?? 'scene').toUpperCase());
+
+    this.picker.render({
+      algorithms: this.registry.listDescriptors(),
+      activeId: desc.id,
+    });
+
+    this.simulation = new SimulationLoop(
+      ({ seed, hyperparameters }) => entry.createEngine(seed, hyperparameters),
+      {
+        seed: this.baseSeed,
+        stepsPerTick: entry.defaultStepsPerTick,
+        stepIntervalSec: entry.defaultStepIntervalSec ?? 0,
+        hooks: {
+          onEngineChanged: (engine) => {
+            this.activeEngine = engine;
+            const nextScene = entry.createScene(engine);
+            this.activeScene = nextScene;
+            this.scene.mountScene(nextScene);
+            this.lossHistory.length = 0;
+            this.seriesHistories.clear();
+            this.pinnedBaseline = null;
+            this.syncHyperparamForm(engine);
+          },
+          onSnapshot: (snapshot) => this.handleSnapshot(snapshot),
+          onStatus: (status) =>
+            this.handleStatus(status.running, status.stepsPerTick, status.stepIntervalSec),
+          onReset: () => {
+            this.lossHistory.length = 0;
+            this.seriesHistories.clear();
+            this.pinnedBaseline = null;
+            this.selectedCkptA = null;
+            this.selectedCkptB = null;
+            this.rateSample = null;
+            this.scene.clearTransient();
+          },
+        },
+      },
+    );
+  }
+
+  private handleHyperparamChange(key: string, value: HyperparameterValue): void {
+    this.simulation.setHyperparameter(key, value);
+    this.syncHyperparamForm();
+    if (!this.simulation.isRunning) {
+      const snap = this.simulation.currentEngine.snapshot();
+      this.handleSnapshot(snap);
+      this.scene.update(0.1);
+      this.scene.render();
+    }
+  }
+
+  private syncHyperparamForm(
+    engine: AlgorithmEngine<unknown, unknown> | null = this.activeEngine ?? this.simulation?.currentEngine ?? null,
+  ): void {
+    if (!engine) return;
+    this.hyperparams.render({
+      specs: this.activeEntry.descriptor.hyperparameters,
+      values: engine.getHyperparameters(),
+    });
+  }
+
+  private handleSnapshot(snapshot: unknown): void {
+    const engine = this.activeEngine ?? this.simulation.currentEngine;
+    this.latestSnapshot = snapshot;
+    const summary = this.activeEntry.summarize(snapshot, engine);
+    this.latestSummary = summary;
+
+    if (summary.series) {
+      for (const s of summary.series) {
+        if (!this.seriesHistories.has(s.id)) {
+          this.seriesHistories.set(s.id, []);
+          this.enabledSeries.add(s.id);
+        }
+        const arr = this.seriesHistories.get(s.id)!;
+        if (Number.isFinite(s.value)) {
+          arr.push(s.value);
+          if (arr.length > 300) arr.splice(0, arr.length - 300);
+        }
+      }
+    }
+
+    this.applySceneWithComparison(snapshot);
+
+    if (Number.isFinite(summary.loss)) {
+      this.lossHistory.push(summary.loss);
+      if (this.lossHistory.length > HISTORY_LIMIT) {
+        this.lossHistory.splice(0, this.lossHistory.length - HISTORY_LIMIT);
+      }
+    }
+
+    this.measureRate(
+      summary.step,
+      this.simulation?.isRunning ?? false,
+      this.simulation?.stepIntervalSec ?? 0,
+    );
+    this.setField('step', summary.step.toString().padStart(6, '0'));
+    this.setField('primaryLabel', summary.primaryLabel);
+    this.setField('primaryVal', summary.primaryValue);
+    this.setField('secondaryLabel', summary.secondaryLabel ?? 'WAVE');
+    this.setField('secondaryVal', summary.secondaryValue ?? `W${this.activeEntry.descriptor.wave}`);
+    this.sparkline.draw(this.lossHistory);
+
+    if (summary.prediction) {
+      this.softmaxPanelEl.hidden = false;
+      this.setField('context', `"${visible(summary.prediction.context)}"`);
+      this.setField('target', `"${visible(summary.prediction.target)}"`);
+      this.setField('targetP', summary.prediction.targetProbability.toFixed(3));
+      this.renderTopK(summary.prediction.topK, summary.prediction.target);
+      this.setField('sample', summary.sample ?? '');
+    } else {
+      this.softmaxPanelEl.hidden = true;
+    }
+
+    if (engine instanceof Trainer) {
+      const snap = snapshot as TrainingSnapshot;
+      this.inspector.render({
+        topology: engine.topology(),
+        latest: snap,
+        status: {
+          running: this.simulation?.isRunning ?? false,
+          learningRate: snap.learningRate,
+          stepsPerTick: this.simulation?.stepsPerTick ?? 1,
+          stepIntervalSec: this.simulation?.stepIntervalSec ?? 0,
+        },
+        lossHistory: this.lossHistory,
+      });
+    } else {
+      this.inspector.render({
+        topology: null,
+        latest: null,
+        status: {
+          running: false,
+          learningRate: 0,
+          stepsPerTick: 1,
+          stepIntervalSec: 0,
+        },
+        lossHistory: this.lossHistory,
+      });
+    }
+
+    this.renderComparison();
+    this.persistence.onLiveSnapshot({ step: summary.step });
+  }
+
+  private applySceneWithComparison(snapshot: unknown): void {
+    if (!this.activeScene) return;
+    this.activeEntry.applySnapshot(this.activeScene, snapshot, {
+      enabledSeriesIds:
+        this.seriesHistories.size > 1 ? this.enabledSeries : undefined,
+      baselineSnapshot: this.pinnedBaseline?.snapshot,
+    });
+  }
+
+  private toggleSeries(seriesId: string): void {
+    if (this.enabledSeries.has(seriesId)) {
+      if (this.enabledSeries.size > 1) this.enabledSeries.delete(seriesId);
+    } else {
+      this.enabledSeries.add(seriesId);
+    }
+    if (this.latestSnapshot) {
+      this.applySceneWithComparison(this.latestSnapshot);
+      this.scene.render();
+    }
+    this.renderComparison();
+  }
+
+  private pinBaseline(): void {
+    if (!this.latestSummary) return;
+    this.pinnedBaseline = {
+      endpoint: {
+        label: `STEP ${this.latestSummary.step}`,
+        step: this.latestSummary.step,
+        loss: this.latestSummary.loss,
+        weights: cloneWeights(this.simulation.getWeights()),
+      },
+      snapshot: this.latestSnapshot,
+    };
+    this.selectedCkptA = null;
+    if (this.latestSnapshot) {
+      this.applySceneWithComparison(this.latestSnapshot);
+      this.scene.render();
+    }
+    this.renderComparison();
+  }
+
+  private clearBaseline(): void {
+    this.pinnedBaseline = null;
+    this.selectedCkptA = null;
+    this.selectedCkptB = null;
+    if (this.latestSnapshot) {
+      this.applySceneWithComparison(this.latestSnapshot);
+      this.scene.render();
+    }
+    this.renderComparison();
+  }
+
+  private renderComparison(): void {
+    const rawSeries = this.latestSummary?.series ?? [];
+    const series: ComparisonSeriesEntry[] = rawSeries.map((s) => ({
+      id: s.id,
+      label: s.label,
+      colorKey: s.colorKey,
+      value: s.value,
+      extra: s.extra,
+      history: this.seriesHistories.get(s.id) ?? [],
+      enabled: this.enabledSeries.has(s.id),
+    }));
+
+    const ckpts = this.persistence?.getCheckpoints() ?? [];
+    const ckptA =
+      this.selectedCkptA !== null && ckpts[this.selectedCkptA] ? ckpts[this.selectedCkptA] : null;
+    const ckptB =
+      this.selectedCkptB !== null && ckpts[this.selectedCkptB] ? ckpts[this.selectedCkptB] : null;
+
+    const baseline: ComparisonEndpoint | null = ckptA
+      ? { label: `CKPT ${ckptA.step}`, step: ckptA.step, loss: ckptA.loss, weights: ckptA.weights }
+      : this.pinnedBaseline?.endpoint ?? null;
+
+    const activeEngine = this.activeEngine ?? this.simulation?.currentEngine;
+    const current: ComparisonEndpoint | null = ckptB
+      ? { label: `CKPT ${ckptB.step}`, step: ckptB.step, loss: ckptB.loss, weights: ckptB.weights }
+      : this.latestSummary && activeEngine
+        ? {
+            label: 'LIVE',
+            step: this.latestSummary.step,
+            loss: this.latestSummary.loss,
+            weights: cloneWeights(activeEngine.getWeights()),
+          }
+        : null;
+
+    this.comparison.render({
+      visible: this.compareMode || series.length > 1 || baseline !== null,
+      compareMode: this.compareMode,
+      series,
+      baseline,
+      current,
+      checkpoints: ckpts.map((c, index) => ({ index, step: c.step, loss: c.loss })),
+      selectedCheckpointA: this.selectedCkptA,
+      selectedCheckpointB: this.selectedCkptB,
+    });
+  }
+
+  private handleStatus(running: boolean, stepsPerTick: number, stepIntervalSec: number): void {
+    this.scene.setStepInterval(stepIntervalSec);
+    this.playBtn.textContent = running ? 'HALT' : 'RUN';
+    this.playBtn.classList.toggle('active', running);
+    this.setField('state', running ? 'RUNNING' : 'HALTED');
+    this.fieldEls.get('state')?.classList.toggle('live', running);
+    if (document.activeElement !== this.speedInput) {
+      this.speedInput.value = String(findSpeedStopIndex(stepsPerTick, stepIntervalSec));
+    }
+    this.speedOutEl.textContent = formatSpeedLabel(stepsPerTick, stepIntervalSec);
+    if (!running) {
+      this.stepsPerSecond = 0;
+      this.rateSample = null;
+      this.setField('sps', '0');
+    } else if (stepIntervalSec > 0) {
+      const targetSps = 1 / stepIntervalSec;
+      this.stepsPerSecond = targetSps;
+      this.setField('sps', targetSps < 10 ? targetSps.toFixed(2) : targetSps.toFixed(0));
+    }
+  }
+
+  private buildRunMetadata() {
+    const engine = this.simulation.currentEngine;
+    const desc = this.activeEntry.descriptor;
+    const vocabSize = engine instanceof Trainer ? engine.vocab.size : 0;
+    const config =
+      engine instanceof Trainer
+        ? { ...engine.config, algorithmId: desc.id }
+        : { ...this.simulation.getHyperparameters(), algorithmId: desc.id };
+    return {
+      algorithmId: desc.id,
+      namePrefix: desc.id,
+      corpusName: engine instanceof Trainer ? 'default' : desc.category,
+      vocabSize,
+      config,
+    };
+  }
+
+  private captureCheckpoint(): PersistableCheckpoint {
+    const engine = this.simulation.currentEngine;
+    const snap = engine.snapshot();
+    const summary = this.activeEntry.summarize(snap, engine);
+    const hyperparams = this.simulation.getHyperparameters();
+    const lr =
+      typeof hyperparams.learningRate === 'number' ? hyperparams.learningRate : 0.1;
+
+    return {
+      step: summary.step,
+      loss: Number.isFinite(summary.loss) ? summary.loss : 0,
+      learningRate: lr,
+      context: summary.prediction?.context ?? `${this.activeEntry.descriptor.shortName}@${summary.step}`,
+      topPredictions: summary.prediction?.topK ?? [],
+      weights: this.simulation.getWeights(),
+    };
+  }
+
+  private restoreCheckpoint(
+    cp: {
+      readonly step: number;
+      readonly loss: number;
+      readonly learningRate: number;
+      readonly context?: string;
+      readonly weights: Record<string, Float32Array>;
+    },
+    lossHistoryPrefix?: readonly number[],
+  ): void {
+    this.simulation.pause();
+    const engine = this.simulation.currentEngine;
+    if (this.activeEntry.restoreCheckpoint) {
+      this.activeEntry.restoreCheckpoint(engine, cp, cp.step);
+    } else {
+      this.simulation.loadWeights(cp.weights);
+      const hp = engine.getHyperparameters();
+      if (Object.hasOwn(hp, 'learningRate') && cp.learningRate > 0) {
+        engine.setHyperparameter('learningRate', cp.learningRate);
+      }
+    }
+
+    this.lossHistory.length = 0;
+    if (lossHistoryPrefix) {
+      for (const value of lossHistoryPrefix) {
+        if (Number.isFinite(value)) this.lossHistory.push(value);
+      }
+    }
+
+    this.syncHyperparamForm();
+    const snap = engine.snapshot();
+    this.handleSnapshot(snap);
+    this.handleStatus(
+      this.simulation.isRunning,
+      this.simulation.stepsPerTick,
+      this.simulation.stepIntervalSec,
+    );
+    this.scene.update(0.1);
+    this.scene.render();
+  }
+
+  private renderTopK(topK: readonly TokenProbability[], target: string): void {
+    if (this.topkRows.length !== topK.length) {
+      this.topkListEl.replaceChildren();
+      this.topkRows = topK.map(() => {
+        const li = document.createElement('li');
+        const label = document.createElement('code');
+        const track = document.createElement('span');
+        track.className = 'track';
+        const bar = document.createElement('span');
+        bar.className = 'bar';
+        track.appendChild(bar);
+        const value = document.createElement('span');
+        value.className = 'value';
+        li.append(label, track, value);
+        this.topkListEl.appendChild(li);
+        return { label, bar, value };
+      });
+    }
+    topK.forEach((t, i) => {
+      const row = this.topkRows[i];
+      row.label.textContent = visible(t.token);
+      row.bar.style.width = `${(t.probability * 100).toFixed(1)}%`;
+      row.value.textContent = t.probability.toFixed(3);
+      row.label.parentElement?.classList.toggle('is-target', t.token === target);
+    });
+  }
+
+  private measureRate(step: number, running: boolean, stepIntervalSec: number): void {
+    const now = performance.now();
+    if (!running) return;
+    if (stepIntervalSec > 0) {
+      const targetSps = 1 / stepIntervalSec;
+      this.stepsPerSecond = targetSps;
+      this.setField('sps', targetSps < 10 ? targetSps.toFixed(2) : targetSps.toFixed(0));
+      this.rateSample = { step, time: now };
+      return;
+    }
+    if (this.rateSample && now > this.rateSample.time) {
+      const inst = ((step - this.rateSample.step) * 1000) / (now - this.rateSample.time);
+      this.stepsPerSecond += (inst - this.stepsPerSecond) * 0.1;
+      this.setField('sps', this.stepsPerSecond < 10 ? this.stepsPerSecond.toFixed(2) : this.stepsPerSecond.toFixed(0));
+    }
+    this.rateSample = { step, time: now };
+  }
+
+  private syncControlButtons(): void {
+    this.controlsEl.querySelectorAll<HTMLButtonElement>('[data-view]').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.view === this.activeView);
+    });
+    this.controlsEl.querySelectorAll<HTMLButtonElement>('[data-toggle]').forEach((btn) => {
+      const key = btn.dataset.toggle as keyof ViewOptions;
+      btn.classList.toggle('active', this.viewOptions[key]);
+    });
+    this.compareBtn.classList.toggle('active', this.compareMode);
+  }
+
+  private setField(field: string, text: string): void {
+    const el = this.fieldEls.get(field);
+    if (el && el.textContent !== text) el.textContent = text;
+  }
+
+  private query<T extends Element>(parent: ParentNode, selector: string): T {
+    const el = parent.querySelector<T>(selector);
+    if (!el) throw new Error(`Workstation element not found: ${selector}`);
+    return el;
+  }
+
+  private readonly onFrame = (now: number): void => {
+    if (this.disposed) return;
+    const dt = Math.min(0.1, Math.max(0, (now - this.lastFrameTime) / 1000));
+    this.lastFrameTime = now;
+    this.simulation.tick(dt);
+    this.scene.update(dt);
+    this.scene.render();
+    this.rafId = requestAnimationFrame(this.onFrame);
+  };
+
+  private readonly onControlsClick = (e: MouseEvent): void => {
+    const btn = (e.target as Element | null)?.closest<HTMLButtonElement>('button');
+    if (!btn) return;
+    btn.blur();
+    const { action, view, toggle } = btn.dataset;
+    if (action === 'play') this.setRunning(!this.simulation.isRunning);
+    else if (action === 'step') this.stepOnce();
+    else if (action === 'reset') this.reset();
+    else if (action === 'compare') this.setCompareMode(!this.compareMode);
+    else if (view && (VIEWS as readonly string[]).includes(view)) {
+      this.setView(view as ViewPreset);
+    } else if (toggle && (TOGGLES as readonly string[]).includes(toggle)) {
+      const key = toggle as keyof ViewOptions;
+      this.setOption(key, !this.viewOptions[key]);
+    }
+  };
+
+  private readonly onControlsInput = (e: Event): void => {
+    if (e.target === this.speedInput) {
+      const stop = speedStopAt(Number(this.speedInput.value));
+      this.simulation.setSpeed(stop.stepsPerTick, stop.stepIntervalSec);
+    }
+  };
+
+  private readonly onKey = (e: KeyboardEvent): void => {
+    if (
+      e.target instanceof HTMLInputElement ||
+      e.target instanceof HTMLSelectElement ||
+      e.target instanceof HTMLTextAreaElement ||
+      e.ctrlKey ||
+      e.metaKey ||
+      e.altKey
+    ) {
+      return;
+    }
+    const key = e.key.toLowerCase();
+    if (key === ' ') {
+      e.preventDefault();
+      this.setRunning(!this.simulation.isRunning);
+    } else if (key === '.' || key === 's') {
+      this.stepOnce();
+    } else if (key === 'r') {
+      this.reset();
+    } else if (key === 'c') {
+      this.setCompareMode(!this.compareMode);
+    } else if (/^[1-5]$/.test(key)) {
+      this.setView(VIEWS[Number(key) - 1]);
+    } else if (Object.hasOwn(TOGGLE_KEYS, key)) {
+      const toggleKey = TOGGLE_KEYS[key];
+      this.setOption(toggleKey, !this.viewOptions[toggleKey]);
+    }
+  };
+
+  private readonly onDragOver = (e: DragEvent): void => {
+    if (e.dataTransfer?.types.includes('Files')) {
+      e.preventDefault();
+      this.rightColEl.querySelector('.run-scrubber')?.classList.add('is-drag-over');
+    }
+  };
+
+  private readonly onDragLeave = (e: DragEvent): void => {
+    if (e.relatedTarget === null) {
+      this.rightColEl.querySelector('.run-scrubber')?.classList.remove('is-drag-over');
+    }
+  };
+
+  private readonly onDrop = (e: DragEvent): void => {
+    const file = e.dataTransfer?.files?.[0];
+    if (!file) return;
+    e.preventDefault();
+    const scrubberEl = this.rightColEl.querySelector('.run-scrubber');
+    scrubberEl?.classList.remove('is-drag-over');
+    if (e.target instanceof Node && scrubberEl?.contains(e.target)) return;
+    void this.persistence.importJsonFile(file);
+  };
+}
+
+function visible(s: string): string {
+  return s.replace(/ /g, '␣').replace(/\n/g, '⏎');
+}
+
+function cloneWeights(weights: AlgorithmWeights): AlgorithmWeights {
+  const out: Record<string, Float32Array> = {};
+  for (const [k, v] of Object.entries(weights)) out[k] = v.slice();
+  return out;
+}

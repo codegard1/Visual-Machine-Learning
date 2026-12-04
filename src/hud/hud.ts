@@ -22,8 +22,14 @@ export interface HudLimits {
 }
 
 const VIEWS: readonly ViewPreset[] = ['iso', 'top', 'front', 'side', 'embed'];
-const TOGGLES: readonly (keyof ViewOptions)[] = ['grid', 'links', 'pulses', 'orbit'];
-const TOGGLE_KEYS: Record<string, keyof ViewOptions> = { g: 'grid', l: 'links', p: 'pulses', o: 'orbit' };
+const TOGGLES: readonly (keyof ViewOptions)[] = ['grid', 'links', 'pulses', 'orbit', 'bloom'];
+const TOGGLE_KEYS: Record<string, keyof ViewOptions> = {
+  g: 'grid',
+  l: 'links',
+  p: 'pulses',
+  o: 'orbit',
+  b: 'bloom',
+};
 
 // Static markup only: all dynamic values are written via `textContent`.
 const TEMPLATE = /* html */ `
@@ -85,7 +91,7 @@ const TEMPLATE = /* html */ `
     <div class="row toggles">
       ${TOGGLES.map((t) => `<button type="button" data-toggle="${t}">${t.toUpperCase()}</button>`).join('')}
     </div>
-    <div class="keys">SPACE run/halt · . step · R reset · 1-5 view · G L P O toggles · drag/wheel camera</div>
+    <div class="keys">SPACE run/halt · . step · R reset · 1-5 view · G L P O B toggles · drag/wheel camera</div>
   </section>
 `;
 

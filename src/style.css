@@ -678,6 +678,10 @@ pre {
   width: 280px;
   z-index: 2;
 }
+.hud > .hud-col-left ~ .embed-inspector {
+  left: 280px;
+  bottom: 16px;
+}
 .embed-inspector[hidden] {
   display: none;
 }
@@ -805,4 +809,210 @@ pre {
   .hud > .embed-inspector {
     display: none;
   }
+}
+
+/* Multi-Algorithm Workstation HUD Columns (Epic 5 / #26) */
+.hud-col-left,
+.hud-col-right {
+  position: absolute;
+  top: 12px;
+  bottom: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  overflow-y: auto;
+  pointer-events: none;
+  z-index: 2;
+}
+
+.hud-col-left {
+  left: 12px;
+  width: 256px;
+}
+
+.hud-col-right {
+  right: 12px;
+  width: 300px;
+}
+
+.hud-col-left > .panel,
+.hud-col-right > .panel {
+  position: relative;
+  top: auto;
+  right: auto;
+  left: auto;
+  bottom: auto;
+  width: 100%;
+  pointer-events: auto;
+}
+
+.hud-col-left > .panel[hidden],
+.hud-col-right > .panel[hidden] {
+  display: none;
+}
+
+.hud-col-left .sparkline {
+  height: 58px;
+}
+
+.hud-col-left button,
+.hud-col-right button {
+  flex: 1;
+  font: inherit;
+  font-size: 10px;
+  letter-spacing: 0.08em;
+  color: var(--phosphor);
+  background: transparent;
+  border: 1px solid var(--line);
+  padding: 4px 6px;
+  cursor: pointer;
+}
+
+.hud-col-left button:hover:not(:disabled):not(.active),
+.hud-col-right button:hover:not(:disabled):not(.active) {
+  background: rgba(57, 255, 156, 0.08);
+}
+
+.hud-col-left button:disabled,
+.hud-col-right button:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.hud-col-left button.active,
+.hud-col-right button.active {
+  color: var(--bg);
+  background: var(--phosphor);
+  border-color: var(--phosphor);
+}
+
+.hud > .hud-col-left ~ .controls {
+  width: min(520px, calc(100% - 600px));
+  bottom: 12px;
+}
+
+@media (max-width: 1120px) {
+  .hud-col-left,
+  .hud-col-right {
+    display: none;
+  }
+  .hud > .hud-col-left ~ .controls {
+    width: min(560px, calc(100% - 32px));
+  }
+  .hud > .hud-col-left ~ .embed-inspector {
+    left: 16px;
+  }
+}
+
+/* Side-by-Side Comparison Panel (Epic 5 / #27) */
+.compare-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+  margin-bottom: 6px;
+}
+
+.compare-card {
+  border: 1px solid var(--dim);
+  padding: 4px;
+  background: rgba(4, 10, 8, 0.7);
+}
+
+.compare-card.is-muted {
+  opacity: 0.45;
+}
+
+.compare-card-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  margin-bottom: 3px;
+}
+
+.compare-card-top button {
+  flex: 0 0 auto;
+  padding: 1px 4px;
+  font-size: 9px;
+}
+
+.compare-card.is-amber .compare-card-top button.active {
+  background: var(--amber);
+  border-color: var(--amber);
+}
+.compare-card.is-cyan .compare-card-top button.active {
+  background: var(--cyan);
+  border-color: var(--cyan);
+}
+.compare-card.is-magenta .compare-card-top button.active {
+  background: var(--magenta);
+  border-color: var(--magenta);
+}
+
+.compare-val {
+  font-size: 10px;
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+}
+
+.compare-sparkline {
+  width: 100%;
+  height: 38px;
+  display: block;
+}
+
+.compare-extra {
+  margin-top: 2px;
+  font-size: 9px;
+  color: var(--line);
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.compare-diff {
+  border-top: 1px dashed var(--dim);
+  padding-top: 6px;
+}
+
+.compare-ckpt-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 5px;
+  margin-top: 5px;
+}
+
+.compare-dl {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 2px 8px;
+  margin: 6px 0 0;
+  font-size: 10px;
+}
+
+.compare-dl dt {
+  color: var(--line);
+}
+
+.compare-dl dd {
+  margin: 0;
+  text-align: right;
+  color: var(--cyan);
+  font-variant-numeric: tabular-nums;
+}
+
+.compare-dl dd.is-better {
+  color: var(--phosphor);
+}
+
+.compare-dl dd.is-worse {
+  color: var(--magenta);
+}
+
+.hud-col-left .hyperparam-fields .slider {
+  grid-template-columns: 68px minmax(0, 1fr) 3.8em;
+}
+
+.hud-col-left .hyperparam-fields .slider input[type='range'] {
+  min-width: 0;
+  width: 100%;
 }
