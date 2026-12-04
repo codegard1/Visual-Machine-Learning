@@ -8,25 +8,34 @@ import type { EmbeddingDescriptor, EmbeddingTelemetry } from '../telemetry/types
 import { PALETTE } from './palette';
 import { createDynamicTextSprite, createTextSprite, type DynamicTextSprite } from './textSprite';
 
-const CENTER_X = -5.6;
-const CENTER_Y = 1.85;
-const CENTER_Z = 0.0;
-const HALF_X = 2.65;
-const HALF_Y = 1.55;
-const HALF_Z = 2.25;
+const BASE_CENTER_X = -5.6;
+const BASE_CENTER_Y = 1.85;
+const BASE_CENTER_Z = 0.0;
+const BASE_HALF_X = 2.65;
+const BASE_HALF_Y = 1.55;
+const BASE_HALF_Z = 2.25;
 const MARGIN_X = 0.26;
 const MARGIN_Y = 0.24;
 const MARGIN_Z = 0.26;
-const INNER_X = HALF_X - MARGIN_X;
-const INNER_Y = HALF_Y - MARGIN_Y;
-const INNER_Z = HALF_Z - MARGIN_Z;
 const FLOOR_Y = 0.04;
+const FLOOR_CLEARANCE = BASE_CENTER_Y - FLOOR_Y - BASE_HALF_Y;
+const MIN_SPREAD = 1.0;
+const MAX_SPREAD = 3.0;
+
+const STAGE_GRID_X_DIVS = 10;
+const STAGE_GRID_Z_DIVS = 8;
+const STAGE_GRID_VERTICES = (STAGE_GRID_X_DIVS - 1 + (STAGE_GRID_Z_DIVS - 1)) * 2;
+const STAGE_FRAME_VERTICES = 18;
 
 const ELLIPSOID_RINGS = 5;
 const ELLIPSOID_SEGMENTS = 32;
-const ELLIPSOID_VERTICES = ELLIPSOID_RINGS * ELLIPSOID_SEGMENTS * 2;
+const ELLIPSOID_DASH_COUNT = ELLIPSOID_SEGMENTS / 2;
+const ELLIPSOID_VERTICES = ELLIPSOID_RINGS * ELLIPSOID_DASH_COUNT * 2;
 const KNN_EDGES_PER_TOKEN = 2;
-const TRAIL_LEN = 16;
+const TRAIL_LEN = 24;
+const DIAMOND_STRIDE = 5;
+const MAX_DIAMONDS_PER_TOKEN = 4;
+const VERTS_PER_DIAMOND = 16;
 const RETICLE_SEGMENTS = 24;
 
 const CLUSTER_KINDS: readonly TokenClusterKind[] = ['vowels', 'consonants', 'delim'];
@@ -56,10 +65,33 @@ export class EmbeddingManifold {
   private readonly desc: EmbeddingDescriptor;
   private readonly projector = new EmbeddingManifoldProjector();
 
+  // Dynamic spread & stage box dimensions
+  private spread = 1;
+  private halfX = BASE_HALF_X;
+  private halfY = BASE_HALF_Y;
+  private halfZ = BASE_HALF_Z;
+  private innerX = BASE_HALF_X - MARGIN_X;
+  private innerY = BASE_HALF_Y - MARGIN_Y;
+  private innerZ = BASE_HALF_Z - MARGIN_Z;
+  private centerX = BASE_CENTER_X;
+  private centerY = BASE_CENTER_Y;
+  private centerZ = BASE_CENTER_Z;
+
+  private readonly stageGridPosAttr: THREE.BufferAttribute;
+  private readonly stageFramePosAttr: THREE.BufferAttribute;
+  private readonly titleSprite: THREE.Sprite;
+  private readonly pc1Label: THREE.Sprite;
+  private readonly pc2Label: THREE.Sprite;
+  private readonly pc3Label: THREE.Sprite;
   private readonly varianceSprite: DynamicTextSprite;
   private readonly clusterEllipsoids = new Map<
     TokenClusterKind,
-    { lines: THREE.LineSegments; posAttr: THREE.BufferAttribute; label: THREE.Sprite }
+    {
+      lines: THREE.LineSegments;
+      material: THREE.LineBasicMaterial;
+      posAttr: THREE.BufferAttribute;
+      label: THREE.Sprite;
+    }
   >();
 
   private readonly tokenMesh: THREE.InstancedMesh;
@@ -82,6 +114,10 @@ export class EmbeddingManifold {
   private readonly trailLines: THREE.LineSegments;
   private readonly trailPosAttr: THREE.BufferAttribute;
   private readonly trailColAttr: THREE.BufferAttribute;
+  private readonly ghostDiamonds: THREE.LineSegments;
+  private readonly ghostDiamondPosAttr: THREE.BufferAttribute;
+  private readonly ghostDiamondColAttr: THREE.BufferAttribute;
+  /** Ring buffer of normalized PCA coordinates [-1, 1]^3 so trails scale live with `spread`. */
   private readonly trailHistory: Float32Array;
   private trailLen = 0;
   private trailHead = 0;
@@ -124,38 +160,66 @@ export class EmbeddingManifold {
     this.currentWorld = new Float32Array(V * 3);
     this.trailHistory = new Float32Array(V * TRAIL_LEN * 3);
 
-    // 1. CAD wireframe stage box, floor grid, and variance readout
-    this.buildStageBox();
+    // 1. CAD wireframe stage box, floor grid, and variance readout (pre-allocated for live spread scaling)
+    this.stageGridPosAttr = new THREE.BufferAttribute(new Float32Array(STAGE_GRID_VERTICES * 3), 3);
+    this.stageGridPosAttr.setUsage(THREE.DynamicDrawUsage);
+    const gridGeom = new THREE.BufferGeometry();
+    gridGeom.setAttribute('position', this.stageGridPosAttr);
+    const stageGridLines = new THREE.LineSegments(
+      gridGeom,
+      new THREE.LineBasicMaterial({ color: PALETTE.dim }),
+    );
+    stageGridLines.frustumCulled = false;
+    this.root.add(stageGridLines);
+
+    this.stageFramePosAttr = new THREE.BufferAttribute(new Float32Array(STAGE_FRAME_VERTICES * 3), 3);
+    this.stageFramePosAttr.setUsage(THREE.DynamicDrawUsage);
+    const frameGeom = new THREE.BufferGeometry();
+    frameGeom.setAttribute('position', this.stageFramePosAttr);
+    const stageFrameLines = new THREE.LineSegments(
+      frameGeom,
+      new THREE.LineBasicMaterial({ color: PALETTE.frame }),
+    );
+    stageFrameLines.frustumCulled = false;
+    this.root.add(stageFrameLines);
+
+    this.titleSprite = createTextSprite('TABLE C // 3D MANIFOLD · PCA 6D→3D', PALETTE.phosphor, 0.27);
+    this.root.add(this.titleSprite);
+
+    this.pc1Label = createTextSprite('PC1', PALETTE.frame, 0.22);
+    this.root.add(this.pc1Label);
+
+    this.pc2Label = createTextSprite('PC2', PALETTE.frame, 0.22);
+    this.root.add(this.pc2Label);
+
+    this.pc3Label = createTextSprite('PC3', PALETTE.frame, 0.22);
+    this.root.add(this.pc3Label);
+
     this.varianceSprite = createDynamicTextSprite({
       widthPx: 640,
       heightPx: 64,
       worldHeight: 0.24,
       fontPx: 28,
     });
-    this.varianceSprite.sprite.position.set(
-      CENTER_X,
-      CENTER_Y + HALF_Y + 0.14,
-      -HALF_Z,
-    );
     this.varianceSprite.setText('PC1 --% · PC2 --% · PC3 --%', PALETTE.cyan);
     this.root.add(this.varianceSprite.sprite);
 
-    // 2. Semantic cluster wireframe ellipsoids
+    this.syncStageBoxGeometry();
+
+    // 2. Semantic cluster wireframe ellipsoids (subtle dashed vector cages)
     for (const kind of CLUSTER_KINDS) {
       const posAttr = new THREE.BufferAttribute(new Float32Array(ELLIPSOID_VERTICES * 3), 3);
       posAttr.setUsage(THREE.DynamicDrawUsage);
       const geom = new THREE.BufferGeometry();
       geom.setAttribute('position', posAttr);
       geom.setDrawRange(0, 0);
-      const lines = new THREE.LineSegments(
-        geom,
-        new THREE.LineBasicMaterial({
-          color: CLUSTER_COLORS[kind],
-          transparent: true,
-          opacity: 0.36,
-          depthWrite: false,
-        }),
-      );
+      const material = new THREE.LineBasicMaterial({
+        color: CLUSTER_COLORS[kind],
+        transparent: true,
+        opacity: 0.22,
+        depthWrite: false,
+      });
+      const lines = new THREE.LineSegments(geom, material);
       lines.frustumCulled = false;
       lines.renderOrder = 2;
       lines.visible = false;
@@ -165,7 +229,7 @@ export class EmbeddingManifold {
       label.visible = false;
       this.root.add(label);
 
-      this.clusterEllipsoids.set(kind, { lines, posAttr, label });
+      this.clusterEllipsoids.set(kind, { lines, material, posAttr, label });
     }
 
     // 3. Token octahedron nodes (InstancedMesh) + character sprites
@@ -290,7 +354,7 @@ export class EmbeddingManifold {
     this.velocityLines.renderOrder = 6;
     this.root.add(this.velocityLines);
 
-    // 8. Fading historical drift trails
+    // 8. Fading dotted 3D ghost trails + hollow wireframe diamond checkpoint markers
     const trailVerts = V * (TRAIL_LEN - 1) * 2;
     this.trailPosAttr = new THREE.BufferAttribute(new Float32Array(trailVerts * 3), 3);
     this.trailColAttr = new THREE.BufferAttribute(new Float32Array(trailVerts * 3), 3);
@@ -312,6 +376,40 @@ export class EmbeddingManifold {
     this.trailLines.frustumCulled = false;
     this.trailLines.renderOrder = 3;
     this.root.add(this.trailLines);
+
+    const diamondVerts = V * MAX_DIAMONDS_PER_TOKEN * VERTS_PER_DIAMOND;
+    this.ghostDiamondPosAttr = new THREE.BufferAttribute(new Float32Array(diamondVerts * 3), 3);
+    this.ghostDiamondColAttr = new THREE.BufferAttribute(new Float32Array(diamondVerts * 3), 3);
+    this.ghostDiamondPosAttr.setUsage(THREE.DynamicDrawUsage);
+    this.ghostDiamondColAttr.setUsage(THREE.DynamicDrawUsage);
+    const diamondGeom = new THREE.BufferGeometry();
+    diamondGeom.setAttribute('position', this.ghostDiamondPosAttr);
+    diamondGeom.setAttribute('color', this.ghostDiamondColAttr);
+    diamondGeom.setDrawRange(0, 0);
+    this.ghostDiamonds = new THREE.LineSegments(
+      diamondGeom,
+      new THREE.LineBasicMaterial({
+        vertexColors: true,
+        transparent: true,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      }),
+    );
+    this.ghostDiamonds.frustumCulled = false;
+    this.ghostDiamonds.renderOrder = 3;
+    this.ghostDiamonds.visible = false;
+    this.root.add(this.ghostDiamonds);
+  }
+
+  setSpread(spread: number): void {
+    const next = Math.max(MIN_SPREAD, Math.min(MAX_SPREAD, Number.isFinite(spread) ? spread : 1));
+    if (Math.abs(next - this.spread) < 1e-6) return;
+    this.spread = next;
+    this.syncStageBoxGeometry();
+    if (this.hasData && this.projection) {
+      this.syncProjectedWorldPositions(this.projection);
+      this.updateVisuals(this.currentMorph, this.currentSpikeEnv);
+    }
   }
 
   apply(embedding: EmbeddingTelemetry, vocab: readonly string[], staged: boolean): void {
@@ -324,7 +422,21 @@ export class EmbeddingManifold {
       embedding.tableBefore,
     );
     this.projection = proj;
+    this.syncProjectedWorldPositions(proj);
 
+    const startMorph = staged && proj.maxVelocitySpeed > 1e-9 ? 0 : 1;
+    this.pushTrailSample(proj);
+
+    const [v1, v2, v3] = proj.varianceRatio;
+    this.varianceSprite.setText(
+      `PC1 ${(v1 * 100).toFixed(0)}% · PC2 ${(v2 * 100).toFixed(0)}% · PC3 ${(v3 * 100).toFixed(0)}%`,
+      PALETTE.cyan,
+    );
+
+    this.updateVisuals(startMorph, 0);
+  }
+
+  private syncProjectedWorldPositions(proj: ManifoldProjection): void {
     const V = proj.vocabSize;
     for (let r = 0; r < V; r++) {
       this.normToWorldInto(
@@ -342,17 +454,6 @@ export class EmbeddingManifold {
         r * 3,
       );
     }
-
-    const startMorph = staged && proj.maxVelocitySpeed > 1e-9 ? 0 : 1;
-    this.pushTrailSample(V);
-
-    const [v1, v2, v3] = proj.varianceRatio;
-    this.varianceSprite.setText(
-      `PC1 ${(v1 * 100).toFixed(0)}% · PC2 ${(v2 * 100).toFixed(0)}% · PC3 ${(v3 * 100).toFixed(0)}%`,
-      PALETTE.cyan,
-    );
-
-    this.updateVisuals(startMorph, 0);
   }
 
   updateVisuals(morph = 1, spikeEnv = 0): void {
@@ -452,7 +553,11 @@ export class EmbeddingManifold {
     this.plumbPosAttr.needsUpdate = true;
     this.plumbColAttr.needsUpdate = true;
 
-    // 2. Semantic cluster wireframe ellipsoids
+    // 2. Semantic cluster wireframe ellipsoids (subtle dashed vector cages)
+    const selectedCluster =
+      this.selectedRow !== null && this.selectedRow >= 0 && this.selectedRow < V
+        ? proj.clusterOfToken[this.selectedRow] ?? null
+        : null;
     for (const kind of CLUSTER_KINDS) {
       const entry = this.clusterEllipsoids.get(kind);
       if (!entry) continue;
@@ -464,18 +569,31 @@ export class EmbeddingManifold {
       }
       entry.lines.visible = true;
       entry.label.visible = true;
+      entry.material.opacity =
+        selectedCluster === null ? 0.22 : selectedCluster === kind ? 0.34 : 0.11;
 
       const arr = entry.posAttr.array as Float32Array;
-      writeEllipsoidWireframe(arr, cluster.center, cluster.axes, cluster.radii);
+      writeEllipsoidWireframe(
+        arr,
+        cluster.center,
+        cluster.axes,
+        cluster.radii,
+        this.centerX,
+        this.centerY,
+        this.centerZ,
+        this.innerX,
+        this.innerY,
+        this.innerZ,
+      );
       entry.lines.geometry.setDrawRange(0, ELLIPSOID_VERTICES);
       entry.posAttr.needsUpdate = true;
 
       const topWorldY =
-        CENTER_Y + (cluster.center[1] + Math.max(...cluster.radii) * 0.85) * INNER_Y + 0.14;
+        this.centerY + (cluster.center[1] + Math.max(...cluster.radii) * 0.85) * this.innerY + 0.14;
       entry.label.position.set(
-        CENTER_X + cluster.center[0] * INNER_X,
-        Math.min(CENTER_Y + HALF_Y - 0.12, topWorldY),
-        CENTER_Z + cluster.center[2] * INNER_Z,
+        this.centerX + cluster.center[0] * this.innerX,
+        Math.min(this.centerY + this.halfY - 0.12, topWorldY),
+        this.centerZ + cluster.center[2] * this.innerZ,
       );
     }
 
@@ -611,44 +729,128 @@ export class EmbeddingManifold {
     this.velocityColAttr.needsUpdate = true;
     this.velocityLines.visible = velVert > 0;
 
-    // 6. Historical motion trails (active context, selected, and top-4 fastest movers)
+    // 6. Subtle dotted 3D ghost trails + hollow wireframe diamond checkpoint markers
     const trailPos = this.trailPosAttr.array as Float32Array;
     const trailCol = this.trailColAttr.array as Float32Array;
+    const diamondPos = this.ghostDiamondPosAttr.array as Float32Array;
+    const diamondCol = this.ghostDiamondColAttr.array as Float32Array;
     let trailVert = 0;
+    let diamondVert = 0;
 
     if (this.trailLen >= 2) {
-      const trailTokens = new Set<number>(this.contextIndices);
+      const featuredTokens = new Set<number>(this.contextIndices);
       if (this.selectedRow !== null && this.selectedRow >= 0 && this.selectedRow < V) {
-        trailTokens.add(this.selectedRow);
+        featuredTokens.add(this.selectedRow);
       }
       const speedRank = Array.from({ length: V }, (_, i) => i)
         .filter((i) => proj.velocitySpeeds[i] > 1e-9)
         .sort((a, b) => proj.velocitySpeeds[b] - proj.velocitySpeeds[a]);
-      for (let i = 0; i < Math.min(4, speedRank.length); i++) trailTokens.add(speedRank[i]);
+      for (let i = 0; i < Math.min(4, speedRank.length); i++) featuredTokens.add(speedRank[i]);
 
-      for (const r of trailTokens) {
-        if (r < 0 || r >= V) continue;
-        const baseColor = r === this.selectedRow || activeSet.has(r) ? PALETTE.cyan : PALETTE.amber;
+      for (let r = 0; r < V; r++) {
+        const isSelected = r === this.selectedRow;
+        const isActive = activeSet.has(r);
+        const isFeatured = featuredTokens.has(r);
+        const baseColor = isSelected
+          ? PALETTE.amber
+          : isActive || isFeatured
+            ? PALETTE.cyan
+            : PALETTE.frame;
+        const maxAlpha = isSelected ? 0.58 : isActive ? 0.48 : isFeatured ? 0.34 : 0.18;
+        const minAlpha = isSelected || isActive ? 0.06 : 0.03;
+
+        let totalDistSq = 0;
+        let oldestX = 0;
+        let oldestY = 0;
+        let oldestZ = 0;
+        let diamondsPlaced = 0;
+
         for (let s = 0; s < this.trailLen - 1; s++) {
           const slot0 = (this.trailHead - this.trailLen + s + TRAIL_LEN) % TRAIL_LEN;
           const slot1 = (slot0 + 1) % TRAIL_LEN;
           const off0 = (r * TRAIL_LEN + slot0) * 3;
           const off1 = (r * TRAIL_LEN + slot1) * 3;
-          const f0 = ((s + 1) / this.trailLen) * 0.55;
-          const f1 = ((s + 2) / this.trailLen) * 0.55;
+
+          const x0 = this.centerX + this.trailHistory[off0] * this.innerX;
+          const y0 = this.centerY + this.trailHistory[off0 + 1] * this.innerY;
+          const z0 = this.centerZ + this.trailHistory[off0 + 2] * this.innerZ;
+          const x1 = this.centerX + this.trailHistory[off1] * this.innerX;
+          const y1 = this.centerY + this.trailHistory[off1 + 1] * this.innerY;
+          const z1 = this.centerZ + this.trailHistory[off1 + 2] * this.innerZ;
+
+          if (s === 0) {
+            oldestX = x0;
+            oldestY = y0;
+            oldestZ = z0;
+          }
+
+          const dx = x1 - x0;
+          const dy = y1 - y0;
+          const dz = z1 - z0;
+          const segDistSq = dx * dx + dy * dy + dz * dz;
+          totalDistSq += segDistSq;
+          if (segDistSq < 1e-7) continue;
+
+          // Centered vector dash (0.20..0.80) produces a crisp dotted/segmented CAD trail
+          const u0 = 0.2;
+          const u1 = 0.8;
+          const t0 = s / (this.trailLen - 1);
+          const t1 = (s + 1) / (this.trailLen - 1);
+          const f0 = minAlpha + (maxAlpha - minAlpha) * t0 * t0;
+          const f1 = minAlpha + (maxAlpha - minAlpha) * t1 * t1;
+
           trailVert = writeLineSeg(
             trailPos,
             trailCol,
             trailVert,
-            this.trailHistory[off0],
-            this.trailHistory[off0 + 1],
-            this.trailHistory[off0 + 2],
-            this.trailHistory[off1],
-            this.trailHistory[off1 + 1],
-            this.trailHistory[off1 + 2],
+            x0 + dx * u0,
+            y0 + dy * u0,
+            z0 + dz * u0,
+            x0 + dx * u1,
+            y0 + dy * u1,
+            z0 + dz * u1,
             baseColor,
             f0,
             f1,
+          );
+
+          // Hollow wireframe diamond checkpoint echoes along featured trails
+          const stepsFromHead = this.trailLen - 1 - s;
+          if (
+            isFeatured &&
+            diamondsPlaced < MAX_DIAMONDS_PER_TOKEN &&
+            stepsFromHead >= 2 &&
+            stepsFromHead % DIAMOND_STRIDE === 0
+          ) {
+            const ageFactor = 0.35 + 0.65 * t0;
+            const radius = 0.036 + 0.026 * t0;
+            diamondVert = writeGhostDiamond(
+              diamondPos,
+              diamondCol,
+              diamondVert,
+              x0,
+              y0,
+              z0,
+              radius,
+              baseColor,
+              maxAlpha * ageFactor,
+            );
+            diamondsPlaced++;
+          }
+        }
+
+        // Subtle origin diamond for non-featured tokens that have visibly drifted
+        if (!isFeatured && totalDistSq > 0.004 && diamondsPlaced < MAX_DIAMONDS_PER_TOKEN) {
+          diamondVert = writeGhostDiamond(
+            diamondPos,
+            diamondCol,
+            diamondVert,
+            oldestX,
+            oldestY,
+            oldestZ,
+            0.036,
+            PALETTE.frame,
+            0.22,
           );
         }
       }
@@ -657,12 +859,17 @@ export class EmbeddingManifold {
     this.trailPosAttr.needsUpdate = true;
     this.trailColAttr.needsUpdate = true;
     this.trailLines.visible = trailVert > 0;
+
+    this.ghostDiamonds.geometry.setDrawRange(0, diamondVert);
+    this.ghostDiamondPosAttr.needsUpdate = true;
+    this.ghostDiamondColAttr.needsUpdate = true;
+    this.ghostDiamonds.visible = diamondVert > 0;
   }
 
   getTokenWorldPosition(row: number, out: THREE.Vector3): THREE.Vector3 {
     const V = this.desc.vocabSize;
     if (!this.hasData || row < 0 || row >= V) {
-      return out.set(CENTER_X, CENTER_Y, CENTER_Z);
+      return out.set(this.centerX, this.centerY, this.centerZ);
     }
     const i3 = row * 3;
     return out.set(this.currentWorld[i3], this.currentWorld[i3 + 1], this.currentWorld[i3 + 2]);
@@ -718,6 +925,9 @@ export class EmbeddingManifold {
     this.trailHead = 0;
     this.projector.reset();
     this.trailLines.geometry.setDrawRange(0, 0);
+    this.trailLines.visible = false;
+    this.ghostDiamonds.geometry.setDrawRange(0, 0);
+    this.ghostDiamonds.visible = false;
     this.velocityLines.geometry.setDrawRange(0, 0);
     if (this.hasData) {
       this.beforeWorld.set(this.afterWorld);
@@ -726,13 +936,14 @@ export class EmbeddingManifold {
     }
   }
 
-  private pushTrailSample(V: number): void {
+  private pushTrailSample(proj: ManifoldProjection): void {
+    const V = proj.vocabSize;
     for (let r = 0; r < V; r++) {
       const dst = (r * TRAIL_LEN + this.trailHead) * 3;
       const src = r * 3;
-      this.trailHistory[dst] = this.afterWorld[src];
-      this.trailHistory[dst + 1] = this.afterWorld[src + 1];
-      this.trailHistory[dst + 2] = this.afterWorld[src + 2];
+      this.trailHistory[dst] = proj.positions[src];
+      this.trailHistory[dst + 1] = proj.positions[src + 1];
+      this.trailHistory[dst + 2] = proj.positions[src + 2];
     }
     this.trailHead = (this.trailHead + 1) % TRAIL_LEN;
     if (this.trailLen < TRAIL_LEN) this.trailLen++;
@@ -778,36 +989,55 @@ export class EmbeddingManifold {
     out: Float32Array,
     offset: number,
   ): void {
-    out[offset] = CENTER_X + nx * INNER_X;
-    out[offset + 1] = CENTER_Y + ny * INNER_Y;
-    out[offset + 2] = CENTER_Z + nz * INNER_Z;
+    out[offset] = this.centerX + nx * this.innerX;
+    out[offset + 1] = this.centerY + ny * this.innerY;
+    out[offset + 2] = this.centerZ + nz * this.innerZ;
   }
 
-  private buildStageBox(): void {
-    const x0 = CENTER_X - HALF_X;
-    const x1 = CENTER_X + HALF_X;
+  private syncStageBoxGeometry(): void {
+    this.halfX = BASE_HALF_X * this.spread;
+    this.halfY = BASE_HALF_Y * this.spread;
+    this.halfZ = BASE_HALF_Z * this.spread;
+    this.innerX = this.halfX - MARGIN_X;
+    this.innerY = this.halfY - MARGIN_Y;
+    this.innerZ = this.halfZ - MARGIN_Z;
+    // Anchor right edge near EMBED 3x6 and floor on FLOOR_Y so expanding grows outward cleanly
+    this.centerX = BASE_CENTER_X - (this.halfX - BASE_HALF_X);
+    this.centerY = FLOOR_Y + this.halfY + FLOOR_CLEARANCE;
+    this.centerZ = BASE_CENTER_Z;
+
+    const x0 = this.centerX - this.halfX;
+    const x1 = this.centerX + this.halfX;
     const y0 = FLOOR_Y;
-    const y1 = CENTER_Y + HALF_Y;
-    const z0 = CENTER_Z - HALF_Z;
-    const z1 = CENTER_Z + HALF_Z;
+    const y1 = this.centerY + this.halfY;
+    const z0 = this.centerZ - this.halfZ;
+    const z1 = this.centerZ + this.halfZ;
 
     // Floor grid (10 x 8)
-    const gridPts: number[] = [];
-    const xDivs = 10;
-    const zDivs = 8;
-    for (let i = 1; i < xDivs; i++) {
-      const x = x0 + ((x1 - x0) * i) / xDivs;
-      gridPts.push(x, y0, z0, x, y0, z1);
+    const gridArr = this.stageGridPosAttr.array as Float32Array;
+    let g = 0;
+    for (let i = 1; i < STAGE_GRID_X_DIVS; i++) {
+      const x = x0 + ((x1 - x0) * i) / STAGE_GRID_X_DIVS;
+      gridArr[g++] = x;
+      gridArr[g++] = y0;
+      gridArr[g++] = z0;
+      gridArr[g++] = x;
+      gridArr[g++] = y0;
+      gridArr[g++] = z1;
     }
-    for (let i = 1; i < zDivs; i++) {
-      const z = z0 + ((z1 - z0) * i) / zDivs;
-      gridPts.push(x0, y0, z, x1, y0, z);
+    for (let i = 1; i < STAGE_GRID_Z_DIVS; i++) {
+      const z = z0 + ((z1 - z0) * i) / STAGE_GRID_Z_DIVS;
+      gridArr[g++] = x0;
+      gridArr[g++] = y0;
+      gridArr[g++] = z;
+      gridArr[g++] = x1;
+      gridArr[g++] = y0;
+      gridArr[g++] = z;
     }
-    const gridGeom = new THREE.BufferGeometry();
-    gridGeom.setAttribute('position', new THREE.Float32BufferAttribute(gridPts, 3));
-    this.root.add(new THREE.LineSegments(gridGeom, new THREE.LineBasicMaterial({ color: PALETTE.dim })));
+    this.stageGridPosAttr.needsUpdate = true;
 
     // Perimeter floor + vertical corner rails + top back frame
+    const frameArr = this.stageFramePosAttr.array as Float32Array;
     const framePts = [
       // Floor rectangle
       x0, y0, z0, x1, y0, z0,
@@ -822,25 +1052,14 @@ export class EmbeddingManifold {
       x0, y1, z0, x1, y1, z0,
       x0, y1, z0, x0, y1, z1,
     ];
-    const frameGeom = new THREE.BufferGeometry();
-    frameGeom.setAttribute('position', new THREE.Float32BufferAttribute(framePts, 3));
-    this.root.add(new THREE.LineSegments(frameGeom, new THREE.LineBasicMaterial({ color: PALETTE.frame })));
+    frameArr.set(framePts);
+    this.stageFramePosAttr.needsUpdate = true;
 
-    const title = createTextSprite('TABLE C // 3D MANIFOLD · PCA 6D→3D', PALETTE.phosphor, 0.27);
-    title.position.set(CENTER_X, y1 + 0.42, z0);
-    this.root.add(title);
-
-    const pc1Label = createTextSprite('PC1', PALETTE.frame, 0.22);
-    pc1Label.position.set(CENTER_X, y0 + 0.08, z1 + 0.34);
-    this.root.add(pc1Label);
-
-    const pc2Label = createTextSprite('PC2', PALETTE.frame, 0.22);
-    pc2Label.position.set(x0 - 0.34, y0 + 0.08, CENTER_Z);
-    this.root.add(pc2Label);
-
-    const pc3Label = createTextSprite('PC3', PALETTE.frame, 0.22);
-    pc3Label.position.set(x0 - 0.26, CENTER_Y, z0);
-    this.root.add(pc3Label);
+    this.titleSprite.position.set(this.centerX, y1 + 0.42, z0);
+    this.varianceSprite.sprite.position.set(this.centerX, y1 + 0.14, z0);
+    this.pc1Label.position.set(this.centerX, y0 + 0.08, z1 + 0.34);
+    this.pc2Label.position.set(x0 - 0.34, y0 + 0.08, this.centerZ);
+    this.pc3Label.position.set(x0 - 0.26, this.centerY, z0);
   }
 }
 
@@ -875,6 +1094,12 @@ function writeEllipsoidWireframe(
     readonly [number, number, number],
   ],
   radii: readonly [number, number, number],
+  centerX: number,
+  centerY: number,
+  centerZ: number,
+  innerX: number,
+  innerY: number,
+  innerZ: number,
 ): void {
   let cursor = 0;
 
@@ -885,14 +1110,16 @@ function writeEllipsoidWireframe(
       center[1] + lx * radii[0] * axes[0][1] + ly * radii[1] * axes[1][1] + lz * radii[2] * axes[2][1];
     const nz =
       center[2] + lx * radii[0] * axes[0][2] + ly * radii[1] * axes[1][2] + lz * radii[2] * axes[2][2];
-    arr[cursor++] = CENTER_X + nx * INNER_X;
-    arr[cursor++] = CENTER_Y + ny * INNER_Y;
-    arr[cursor++] = CENTER_Z + nz * INNER_Z;
+    arr[cursor++] = centerX + nx * innerX;
+    arr[cursor++] = centerY + ny * innerY;
+    arr[cursor++] = centerZ + nz * innerZ;
   };
 
-  for (let i = 0; i < ELLIPSOID_SEGMENTS; i++) {
+  // Emit dashed arcs (every even segment) so cluster cages stay airy and legible
+  const lat = Math.sqrt(0.75);
+  for (let i = 0; i < ELLIPSOID_SEGMENTS; i += 2) {
     const a0 = (i / ELLIPSOID_SEGMENTS) * Math.PI * 2;
-    const a1 = ((i + 1) / ELLIPSOID_SEGMENTS) * Math.PI * 2;
+    const a1 = ((i + 1.15) / ELLIPSOID_SEGMENTS) * Math.PI * 2;
     const c0 = Math.cos(a0);
     const s0 = Math.sin(a0);
     const c1 = Math.cos(a1);
@@ -908,12 +1135,37 @@ function writeEllipsoidWireframe(
     pushPoint(0, c0, s0);
     pushPoint(0, c1, s1);
     // 4 & 5. Intermediate latitude rings (z = +/- 0.5)
-    const lat = Math.sqrt(0.75);
     pushPoint(c0 * lat, s0 * lat, 0.5);
     pushPoint(c1 * lat, s1 * lat, 0.5);
     pushPoint(c0 * lat, s0 * lat, -0.5);
     pushPoint(c1 * lat, s1 * lat, -0.5);
   }
+}
+
+/** Draw a hollow 3D wireframe diamond (two orthogonal diamond loops = 8 segments / 16 verts). */
+function writeGhostDiamond(
+  pos: Float32Array,
+  col: Float32Array,
+  vertCursor: number,
+  cx: number,
+  cy: number,
+  cz: number,
+  r: number,
+  color: THREE.Color,
+  intensity: number,
+): number {
+  let v = vertCursor;
+  // XY diamond loop
+  v = writeLineSeg(pos, col, v, cx, cy + r, cz, cx + r, cy, cz, color, intensity);
+  v = writeLineSeg(pos, col, v, cx + r, cy, cz, cx, cy - r, cz, color, intensity);
+  v = writeLineSeg(pos, col, v, cx, cy - r, cz, cx - r, cy, cz, color, intensity);
+  v = writeLineSeg(pos, col, v, cx - r, cy, cz, cx, cy + r, cz, color, intensity);
+  // YZ diamond loop
+  v = writeLineSeg(pos, col, v, cx, cy + r, cz, cx, cy, cz + r, color, intensity);
+  v = writeLineSeg(pos, col, v, cx, cy, cz + r, cx, cy - r, cz, color, intensity);
+  v = writeLineSeg(pos, col, v, cx, cy - r, cz, cx, cy, cz - r, color, intensity);
+  v = writeLineSeg(pos, col, v, cx, cy, cz - r, cx, cy + r, cz, color, intensity);
+  return v;
 }
 
 function writeLineSeg(

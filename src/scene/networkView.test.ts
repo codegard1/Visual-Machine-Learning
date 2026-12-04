@@ -386,4 +386,85 @@ describe('NetworkView (isolated)', () => {
     view.dispose();
     finalTracker.assertAllDisposed();
   });
+
+  it('expands 3D Cluster Manifold spacing via manifoldSpread and renders dotted ghost trails + diamond checkpoints without leaks', () => {
+    const trainer = new Trainer({ seed: 42 });
+    const topo = trainer.topology();
+    const view = new NetworkView(topo);
+    const parent = new THREE.Group();
+    parent.add(view.root);
+
+    view.setOption('manifold', true);
+    for (let step = 0; step < 8; step++) {
+      trainer.trainStep();
+      view.apply(trainer.snapshot());
+      view.update(0.1);
+    }
+
+    const manifoldRoot = view.root.getObjectByName('embedding-manifold')!;
+    const tokenMesh = manifoldRoot.children.find(
+      (obj): obj is THREE.InstancedMesh => obj instanceof THREE.InstancedMesh,
+    )!;
+    const baselineRes = trackDisposals(view.root).resources;
+    const baselineGeomCount = baselineRes.geometries.size;
+    const baselineTexCount = baselineRes.textures.size;
+
+    const measureSpan = (): { maxDist: number; maxX: number; minX: number } => {
+      const mat = new THREE.Matrix4();
+      const p0 = new THREE.Vector3();
+      const p1 = new THREE.Vector3();
+      let maxDist = 0;
+      let maxX = -Infinity;
+      let minX = Infinity;
+      for (let i = 0; i < tokenMesh.count; i++) {
+        tokenMesh.getMatrixAt(i, mat);
+        p0.setFromMatrixPosition(mat);
+        maxX = Math.max(maxX, p0.x);
+        minX = Math.min(minX, p0.x);
+        for (let j = i + 1; j < tokenMesh.count; j++) {
+          tokenMesh.getMatrixAt(j, mat);
+          p1.setFromMatrixPosition(mat);
+          maxDist = Math.max(maxDist, p0.distanceTo(p1));
+        }
+      }
+      return { maxDist, maxX, minX };
+    };
+
+    const span1x = measureSpan();
+    view.setOption('manifoldSpread', 2.4);
+    assertFiniteGeometry(view.root);
+    const span24x = measureSpan();
+
+    // Expanding spread increases absolute spacing and grows outward toward -X without crossing EMBED
+    expect(span24x.maxDist).toBeGreaterThan(span1x.maxDist * 1.8);
+    expect(span24x.minX).toBeLessThan(span1x.minX - 2.0);
+    expect(span24x.maxX).toBeLessThan(-2.9);
+
+    // Dotted ghost trail + diamond checkpoint LineSegments should have non-zero draw ranges
+    const activeLineSegments = manifoldRoot.children.filter(
+      (obj): obj is THREE.LineSegments =>
+        obj instanceof THREE.LineSegments && obj.visible && obj.geometry.drawRange.count > 0,
+    );
+    expect(activeLineSegments.length).toBeGreaterThanOrEqual(4);
+
+    // Picking still works accurately at expanded spread
+    const mat = new THREE.Matrix4();
+    const pos = new THREE.Vector3();
+    tokenMesh.getMatrixAt(0, mat);
+    pos.setFromMatrixPosition(mat);
+    const hit = view.pickTarget(
+      new THREE.Ray(new THREE.Vector3(pos.x, pos.y + 1.5, pos.z), new THREE.Vector3(0, -1, 0)),
+    );
+    expect(hit).toEqual({ kind: 'embedding', index: 0 });
+
+    view.clearTransient();
+    assertFiniteGeometry(view.root);
+
+    const finalTracker = trackDisposals(view.root);
+    expect(finalTracker.resources.geometries.size).toBe(baselineGeomCount);
+    expect(finalTracker.resources.textures.size).toBe(baselineTexCount);
+
+    view.dispose();
+    finalTracker.assertAllDisposed();
+  });
 });

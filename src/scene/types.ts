@@ -9,6 +9,7 @@ export interface ViewOptions {
   orbit: boolean;
   bloom: boolean;
   manifold: boolean;
+  manifoldSpread: number;
 }
 
 export const DEFAULT_VIEW_OPTIONS: ViewOptions = {
@@ -18,6 +19,7 @@ export const DEFAULT_VIEW_OPTIONS: ViewOptions = {
   orbit: false,
   bloom: false,
   manifold: true,
+  manifoldSpread: 1,
 };
 
 /** Snapshot of WebGL renderer draw/resource counters for performance and leak diagnostics. */

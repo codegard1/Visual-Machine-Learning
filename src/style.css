@@ -353,6 +353,7 @@ pre {
 }
 .controls button:focus-visible,
 .viewport-bar button:focus-visible,
+.viewport-bar input:focus-visible,
 .controls input:focus-visible {
   outline: 1px dashed var(--cyan);
   outline-offset: 2px;
@@ -363,6 +364,15 @@ pre {
   align-items: center;
   gap: 8px;
   margin-bottom: 6px;
+}
+.viewport-bar .spread-row {
+  grid-template-columns: 46px 1fr 3.2em;
+  gap: 6px;
+  margin: 5px 0 0;
+  font-size: 10px;
+}
+.viewport-bar .spread-row[hidden] {
+  display: none;
 }
 .slider span {
   color: var(--line);

@@ -106,6 +106,7 @@ export class SceneController {
       view.setOption?.('links', this.options.links);
       view.setOption?.('pulses', this.options.pulses);
       view.setOption?.('manifold', this.options.manifold);
+      view.setOption?.('manifoldSpread', this.options.manifoldSpread);
       this.scene.add(view.root);
     }
   }

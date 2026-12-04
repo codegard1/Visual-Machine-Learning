@@ -386,6 +386,13 @@ export class EmbeddingStage {
     }
   }
 
+  setManifoldSpread(spread: number): void {
+    this.manifold.setSpread(spread);
+    if (this.hasData && this.manifoldMode) {
+      this.updateLasers(this.staged ? 0.35 : 0.45, -1);
+    }
+  }
+
   setLinksVisible(visible: boolean): void {
     this.linksVisible = visible;
     this.laserLines.visible = visible && this.hasData;

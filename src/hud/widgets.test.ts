@@ -603,6 +603,36 @@ describe('Isolated HUD widgets', () => {
     container.querySelector<HTMLButtonElement>('[data-action="close"]')?.click();
     expect(onSelectUnit).toHaveBeenLastCalledWith(null);
 
+    // Switching hidden layer activation updates title, curve, derivative, and regime
+    inspector.setSelectedUnit(0);
+    inspector.render({
+      ...state,
+      topology: {
+        ...state.topology!,
+        layers: state.topology!.layers.map((l) =>
+          l.kind === 'hidden' ? { ...l, label: 'RELU 3' } : l,
+        ),
+      },
+      latest: {
+        ...state.latest!,
+        layers: state.latest!.layers.map((l) =>
+          l.id === 'hidden' ? { ...l, activations: new Float32Array([0, 1.8, 0.5]) } : l,
+        ),
+        layerMath: {
+          ...state.latest!.layerMath!,
+          hiddenPreAct: new Float32Array([-0.6, 1.8, 0.5]),
+        },
+      },
+    });
+    expect(container.querySelector('[data-field="title"]')?.textContent).toBe('RELU//UNIT');
+    expect(container.querySelector('[data-field="actLabel"]')?.textContent).toBe('relu(z)');
+    expect(container.querySelector('[data-field="deriv"]')?.textContent).toBe('0.000');
+    expect(container.querySelector('[data-svg="regime"]')?.textContent).toContain('DEAD');
+
+    inspector.setSelectedUnit(1);
+    expect(container.querySelector('[data-field="deriv"]')?.textContent).toBe('1.000');
+    expect(container.querySelector('[data-svg="regime"]')?.textContent).toContain('ACTIVE');
+
     inspector.dispose();
     expect(container.children).toHaveLength(0);
   });

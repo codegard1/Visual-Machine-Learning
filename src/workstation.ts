@@ -75,9 +75,11 @@ export interface WorkstationHandle {
   getPersistenceSummary(): ReturnType<PersistenceController['getStateSummary']>;
 }
 
+type BooleanViewOption = 'grid' | 'links' | 'pulses' | 'orbit' | 'bloom' | 'manifold';
+
 const VIEWS: readonly ViewPreset[] = ['iso', 'top', 'front', 'side', 'embed'];
-const TOGGLES: readonly (keyof ViewOptions)[] = ['grid', 'links', 'pulses', 'orbit', 'bloom', 'manifold'];
-const TOGGLE_KEYS: Record<string, keyof ViewOptions> = {
+const TOGGLES: readonly BooleanViewOption[] = ['grid', 'links', 'pulses', 'orbit', 'bloom', 'manifold'];
+const TOGGLE_KEYS: Record<string, BooleanViewOption> = {
   g: 'grid',
   l: 'links',
   p: 'pulses',
@@ -137,8 +139,12 @@ export class WorkstationController {
   private readonly keysLegendEl: HTMLElement;
   private readonly baselineLinkBarEl: HTMLElement;
   private readonly inspectRowEl: HTMLElement;
+  private readonly hiddenInspectBtn: HTMLButtonElement;
   private readonly embedViewBtn: HTMLButtonElement;
   private readonly manifoldToggleBtn: HTMLButtonElement;
+  private readonly spreadRowEl: HTMLElement;
+  private readonly spreadInput: HTMLInputElement;
+  private readonly spreadOutEl: HTMLElement;
   private readonly speedInput: HTMLInputElement;
   private readonly speedOutEl: HTMLElement;
   private activeInspection: NetworkInspectionTarget | null = null;
@@ -252,6 +258,11 @@ export class WorkstationController {
         <span class="row-label">LAYER</span>
         ${TOGGLES.map((t) => `<button type="button" data-toggle="${t}">${t.toUpperCase()}</button>`).join('')}
       </div>
+      <label class="slider spread-row" data-spread-row="true">
+        <span class="row-label">SPREAD</span>
+        <input type="range" data-input="manifoldSpread" min="1" max="3" step="0.1" value="1" />
+        <output data-field="spreadOut">1.0×</output>
+      </label>
     `;
 
     this.controlsEl = document.createElement('section');
@@ -312,8 +323,12 @@ export class WorkstationController {
     this.keysLegendEl = this.query<HTMLElement>(this.controlsEl, '[data-keys-legend="true"]');
     this.baselineLinkBarEl = this.query<HTMLElement>(this.metricsPanelEl, '[data-field="baselineLinkBar"]');
     this.inspectRowEl = this.query<HTMLElement>(this.controlsEl, '[data-inspect-row="true"]');
+    this.hiddenInspectBtn = this.query<HTMLButtonElement>(this.controlsEl, '[data-inspect="hidden"]');
     this.embedViewBtn = this.query<HTMLButtonElement>(this.viewportBarEl, '[data-view="embed"]');
     this.manifoldToggleBtn = this.query<HTMLButtonElement>(this.viewportBarEl, '[data-toggle="manifold"]');
+    this.spreadRowEl = this.query<HTMLElement>(this.viewportBarEl, '[data-spread-row="true"]');
+    this.spreadInput = this.query<HTMLInputElement>(this.viewportBarEl, '[data-input="manifoldSpread"]');
+    this.spreadOutEl = this.query<HTMLElement>(this.viewportBarEl, '[data-field="spreadOut"]');
     this.speedInput = this.query<HTMLInputElement>(this.controlsEl, '[data-input="speed"]');
     this.speedOutEl = this.query<HTMLElement>(this.controlsEl, '[data-field="speedOut"]');
     this.sparkline = new Sparkline(this.query<HTMLCanvasElement>(this.metricsPanelEl, 'canvas.sparkline'));
@@ -392,6 +407,7 @@ export class WorkstationController {
     this.scene.setOnInspectTargetSelect((target) => this.setInspectionTarget(target));
 
     this.viewportBarEl.addEventListener('click', this.onControlsClick);
+    this.viewportBarEl.addEventListener('input', this.onControlsInput);
     this.controlsEl.addEventListener('click', this.onControlsClick);
     this.controlsEl.addEventListener('input', this.onControlsInput);
     window.addEventListener('keydown', this.onKey);
@@ -525,6 +541,7 @@ export class WorkstationController {
       this.rafId = null;
     }
     this.viewportBarEl.removeEventListener('click', this.onControlsClick);
+    this.viewportBarEl.removeEventListener('input', this.onControlsInput);
     this.controlsEl.removeEventListener('click', this.onControlsClick);
     this.controlsEl.removeEventListener('input', this.onControlsInput);
     window.removeEventListener('keydown', this.onKey);
@@ -790,6 +807,12 @@ export class WorkstationController {
             },
             lossHistory: this.lossHistory,
           };
+    if (engine instanceof Trainer) {
+      const hiddenLabel = engine.topology().layers.find((l) => l.kind === 'hidden')?.label ?? 'TANH 24';
+      if (this.hiddenInspectBtn.textContent !== hiddenLabel) {
+        this.hiddenInspectBtn.textContent = hiddenLabel;
+      }
+    }
     this.inspector.render(telemetryState);
     this.tanhInspector.render(telemetryState);
     this.softmaxInspector.render(telemetryState);
@@ -1115,9 +1138,14 @@ export class WorkstationController {
       btn.classList.toggle('active', btn.dataset.view === this.activeView);
     });
     this.viewportBarEl.querySelectorAll<HTMLButtonElement>('[data-toggle]').forEach((btn) => {
-      const key = btn.dataset.toggle as keyof ViewOptions;
+      const key = btn.dataset.toggle as BooleanViewOption;
       btn.classList.toggle('active', this.viewOptions[key]);
     });
+    const showSpread =
+      this.activeEntry.descriptor.id === 'char-mlp' && this.viewOptions.manifold;
+    this.spreadRowEl.hidden = !showSpread;
+    this.spreadInput.value = String(this.viewOptions.manifoldSpread);
+    this.spreadOutEl.textContent = `${this.viewOptions.manifoldSpread.toFixed(1)}×`;
     this.controlsEl.querySelectorAll<HTMLButtonElement>('[data-inspect]').forEach((btn) => {
       btn.classList.toggle('active', btn.dataset.inspect === this.activeInspection?.kind);
     });
@@ -1194,7 +1222,7 @@ export class WorkstationController {
     } else if (view && (VIEWS as readonly string[]).includes(view)) {
       this.setView(view as ViewPreset);
     } else if (toggle && (TOGGLES as readonly string[]).includes(toggle)) {
-      const key = toggle as keyof ViewOptions;
+      const key = toggle as BooleanViewOption;
       this.setOption(key, !this.viewOptions[key]);
     }
   };
@@ -1203,6 +1231,8 @@ export class WorkstationController {
     if (e.target === this.speedInput) {
       const stop = speedStopAt(Number(this.speedInput.value));
       this.simulation.setSpeed(stop.stepsPerTick, stop.stepIntervalSec);
+    } else if (e.target === this.spreadInput) {
+      this.setOption('manifoldSpread', Number(this.spreadInput.value));
     }
   };
 
