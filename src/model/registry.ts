@@ -21,7 +21,14 @@ import type {
   TrainingSnapshot,
 } from '../telemetry/types';
 import type { AlgorithmEngine } from './engine';
-import { DEFAULT_TRAINER_CONFIG, Trainer, type TrainerCheckpointState } from './trainer';
+import {
+  DEFAULT_TRAINER_CONFIG,
+  Trainer,
+  type TrainerCheckpointState,
+  type TrainerLrPolicy,
+  type TrainerOptimizerKind,
+} from './trainer';
+import type { CharActivation } from './charModel';
 import {
   CLUSTERING_DESCRIPTOR,
   ClusteringEngine,
@@ -48,15 +55,58 @@ import {
   type GridWorldSnapshot,
 } from './wave4/gridworld';
 
+export const BASELINE_LINKABLE_ALGORITHMS: ReadonlySet<string> = new Set([
+  'char-mlp',
+  'gradient-optimizers',
+  'logistic-softmax',
+  'kmeans-gmm',
+  'pca-svd',
+  'svm-kernels',
+]);
+
 export const CHAR_MLP_DESCRIPTOR: AlgorithmDescriptor = {
   id: 'char-mlp',
   name: 'Character-Level MLP LM',
   shortName: 'Char-MLP',
   wave: 0,
   category: 'language',
-  description: '3-char context embedding -> 24 tanh -> softmax character language model.',
+  description: '3-char context embedding -> hidden -> softmax character language model.',
   supportedViews: ['network'],
   hyperparameters: [
+    {
+      kind: 'select',
+      key: 'optimizer',
+      label: 'Optimizer',
+      options: [
+        { value: 'sgd', label: 'SGD (Baseline)' },
+        { value: 'momentum', label: 'Momentum' },
+        { value: 'rmsprop', label: 'RMSProp' },
+        { value: 'adam', label: 'Adam' },
+      ],
+      defaultValue: DEFAULT_TRAINER_CONFIG.optimizer,
+    },
+    {
+      kind: 'select',
+      key: 'activation',
+      label: 'Hidden unit',
+      options: [
+        { value: 'tanh', label: 'Tanh (Baseline)' },
+        { value: 'relu', label: 'ReLU' },
+        { value: 'gelu', label: 'GELU' },
+        { value: 'linear', label: 'Linear (Softmax Only)' },
+      ],
+      defaultValue: DEFAULT_TRAINER_CONFIG.activation,
+    },
+    {
+      kind: 'select',
+      key: 'lrPolicy',
+      label: 'LR policy',
+      options: [
+        { value: 'fixed', label: 'Fixed LR' },
+        { value: 'bandit', label: 'Bandit UCB1' },
+      ],
+      defaultValue: DEFAULT_TRAINER_CONFIG.lrPolicy,
+    },
     {
       kind: 'number',
       key: 'learningRate',
@@ -68,7 +118,12 @@ export const CHAR_MLP_DESCRIPTOR: AlgorithmDescriptor = {
       logScale: true,
     },
   ],
-  defaultHyperparams: { learningRate: DEFAULT_TRAINER_CONFIG.learningRate },
+  defaultHyperparams: {
+    optimizer: DEFAULT_TRAINER_CONFIG.optimizer,
+    activation: DEFAULT_TRAINER_CONFIG.activation,
+    lrPolicy: DEFAULT_TRAINER_CONFIG.lrPolicy,
+    learningRate: DEFAULT_TRAINER_CONFIG.learningRate,
+  },
 };
 
 export interface AlgorithmSeriesPoint {
@@ -156,7 +211,28 @@ function createBuiltInEntries(): readonly AlgorithmEntry[] {
     defaultStepIntervalSec: 2.0,
     createEngine: (seed, params) => {
       const learningRate = numParam(params, 'learningRate');
-      return new Trainer(learningRate === undefined ? { seed } : { seed, learningRate });
+      const optimizer = strParam(params, 'optimizer');
+      const activation = strParam(params, 'activation');
+      const lrPolicy = strParam(params, 'lrPolicy');
+      return new Trainer({
+        seed,
+        ...(learningRate !== undefined ? { learningRate } : {}),
+        ...(optimizer === 'sgd' ||
+        optimizer === 'momentum' ||
+        optimizer === 'rmsprop' ||
+        optimizer === 'adam'
+          ? { optimizer: optimizer as TrainerOptimizerKind }
+          : {}),
+        ...(activation === 'tanh' ||
+        activation === 'relu' ||
+        activation === 'gelu' ||
+        activation === 'linear'
+          ? { activation: activation as CharActivation }
+          : {}),
+        ...(lrPolicy === 'fixed' || lrPolicy === 'bandit'
+          ? { lrPolicy: lrPolicy as TrainerLrPolicy }
+          : {}),
+      });
     },
     createScene: (engine) => new NetworkView(engine.topology()),
     applySnapshot: (scene, snapshot) => {

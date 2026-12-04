@@ -6,7 +6,7 @@ import type {
   PaletteColorKey,
   PointCloudPayload,
 } from '../../telemetry/types';
-import type { AlgorithmEngine, AlgorithmWeights } from '../engine';
+import type { AlgorithmEngine, AlgorithmWeights, BaselinePointCloudConsumer } from '../engine';
 import { Rng } from '../rng';
 
 export type ClassificationMode = 'binary' | 'multiclass';
@@ -103,10 +103,13 @@ const DECISION_GRID_SIZE = 21;
 const DECISION_PLANE_COLORS: readonly PaletteColorKey[] = ['cyan', 'amber', 'magenta'];
 
 /** Full-batch binary logistic or multiclass softmax classifier with L2 penalty. */
-export class LogisticEngine implements AlgorithmEngine<LogisticSnapshot, AlgorithmDescriptor> {
+export class LogisticEngine
+  implements AlgorithmEngine<LogisticSnapshot, AlgorithmDescriptor>, BaselinePointCloudConsumer
+{
   readonly #config: LogisticEngineConfig;
   #features: Float32Array;
   #labels: Int32Array;
+  #externalTokenLabels: readonly string[] | undefined;
   #weights: Float32Array;
   #mode: ClassificationMode;
   #dataset: ClassificationDataset;
@@ -145,6 +148,37 @@ export class LogisticEngine implements AlgorithmEngine<LogisticSnapshot, Algorit
 
   get step(): number {
     return this.#step;
+  }
+
+  setExternalCloud(
+    positions3D: Float32Array,
+    labels: Int32Array,
+    tokenLabels?: readonly string[],
+  ): void {
+    if (labels.length < 4 || positions3D.length < labels.length * 3) {
+      throw new Error('External cloud requires at least 4 3D points');
+    }
+    const count = labels.length;
+    this.#features = new Float32Array(count * 2);
+    this.#labels = new Int32Array(count);
+    for (let i = 0; i < count; i++) {
+      this.#features[i * 2] = positions3D[i * 3];
+      this.#features[i * 2 + 1] = positions3D[i * 3 + 2];
+      this.#labels[i] =
+        this.#mode === 'binary'
+          ? labels[i] === 0
+            ? 1
+            : 0
+          : Math.max(0, Math.min(this.#classCount - 1, labels[i]));
+    }
+    this.#externalTokenLabels = tokenLabels ? [...tokenLabels] : undefined;
+    this.#lastLogLoss = this.evaluate().logLoss;
+    this.#lastGradientNorm = norm(this.gradient());
+  }
+
+  clearExternalCloud(): void {
+    this.#externalTokenLabels = undefined;
+    this.rebuildProblem();
   }
 
   trainStep(): number {
@@ -192,6 +226,7 @@ export class LogisticEngine implements AlgorithmEngine<LogisticSnapshot, Algorit
       step: this.#step,
       positions,
       labels: this.#labels.slice(),
+      ...(this.#externalTokenLabels ? { pointLabels: [...this.#externalTokenLabels] } : {}),
       highlighted,
       ...boundary,
       decisionGrid,

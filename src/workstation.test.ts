@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { AlgorithmRegistry } from './model/registry';
+import { AlgorithmRegistry, BASELINE_LINKABLE_ALGORITHMS } from './model/registry';
 import { assertFiniteGeometry, trackDisposals } from './scene/testHelpers';
 
 describe('AlgorithmRegistry & leak-free switching (#26)', () => {
@@ -120,5 +120,17 @@ describe('AlgorithmRegistry & leak-free switching (#26)', () => {
       const snapEnd = engine.snapshot();
       expect(typeof entry.summarize(snapEnd, engine).converged).toBe('boolean');
     }
+
+    const charDesc = registry.get('char-mlp').descriptor;
+    expect(charDesc.hyperparameters.map((h) => h.key)).toEqual([
+      'optimizer',
+      'activation',
+      'lrPolicy',
+      'learningRate',
+    ]);
+    expect(BASELINE_LINKABLE_ALGORITHMS.has('char-mlp')).toBe(true);
+    expect(BASELINE_LINKABLE_ALGORITHMS.has('gradient-optimizers')).toBe(true);
+    expect(BASELINE_LINKABLE_ALGORITHMS.has('pca-svd')).toBe(true);
+    expect(BASELINE_LINKABLE_ALGORITHMS.has('svm-kernels')).toBe(true);
   });
 });

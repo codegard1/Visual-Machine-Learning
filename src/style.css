@@ -171,6 +171,15 @@ h3 {
 .metrics dd.converged {
   color: var(--amber);
 }
+.baseline-link-bar {
+  margin-bottom: 6px;
+  padding: 3px 6px;
+  font-size: 10px;
+  letter-spacing: 0.08em;
+  color: var(--cyan);
+  border: 1px dashed var(--cyan);
+  background: rgba(60, 230, 255, 0.06);
+}
 .sparkline {
   display: block;
   width: 100%;

@@ -71,6 +71,7 @@ export class PointCloudView implements VisualizationScene<PointCloudPayload> {
   private readonly markersGroup = new THREE.Group();
   private readonly highlightBrackets: THREE.LineSegments[] = [];
   private readonly highlightIndices: number[] = [];
+  private readonly pointLabelSprites: { readonly sprite: THREE.Sprite; readonly index: number }[] = [];
 
   private pointsMesh: THREE.InstancedMesh | null = null;
   private currPositions: Float32Array | null = null;
@@ -123,6 +124,7 @@ export class PointCloudView implements VisualizationScene<PointCloudPayload> {
     clearGroupChildren(this.markersGroup);
     this.highlightBrackets.length = 0;
     this.highlightIndices.length = 0;
+    this.pointLabelSprites.length = 0;
     this.pointsMesh = null;
     this.tetherLine = null;
     this.tetherCoords = null;
@@ -195,6 +197,20 @@ export class PointCloudView implements VisualizationScene<PointCloudPayload> {
       mat.dispose();
     }
 
+    if (payload.pointLabels && payload.pointLabels.length > 0 && count > 0 && count <= 40 && this.currPositions) {
+      for (let i = 0; i < Math.min(count, payload.pointLabels.length); i++) {
+        const text = visibleTokenGlyph(payload.pointLabels[i]);
+        const sprite = createTextSprite(text, colorForLabel(payload.labels[i]), 0.22);
+        sprite.position.set(
+          this.currPositions[i * 3],
+          this.currPositions[i * 3 + 1] + 0.24,
+          this.currPositions[i * 3 + 2],
+        );
+        this.pointLabelSprites.push({ sprite, index: i });
+        this.markersGroup.add(sprite);
+      }
+    }
+
     if (payload.decisionGrid) {
       this.buildDecisionGrid(payload.decisionGrid);
     }
@@ -253,6 +269,7 @@ export class PointCloudView implements VisualizationScene<PointCloudPayload> {
     clearGroupChildren(this.markersGroup);
     this.highlightBrackets.length = 0;
     this.highlightIndices.length = 0;
+    this.pointLabelSprites.length = 0;
     this.centroidStates.length = 0;
     this.eigenStates.length = 0;
     this.resetInterpolationCaches();
@@ -295,6 +312,14 @@ export class PointCloudView implements VisualizationScene<PointCloudPayload> {
             this.currPositions[idx * 3],
             this.currPositions[idx * 3 + 1],
             this.currPositions[idx * 3 + 2],
+          );
+        }
+        for (let s = 0; s < this.pointLabelSprites.length; s++) {
+          const entry = this.pointLabelSprites[s];
+          entry.sprite.position.set(
+            this.currPositions[entry.index * 3],
+            this.currPositions[entry.index * 3 + 1] + 0.24,
+            this.currPositions[entry.index * 3 + 2],
           );
         }
       }
@@ -412,6 +437,7 @@ export class PointCloudView implements VisualizationScene<PointCloudPayload> {
   dispose(): void {
     this.highlightBrackets.length = 0;
     this.highlightIndices.length = 0;
+    this.pointLabelSprites.length = 0;
     this.pointsMesh = null;
     this.tetherLine = null;
     this.projDropLine = null;
@@ -918,6 +944,10 @@ export { PointCloudView as PointCloudAndBoundaryView };
 function colorForLabel(label: number): THREE.Color {
   if (label < 0) return PALETTE.dim;
   return LABEL_COLORS[label % LABEL_COLORS.length];
+}
+
+function visibleTokenGlyph(s: string): string {
+  return s.replace(/ /g, '␣').replace(/\n/g, '⏎');
 }
 
 function getPaletteColor(key: PaletteColorKey): THREE.Color {

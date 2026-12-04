@@ -313,6 +313,8 @@ export interface PointCloudPayload {
   readonly assignmentConfidences?: Float32Array;
   /** Packed (x, y, z) trajectory vertices for each cluster centroid. */
   readonly centroidTrails?: readonly Float32Array[];
+  /** Optional short string labels per point (rendered when point count <= 40). */
+  readonly pointLabels?: readonly string[];
   readonly planeNormal?: readonly [number, number, number];
   readonly planeOffset?: number;
   readonly decisionPlanes?: readonly DecisionPlaneDescriptor[];

@@ -18,8 +18,16 @@ import {
   type AlgorithmEntry,
   type AlgorithmTelemetrySummary,
   type AlgorithmWeights,
+  BASELINE_LINKABLE_ALGORITHMS,
+  BaselineOptimizerBridge,
+  BaselineProbeBridge,
+  DEFAULT_TRAINER_CONFIG,
   findSpeedStopIndex,
   formatSpeedLabel,
+  isBaselinePointCloudConsumer,
+  LinkedProbeEngine,
+  ShadowBaselineComparator,
+  type ShadowBaselineComparison,
   SimulationLoop,
   SPEED_STOPS,
   speedStopAt,
@@ -61,6 +69,7 @@ export interface WorkstationHandle {
   setView(preset: ViewPreset): void;
   setOption<K extends keyof ViewOptions>(key: K, value: ViewOptions[K]): void;
   setCompareMode(enabled: boolean): void;
+  setBaselineLinked(enabled: boolean): void;
   getStats(): RendererStats;
   getLossHistoryLength(): number;
   getPersistenceSummary(): ReturnType<PersistenceController['getStateSummary']>;
@@ -122,6 +131,8 @@ export class WorkstationController {
   private readonly playBtn: HTMLButtonElement;
   private readonly compareBtn: HTMLButtonElement;
   private readonly loopBtn: HTMLButtonElement;
+  private readonly linkBaseBtn: HTMLButtonElement;
+  private readonly baselineLinkBarEl: HTMLElement;
   private readonly inspectRowEl: HTMLElement;
   private readonly speedInput: HTMLInputElement;
   private readonly speedOutEl: HTMLElement;
@@ -137,7 +148,11 @@ export class WorkstationController {
   private readonly enabledSeries = new Set<string>();
   private compareMode = false;
   private autoLoop = true;
+  private linkBaseline = false;
   private convergedHoldSec = 0;
+  private shadowBaseline: ShadowBaselineComparator | null = null;
+  private probeBridge: BaselineProbeBridge | null = null;
+  private latestShadowComparison: ShadowBaselineComparison | null = null;
   private latestSnapshot: unknown = null;
   private latestSummary: AlgorithmTelemetrySummary | null = null;
   private pinnedBaseline: {
@@ -186,6 +201,7 @@ export class WorkstationController {
     this.metricsPanelEl.className = 'panel metrics';
     this.metricsPanelEl.innerHTML = /* html */ `
       <h2>TELEMETRY</h2>
+      <div class="baseline-link-bar" data-field="baselineLinkBar" hidden></div>
       <dl>
         <dt>STATE</dt><dd data-field="state">HALTED</dd>
         <dt>STEP</dt><dd data-field="step">000000</dd>
@@ -240,6 +256,7 @@ export class WorkstationController {
         ${TOGGLES.map((t) => `<button type="button" data-toggle="${t}">${t.toUpperCase()}</button>`).join('')}
         <button type="button" data-action="compare">COMPARE</button>
         <button type="button" data-action="loop">LOOP</button>
+        <button type="button" data-action="link-baseline">LINK BASE</button>
       </div>
       <div class="row inspect-row" data-inspect-row="true">
         <span class="inspect-label">INSPECT</span>
@@ -247,7 +264,7 @@ export class WorkstationController {
         <button type="button" data-inspect="hidden">TANH 24</button>
         <button type="button" data-inspect="output">SOFTMAX 27</button>
       </div>
-      <div class="keys">SPACE run/halt · . step · R reset · 1-5 view · G L P O B M C U toggles · drag/wheel camera</div>
+      <div class="keys">SPACE run/halt · . step · R reset · 1-5 view · G L P O B M C U K toggles · drag/wheel camera</div>
     `;
 
     const inspectorRoot = document.createElement('section');
@@ -270,6 +287,8 @@ export class WorkstationController {
     this.playBtn = this.query<HTMLButtonElement>(this.controlsEl, '[data-action="play"]');
     this.compareBtn = this.query<HTMLButtonElement>(this.controlsEl, '[data-action="compare"]');
     this.loopBtn = this.query<HTMLButtonElement>(this.controlsEl, '[data-action="loop"]');
+    this.linkBaseBtn = this.query<HTMLButtonElement>(this.controlsEl, '[data-action="link-baseline"]');
+    this.baselineLinkBarEl = this.query<HTMLElement>(this.metricsPanelEl, '[data-field="baselineLinkBar"]');
     this.inspectRowEl = this.query<HTMLElement>(this.controlsEl, '[data-inspect-row="true"]');
     this.speedInput = this.query<HTMLInputElement>(this.controlsEl, '[data-input="speed"]');
     this.speedOutEl = this.query<HTMLElement>(this.controlsEl, '[data-field="speedOut"]');
@@ -459,6 +478,20 @@ export class WorkstationController {
     this.syncControlButtons();
   }
 
+  setBaselineLinked(enabled: boolean): void {
+    if (this.linkBaseline === enabled) return;
+    const wasRunning = this.simulation?.isRunning ?? false;
+    this.linkBaseline = enabled;
+    this.mountAlgorithm(this.activeEntry, false);
+    this.syncControlButtons();
+    if (wasRunning) {
+      this.simulation.play();
+    } else {
+      this.scene.update(0.25);
+      this.scene.render();
+    }
+  }
+
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
@@ -502,6 +535,7 @@ export class WorkstationController {
       setView: (preset) => this.setView(preset),
       setOption: (key, value) => this.setOption(key, value),
       setCompareMode: (enabled) => this.setCompareMode(enabled),
+      setBaselineLinked: (enabled) => this.setBaselineLinked(enabled),
       getStats: () => this.getSceneStats(),
       getLossHistoryLength: () => this.getLossHistoryLength(),
       getPersistenceSummary: () => this.getPersistenceSummary(),
@@ -517,6 +551,9 @@ export class WorkstationController {
     this.selectedCkptB = null;
     this.latestSnapshot = null;
     this.latestSummary = null;
+    this.latestShadowComparison = null;
+    this.shadowBaseline = null;
+    this.probeBridge = null;
     this.convergedHoldSec = 0;
     this.rateSample = null;
     this.stepsPerSecond = 0;
@@ -526,6 +563,11 @@ export class WorkstationController {
     }
 
     const desc = entry.descriptor;
+    const linkable = BASELINE_LINKABLE_ALGORITHMS.has(desc.id);
+    this.linkBaseBtn.disabled = !linkable;
+    this.linkBaseBtn.title = linkable
+      ? 'Link baseline char-mlp state & action comparison'
+      : 'Baseline linking not available for this algorithm';
     this.inspectRowEl.hidden = desc.id !== 'char-mlp';
     this.setInspectionTarget(null);
     this.setField('subtitle', `${desc.shortName.toUpperCase()} · WAVE ${desc.wave}`);
@@ -538,7 +580,22 @@ export class WorkstationController {
     });
 
     this.simulation = new SimulationLoop(
-      ({ seed, hyperparameters }) => entry.createEngine(seed, hyperparameters),
+      ({ seed, hyperparameters }) => {
+        if (this.linkBaseline && desc.id === 'gradient-optimizers') {
+          const lr =
+            typeof hyperparameters.learningRate === 'number'
+              ? hyperparameters.learningRate
+              : DEFAULT_TRAINER_CONFIG.learningRate;
+          return new BaselineOptimizerBridge({ seed, learningRate: lr });
+        }
+        const baseEngine = entry.createEngine(seed, hyperparameters);
+        if (this.linkBaseline && desc.id !== 'char-mlp' && isBaselinePointCloudConsumer(baseEngine)) {
+          const bridge = new BaselineProbeBridge({ seed: this.baseSeed });
+          this.probeBridge = bridge;
+          return new LinkedProbeEngine(baseEngine, bridge);
+        }
+        return baseEngine;
+      },
       {
         seed: this.baseSeed,
         stepsPerTick: entry.defaultStepsPerTick,
@@ -546,6 +603,17 @@ export class WorkstationController {
         hooks: {
           onEngineChanged: (engine) => {
             this.activeEngine = engine;
+            this.shadowBaseline =
+              this.linkBaseline && engine instanceof Trainer
+                ? new ShadowBaselineComparator({
+                    seed: this.baseSeed,
+                    learningRate: engine.learningRate,
+                  })
+                : null;
+            this.latestShadowComparison = null;
+            if (!(engine instanceof LinkedProbeEngine)) {
+              this.probeBridge = null;
+            }
             const nextScene = entry.createScene(engine);
             this.activeScene = nextScene;
             this.scene.mountScene(nextScene);
@@ -561,6 +629,7 @@ export class WorkstationController {
             this.lossHistory.length = 0;
             this.seriesHistories.clear();
             this.pinnedBaseline = null;
+            this.latestShadowComparison = null;
             this.selectedCkptA = null;
             this.selectedCkptB = null;
             this.rateSample = null;
@@ -569,6 +638,7 @@ export class WorkstationController {
         },
       },
     );
+    this.syncControlButtons();
   }
 
   private handleHyperparamChange(key: string, value: HyperparameterValue): void {
@@ -576,6 +646,9 @@ export class WorkstationController {
     this.simulation.setHyperparameter(key, value);
     const engine = this.simulation.currentEngine;
     const structuralReset = engine.step === 0 && prevStep > 0;
+    const modifierChange =
+      engine instanceof Trainer &&
+      (key === 'optimizer' || key === 'activation' || key === 'lrPolicy');
     if (structuralReset) {
       this.lossHistory.length = 0;
       this.seriesHistories.clear();
@@ -587,7 +660,7 @@ export class WorkstationController {
       this.scene.clearTransient();
     }
     this.syncHyperparamForm();
-    if (!this.simulation.isRunning || structuralReset) {
+    if (!this.simulation.isRunning || structuralReset || modifierChange) {
       const snap = engine.snapshot();
       this.handleSnapshot(snap);
       this.scene.update(0.25);
@@ -611,8 +684,15 @@ export class WorkstationController {
     const summary = this.activeEntry.summarize(snapshot, engine);
     this.latestSummary = summary;
 
-    if (summary.series) {
-      for (const s of summary.series) {
+    const shadowComp =
+      this.linkBaseline && this.shadowBaseline && engine instanceof Trainer
+        ? this.shadowBaseline.getComparison(engine, snapshot as TrainingSnapshot)
+        : null;
+    this.latestShadowComparison = shadowComp;
+
+    const activeSeries = shadowComp?.series ?? summary.series;
+    if (activeSeries) {
+      for (const s of activeSeries) {
         if (!this.seriesHistories.has(s.id)) {
           this.seriesHistories.set(s.id, []);
           this.enabledSeries.add(s.id);
@@ -686,6 +766,7 @@ export class WorkstationController {
     this.softmaxInspector.render(telemetryState);
 
     this.renderComparison();
+    this.updateBaselineLinkBanner(engine);
     this.updateStateBadge(this.simulation?.isRunning ?? false);
     this.persistence.onLiveSnapshot({ step: summary.step });
   }
@@ -743,7 +824,7 @@ export class WorkstationController {
   }
 
   private renderComparison(): void {
-    const rawSeries = this.latestSummary?.series ?? [];
+    const rawSeries = this.latestShadowComparison?.series ?? this.latestSummary?.series ?? [];
     const series: ComparisonSeriesEntry[] = rawSeries.map((s) => ({
       id: s.id,
       label: s.label,
@@ -762,7 +843,7 @@ export class WorkstationController {
 
     const baseline: ComparisonEndpoint | null = ckptA
       ? { label: `CKPT ${ckptA.step}`, step: ckptA.step, loss: ckptA.loss, weights: ckptA.weights }
-      : this.pinnedBaseline?.endpoint ?? null;
+      : this.pinnedBaseline?.endpoint ?? this.latestShadowComparison?.baselineEndpoint ?? null;
 
     const activeEngine = this.activeEngine ?? this.simulation?.currentEngine;
     const current: ComparisonEndpoint | null = ckptB
@@ -777,7 +858,11 @@ export class WorkstationController {
         : null;
 
     this.comparison.render({
-      visible: this.compareMode || series.length > 1 || baseline !== null,
+      visible:
+        this.compareMode ||
+        series.length > 1 ||
+        baseline !== null ||
+        (this.linkBaseline && this.activeEntry.descriptor.id === 'char-mlp'),
       compareMode: this.compareMode,
       series,
       baseline,
@@ -786,6 +871,27 @@ export class WorkstationController {
       selectedCheckpointA: this.selectedCkptA,
       selectedCheckpointB: this.selectedCkptB,
     });
+  }
+
+  private updateBaselineLinkBanner(engine: AlgorithmEngine<unknown, unknown>): void {
+    const id = this.activeEntry.descriptor.id;
+    if (!this.linkBaseline || !BASELINE_LINKABLE_ALGORITHMS.has(id)) {
+      this.baselineLinkBarEl.hidden = true;
+      return;
+    }
+    this.baselineLinkBarEl.hidden = false;
+    if (id === 'char-mlp' && engine instanceof Trainer) {
+      const policy =
+        engine.lrPolicy === 'bandit' ? `UCB1(${engine.activeBanditMultiplier}×)` : 'FIXED';
+      this.baselineLinkBarEl.textContent = `LINKED // ${engine.optimizer.toUpperCase()} · ${engine.activation.toUpperCase()} · ${policy}`;
+    } else if (id === 'gradient-optimizers') {
+      this.baselineLinkBarEl.textContent = 'LINKED // CHAR-MLP 2D LOSS SLICE';
+    } else if (this.probeBridge) {
+      const st = this.probeBridge.getStatus();
+      this.baselineLinkBarEl.textContent = `LINKED // CHAR-MLP STEP ${st.step} · PPL ${st.ppl.toFixed(1)}`;
+    } else {
+      this.baselineLinkBarEl.textContent = 'LINKED // CHAR-MLP';
+    }
   }
 
   private handleStatus(running: boolean, stepsPerTick: number, stepIntervalSec: number): void {
@@ -988,6 +1094,10 @@ export class WorkstationController {
     });
     this.compareBtn.classList.toggle('active', this.compareMode);
     this.loopBtn.classList.toggle('active', this.autoLoop);
+    this.linkBaseBtn.classList.toggle(
+      'active',
+      this.linkBaseline && BASELINE_LINKABLE_ALGORITHMS.has(this.activeEntry.descriptor.id),
+    );
   }
 
   private setField(field: string, text: string): void {
@@ -1032,6 +1142,7 @@ export class WorkstationController {
     else if (action === 'reset') this.reset();
     else if (action === 'compare') this.setCompareMode(!this.compareMode);
     else if (action === 'loop') this.setAutoLoop(!this.autoLoop);
+    else if (action === 'link-baseline') this.setBaselineLinked(!this.linkBaseline);
     else if (
       inspect === 'embedding' ||
       inspect === 'hidden' ||
@@ -1083,6 +1194,10 @@ export class WorkstationController {
       this.setCompareMode(!this.compareMode);
     } else if (key === 'u') {
       this.setAutoLoop(!this.autoLoop);
+    } else if (key === 'k') {
+      if (BASELINE_LINKABLE_ALGORITHMS.has(this.activeEntry.descriptor.id)) {
+        this.setBaselineLinked(!this.linkBaseline);
+      }
     } else if (/^[1-5]$/.test(key)) {
       this.setView(VIEWS[Number(key) - 1]);
     } else if (Object.hasOwn(TOGGLE_KEYS, key)) {

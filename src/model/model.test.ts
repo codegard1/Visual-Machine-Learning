@@ -30,29 +30,31 @@ describe('Vocabulary', () => {
 describe('CharModel', () => {
   it('analytic gradients match numerical gradients', () => {
     const shape = { vocabSize: 5, contextSize: 2, embedDim: 3, hiddenSize: 4 };
-    const model = new CharModel(shape, new Rng(7));
-    const contexts = new Int32Array([0, 1, 2, 3, 4, 0]);
-    const targets = new Int32Array([2, 4, 1]);
-    const B = 3;
-    const grads = model.gradients(model.forward(contexts, B), contexts, targets);
-    const lossAt = () => model.loss(model.forward(contexts, B), targets);
-    const eps = 1e-2;
-    const params: [Float32Array, Float32Array][] = [
-      [model.C, grads.dC],
-      [model.W1, grads.dW1],
-      [model.b1, grads.db1],
-      [model.W2, grads.dW2],
-      [model.b2, grads.db2],
-    ];
-    for (const [p, g] of params) {
-      for (let i = 0; i < p.length; i += Math.max(1, Math.floor(p.length / 6))) {
-        const orig = p[i];
-        p[i] = orig + eps;
-        const up = lossAt();
-        p[i] = orig - eps;
-        const down = lossAt();
-        p[i] = orig;
-        expect(g[i]).toBeCloseTo((up - down) / (2 * eps), 2);
+    for (const activation of ['tanh', 'relu', 'gelu', 'linear'] as const) {
+      const model = new CharModel(shape, new Rng(7), activation);
+      const contexts = new Int32Array([0, 1, 2, 3, 4, 0]);
+      const targets = new Int32Array([2, 4, 1]);
+      const B = 3;
+      const grads = model.gradients(model.forward(contexts, B), contexts, targets);
+      const lossAt = () => model.loss(model.forward(contexts, B), targets);
+      const eps = 1e-2;
+      const params: [Float32Array, Float32Array][] = [
+        [model.C, grads.dC],
+        [model.W1, grads.dW1],
+        [model.b1, grads.db1],
+        [model.W2, grads.dW2],
+        [model.b2, grads.db2],
+      ];
+      for (const [p, g] of params) {
+        for (let i = 0; i < p.length; i += Math.max(1, Math.floor(p.length / 6))) {
+          const orig = p[i];
+          p[i] = orig + eps;
+          const up = lossAt();
+          p[i] = orig - eps;
+          const down = lossAt();
+          p[i] = orig;
+          expect(g[i], `${activation} grad mismatch`).toBeCloseTo((up - down) / (2 * eps), 2);
+        }
       }
     }
   });
@@ -69,6 +71,30 @@ describe('Trainer', () => {
       if (i >= 350) recent += l / 50;
     }
     expect(recent).toBeLessThan(first - 0.5);
+  });
+
+  it('supports optimizer, activation, and bandit LR modifiers while preserving 5-key checkpoints', () => {
+    for (const optimizer of ['momentum', 'rmsprop', 'adam'] as const) {
+      const t = new Trainer({ seed: 3, optimizer, activation: 'gelu', lrPolicy: 'bandit' });
+      const initial = t.loss;
+      for (let i = 0; i < 40; i++) t.trainStep();
+      const snap = t.snapshot();
+      expect(Number.isFinite(snap.loss)).toBe(true);
+      expect(snap.smoothedLoss).toBeLessThan(initial);
+      expect(Object.keys(t.getWeights()).sort()).toEqual(['C', 'W1', 'W2', 'b1', 'b2']);
+    }
+
+    const linear = new Trainer({ seed: 5, activation: 'linear' });
+    expect(linear.topology().layers[1].label).toMatch(/^LINEAR /);
+    linear.setHyperparameter('activation', 'relu');
+    expect(linear.topology().layers[1].label).toMatch(/^RELU /);
+    linear.setHyperparameter('optimizer', 'adam');
+    linear.setHyperparameter('lrPolicy', 'bandit');
+    expect(linear.getHyperparameters()).toMatchObject({
+      activation: 'relu',
+      optimizer: 'adam',
+      lrPolicy: 'bandit',
+    });
   });
 
   it('accepts custom corpora without spaces and rejects too-short ones', () => {
@@ -331,7 +357,7 @@ describe('SimulationLoop', () => {
 
     expect(seeds).toEqual([17, 18]);
     expect(loop.currentEngine.step).toBe(0);
-    expect(loop.currentEngine.getHyperparameters()).toEqual({ learningRate: 0.4 });
+    expect(loop.currentEngine.getHyperparameters()).toMatchObject({ learningRate: 0.4 });
     expect(loop.isRunning).toBe(false);
   });
 

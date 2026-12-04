@@ -3,7 +3,7 @@ import type {
   HyperparameterValue,
   PointCloudPayload,
 } from '../../telemetry/types';
-import type { AlgorithmEngine, AlgorithmWeights } from '../engine';
+import type { AlgorithmEngine, AlgorithmWeights, BaselinePointCloudConsumer } from '../engine';
 import { Rng } from '../rng';
 
 export interface PcaEngineConfig {
@@ -63,9 +63,14 @@ export const PCA_DESCRIPTOR: AlgorithmDescriptor = {
  * PCA on a deterministic correlated 3D cloud. Each train step applies one
  * maximal off-diagonal Jacobi rotation to the covariance eigensystem.
  */
-export class PcaEngine implements AlgorithmEngine<PcaSnapshot, AlgorithmDescriptor> {
+export class PcaEngine
+  implements AlgorithmEngine<PcaSnapshot, AlgorithmDescriptor>, BaselinePointCloudConsumer
+{
   readonly #config: PcaEngineConfig;
-  readonly #points: Float32Array;
+  #points: Float32Array;
+  #sampleCount: number;
+  #externalLabels: Int32Array | null = null;
+  #externalTokenLabels: readonly string[] | undefined;
   readonly #covariance: Float32Array;
   readonly #matrix: Float32Array;
   readonly #eigenvectors: Float32Array;
@@ -84,13 +89,45 @@ export class PcaEngine implements AlgorithmEngine<PcaSnapshot, AlgorithmDescript
       throw new Error('maxStepAngle must be positive');
     }
     this.#componentCount = this.#config.componentCount;
-    this.#points = new Float32Array(this.#config.sampleCount * 3);
+    this.#sampleCount = this.#config.sampleCount;
+    this.#points = new Float32Array(this.#sampleCount * 3);
     this.#covariance = new Float32Array(9);
     this.#matrix = new Float32Array(9);
     const rng = new Rng(this.#config.seed);
     this.generateCloud(rng);
     this.centerAndMeasureCovariance();
     this.#eigenvectors = misalignedBasis(rng);
+    similarityTransform3(this.#covariance, this.#eigenvectors, this.#matrix);
+  }
+
+  setExternalCloud(
+    positions3D: Float32Array,
+    labels: Int32Array,
+    tokenLabels?: readonly string[],
+  ): void {
+    if (labels.length < 2 || positions3D.length < labels.length * 3) {
+      throw new Error('External cloud requires at least 2 3D points');
+    }
+    this.#sampleCount = labels.length;
+    this.#points = positions3D.slice(0, this.#sampleCount * 3);
+    this.#externalLabels = labels.slice();
+    this.#externalTokenLabels = tokenLabels ? [...tokenLabels] : undefined;
+    this.#covariance.fill(0);
+    this.centerAndMeasureCovariance();
+    similarityTransform3(this.#covariance, this.#eigenvectors, this.#matrix);
+  }
+
+  clearExternalCloud(): void {
+    this.#externalLabels = null;
+    this.#externalTokenLabels = undefined;
+    this.#sampleCount = this.#config.sampleCount;
+    this.#points = new Float32Array(this.#sampleCount * 3);
+    this.#covariance.fill(0);
+    this.#step = 0;
+    const rng = new Rng(this.#config.seed);
+    this.generateCloud(rng);
+    this.centerAndMeasureCovariance();
+    this.#eigenvectors.set(misalignedBasis(rng));
     similarityTransform3(this.#covariance, this.#eigenvectors, this.#matrix);
   }
 
@@ -118,7 +155,7 @@ export class PcaEngine implements AlgorithmEngine<PcaSnapshot, AlgorithmDescript
       const index = order[component];
       eigenvalues[component] = Math.max(this.#matrix[index * 3 + index], 0);
       singularValues[component] =
-        Math.sqrt(eigenvalues[component] * (this.#config.sampleCount - 1));
+        Math.sqrt(eigenvalues[component] * (this.#sampleCount - 1));
       explained[component] = eigenvalues[component] / Math.max(totalVariance, Number.EPSILON);
       for (let row = 0; row < 3; row++) {
         eigenvectors[component * 3 + row] = this.#eigenvectors[row * 3 + index];
@@ -133,9 +170,9 @@ export class PcaEngine implements AlgorithmEngine<PcaSnapshot, AlgorithmDescript
       );
     }
 
-    const projection = new Float32Array(this.#config.sampleCount * this.#componentCount);
+    const projection = new Float32Array(this.#sampleCount * this.#componentCount);
     const reconstruction = new Float32Array(this.#points.length);
-    for (let i = 0; i < this.#config.sampleCount; i++) {
+    for (let i = 0; i < this.#sampleCount; i++) {
       for (let component = 0; component < this.#componentCount; component++) {
         const score =
           this.#points[i * 3] * eigenvectors[component * 3] +
@@ -155,7 +192,8 @@ export class PcaEngine implements AlgorithmEngine<PcaSnapshot, AlgorithmDescript
       kind: 'point-cloud',
       step: this.#step,
       positions,
-      labels: new Int32Array(this.#config.sampleCount),
+      labels: this.#externalLabels ? this.#externalLabels.slice() : new Int32Array(this.#sampleCount),
+      ...(this.#externalTokenLabels ? { pointLabels: [...this.#externalTokenLabels] } : {}),
       eigenvectors,
       eigenvectorLengths,
       projectionTargets: reconstruction.slice(),
@@ -228,7 +266,7 @@ export class PcaEngine implements AlgorithmEngine<PcaSnapshot, AlgorithmDescript
   }
 
   private generateCloud(rng: Rng): void {
-    for (let i = 0; i < this.#config.sampleCount; i++) {
+    for (let i = 0; i < this.#sampleCount; i++) {
       const latent = rng.gaussian();
       const secondary = rng.gaussian() * 0.4;
       const noise = 0.025;
@@ -240,15 +278,15 @@ export class PcaEngine implements AlgorithmEngine<PcaSnapshot, AlgorithmDescript
 
   private centerAndMeasureCovariance(): void {
     const means = new Float32Array(3);
-    for (let i = 0; i < this.#config.sampleCount; i++) {
+    for (let i = 0; i < this.#sampleCount; i++) {
       for (let dimension = 0; dimension < 3; dimension++) {
         means[dimension] += this.#points[i * 3 + dimension];
       }
     }
     for (let dimension = 0; dimension < 3; dimension++) {
-      means[dimension] /= this.#config.sampleCount;
+      means[dimension] /= this.#sampleCount;
     }
-    for (let i = 0; i < this.#config.sampleCount; i++) {
+    for (let i = 0; i < this.#sampleCount; i++) {
       for (let dimension = 0; dimension < 3; dimension++) {
         this.#points[i * 3 + dimension] -= means[dimension];
       }
@@ -259,7 +297,7 @@ export class PcaEngine implements AlgorithmEngine<PcaSnapshot, AlgorithmDescript
         }
       }
     }
-    const divisor = this.#config.sampleCount - 1;
+    const divisor = this.#sampleCount - 1;
     for (let i = 0; i < this.#covariance.length; i++) this.#covariance[i] /= divisor;
   }
 
@@ -327,7 +365,7 @@ export class PcaEngine implements AlgorithmEngine<PcaSnapshot, AlgorithmDescript
     const snapshotVectors = eigenvectors ?? this.sortedEigenvectors();
     let squaredError = 0;
     let total = 0;
-    for (let i = 0; i < this.#config.sampleCount; i++) {
+    for (let i = 0; i < this.#sampleCount; i++) {
       const reconstructed = new Float32Array(3);
       for (let component = 0; component < this.#componentCount; component++) {
         const score =

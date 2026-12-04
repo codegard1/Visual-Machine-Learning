@@ -93,6 +93,7 @@ describe('PointCloudView (isolated)', () => {
         { center: [-1 + shift, 0, -1], axes: [1.4, 0.05, 0.5], colorKey: 'phosphor', rotationY: 0.3 + shift },
         { center: [1 + shift, 0, 1], axes: [1.1, 0.05, 0.7], colorKey: 'amber', rotationY: -0.4 },
       ],
+      pointLabels: ['a', ' '],
     });
 
     assertSceneLifecycle<PointCloudPayload>(
