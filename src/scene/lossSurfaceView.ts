@@ -19,6 +19,7 @@ interface SurfaceScale {
   readonly hMin: number;
   readonly hSpan: number;
   readonly flat: boolean;
+  readonly heightScale: 'linear' | 'log';
 }
 
 interface SurfaceCache {
@@ -28,7 +29,17 @@ interface SurfaceCache {
   readonly xMax: number;
   readonly zMin: number;
   readonly zMax: number;
+  readonly heightScale: 'linear' | 'log';
   readonly heights: Float32Array;
+}
+
+interface HeadAnimationState {
+  readonly id: string;
+  readonly curr: THREE.Vector3;
+  readonly target: THREE.Vector3;
+  readonly group: THREE.Group;
+  readonly dropLine: THREE.Line;
+  readonly dropCoords: Float32Array;
 }
 
 /**
@@ -44,6 +55,8 @@ export class LossSurfaceView implements VisualizationScene<LossSurfacePayload> {
   private readonly trajectoriesGroup = new THREE.Group();
   private readonly headGroup = new THREE.Group();
   private readonly headBrackets: THREE.LineSegments[] = [];
+  private readonly headStates: HeadAnimationState[] = [];
+  private readonly prevPositions = new Map<string, THREE.Vector3>();
   private surfaceCache: SurfaceCache | null = null;
   private scale: SurfaceScale = {
     xMin: -4,
@@ -53,6 +66,7 @@ export class LossSurfaceView implements VisualizationScene<LossSurfacePayload> {
     hMin: 0,
     hSpan: 1,
     flat: true,
+    heightScale: 'linear',
   };
   private elapsed = 0;
 
@@ -73,7 +87,11 @@ export class LossSurfaceView implements VisualizationScene<LossSurfacePayload> {
   }
 
   apply(payload: LossSurfacePayload): void {
-    if (!matchesSurfaceCache(this.surfaceCache, payload)) {
+    const surfaceChanged = !matchesSurfaceCache(this.surfaceCache, payload);
+    if (payload.step === 0 || surfaceChanged) {
+      this.prevPositions.clear();
+    }
+    if (surfaceChanged) {
       this.surfaceCache = snapshotSurfaceCache(payload);
       this.scale = computeScale(payload);
       this.rebuildSurface(payload, this.scale);
@@ -85,6 +103,8 @@ export class LossSurfaceView implements VisualizationScene<LossSurfacePayload> {
     clearGroupChildren(this.trajectoriesGroup);
     clearGroupChildren(this.headGroup);
     this.headBrackets.length = 0;
+    this.headStates.length = 0;
+    this.prevPositions.clear();
   }
 
   update(dt: number): void {
@@ -93,11 +113,38 @@ export class LossSurfaceView implements VisualizationScene<LossSurfacePayload> {
     for (const bracket of this.headBrackets) {
       bracket.scale.setScalar(pulse);
     }
+
+    const alpha = dt >= 0.2 ? 1 : 1 - Math.exp(-18 * Math.max(0, dt));
+    for (const hs of this.headStates) {
+      if (alpha >= 1) {
+        hs.curr.copy(hs.target);
+      } else {
+        hs.curr.lerp(hs.target, alpha);
+      }
+      hs.group.position.copy(hs.curr);
+      hs.dropCoords[0] = hs.curr.x;
+      hs.dropCoords[1] = hs.curr.y;
+      hs.dropCoords[2] = hs.curr.z;
+      hs.dropCoords[3] = hs.curr.x;
+      hs.dropCoords[4] = FLOOR_Y;
+      hs.dropCoords[5] = hs.curr.z;
+      const attr = hs.dropLine.geometry.getAttribute('position') as THREE.BufferAttribute;
+      attr.needsUpdate = true;
+
+      let cached = this.prevPositions.get(hs.id);
+      if (!cached) {
+        cached = new THREE.Vector3();
+        this.prevPositions.set(hs.id, cached);
+      }
+      cached.copy(hs.curr);
+    }
   }
 
   dispose(): void {
     this.surfaceCache = null;
     this.headBrackets.length = 0;
+    this.headStates.length = 0;
+    this.prevPositions.clear();
     disposeObject(this.root);
   }
 
@@ -111,7 +158,8 @@ export class LossSurfaceView implements VisualizationScene<LossSurfacePayload> {
 
   private mapY(rawH: number, scale: SurfaceScale): number {
     if (scale.flat) return HEIGHT_MIN_Y + HEIGHT_SPAN_Y * 0.4;
-    const norm = Math.max(0, Math.min(1, (rawH - scale.hMin) / scale.hSpan));
+    const rawNorm = Math.max(0, Math.min(1, (rawH - scale.hMin) / scale.hSpan));
+    const norm = applyHeightScale(rawNorm, scale.heightScale);
     return HEIGHT_MIN_Y + norm * HEIGHT_SPAN_Y;
   }
 
@@ -131,7 +179,8 @@ export class LossSurfaceView implements VisualizationScene<LossSurfacePayload> {
         const idx = r * cols + c;
         const xWorld = ((c / (cols - 1)) - 0.5) * 2 * WORLD_HALF_EXTENT;
         const rawH = heights[idx];
-        const norm = scale.flat ? 0.4 : Math.max(0, Math.min(1, (rawH - scale.hMin) / scale.hSpan));
+        const rawNorm = scale.flat ? 0.4 : Math.max(0, Math.min(1, (rawH - scale.hMin) / scale.hSpan));
+        const norm = scale.flat ? 0.4 : applyHeightScale(rawNorm, scale.heightScale);
         normHeights[idx] = norm;
 
         vertexPositions[idx * 3] = xWorld;
@@ -260,6 +309,7 @@ export class LossSurfaceView implements VisualizationScene<LossSurfacePayload> {
     clearGroupChildren(this.trajectoriesGroup);
     clearGroupChildren(this.headGroup);
     this.headBrackets.length = 0;
+    this.headStates.length = 0;
 
     for (const traj of payload.trajectories) {
       const pointCount = Math.floor(traj.points.length / 3);
@@ -283,13 +333,21 @@ export class LossSurfaceView implements VisualizationScene<LossSurfacePayload> {
       const hx = lineCoords[lastOffset];
       const hy = lineCoords[lastOffset + 1];
       const hz = lineCoords[lastOffset + 2];
+      const target = new THREE.Vector3(hx, hy, hz);
+      const prev = this.prevPositions.get(traj.id);
+      const curr = prev ? prev.clone() : target.clone();
+      if (!prev) {
+        this.prevPositions.set(traj.id, curr.clone());
+      }
+
+      const itemGroup = new THREE.Group();
+      itemGroup.position.copy(curr);
 
       const headCube = new THREE.Mesh(
         new THREE.BoxGeometry(0.22, 0.22, 0.22),
         new THREE.MeshBasicMaterial({ color }),
       );
-      headCube.position.set(hx, hy, hz);
-      this.headGroup.add(headCube);
+      itemGroup.add(headCube);
 
       const bracketBox = new THREE.BoxGeometry(0.36, 0.36, 0.36);
       const bracketEdges = new THREE.EdgesGeometry(bracketBox);
@@ -298,26 +356,68 @@ export class LossSurfaceView implements VisualizationScene<LossSurfacePayload> {
         bracketEdges,
         new THREE.LineBasicMaterial({ color }),
       );
-      bracket.position.set(hx, hy, hz);
       this.headBrackets.push(bracket);
-      this.headGroup.add(bracket);
+      itemGroup.add(bracket);
 
-      const dropGeom = new THREE.BufferGeometry().setFromPoints([
-        new THREE.Vector3(hx, hy, hz),
-        new THREE.Vector3(hx, FLOOR_Y, hz),
-      ]);
-      this.headGroup.add(
-        new THREE.Line(
-          dropGeom,
-          new THREE.LineBasicMaterial({ color, transparent: true, opacity: 0.55 }),
-        ),
-      );
+      if (traj.velocity && Number.isFinite(traj.velocity[0]) && Number.isFinite(traj.velocity[1])) {
+        const vx = (traj.velocity[0] / scale.xSpan) * 2 * WORLD_HALF_EXTENT;
+        const vz = (traj.velocity[1] / scale.zSpan) * 2 * WORLD_HALF_EXTENT;
+        const vLen = Math.hypot(vx, vz);
+        if (Number.isFinite(vLen) && vLen > 1e-4) {
+          const ux = vx / vLen;
+          const uz = vz / vLen;
+          const arrowLen = Math.max(0.35, Math.min(1.15, vLen * 1.4));
+          const tipX = ux * arrowLen;
+          const tipZ = uz * arrowLen;
+          const wingBack = 0.16;
+          const wingSide = 0.1;
+          const px = -uz;
+          const pz = ux;
+          const arrowVerts = new Float32Array([
+            0, 0.02, 0, tipX, 0.02, tipZ,
+            tipX, 0.02, tipZ, tipX - ux * wingBack + px * wingSide, 0.02, tipZ - uz * wingBack + pz * wingSide,
+            tipX, 0.02, tipZ, tipX - ux * wingBack - px * wingSide, 0.02, tipZ - uz * wingBack - pz * wingSide,
+          ]);
+          const arrowGeom = new THREE.BufferGeometry();
+          arrowGeom.setAttribute('position', new THREE.BufferAttribute(arrowVerts, 3));
+          itemGroup.add(
+            new THREE.LineSegments(arrowGeom, new THREE.LineBasicMaterial({ color })),
+          );
+        }
+      }
 
       const label = createTextSprite(`${traj.label} ${traj.currentLoss.toFixed(2)}`, color, 0.28);
-      label.position.set(hx, hy + 0.42, hz);
-      this.headGroup.add(label);
+      label.position.set(0, 0.42, 0);
+      itemGroup.add(label);
+      this.headGroup.add(itemGroup);
+
+      const dropCoords = new Float32Array([
+        curr.x, curr.y, curr.z,
+        curr.x, FLOOR_Y, curr.z,
+      ]);
+      const dropGeom = new THREE.BufferGeometry();
+      dropGeom.setAttribute('position', new THREE.BufferAttribute(dropCoords, 3));
+      const dropLine = new THREE.Line(
+        dropGeom,
+        new THREE.LineBasicMaterial({ color, transparent: true, opacity: 0.55 }),
+      );
+      this.headGroup.add(dropLine);
+
+      this.headStates.push({
+        id: traj.id,
+        curr,
+        target,
+        group: itemGroup,
+        dropLine,
+        dropCoords,
+      });
     }
   }
+}
+
+function applyHeightScale(norm: number, mode: 'linear' | 'log'): number {
+  if (mode !== 'log') return norm;
+  return Math.log1p(norm * 18) / Math.log1p(18);
 }
 
 function computeScale(payload: LossSurfacePayload): SurfaceScale {
@@ -325,6 +425,7 @@ function computeScale(payload: LossSurfacePayload): SurfaceScale {
   const xSpan = Math.max(Math.abs(payload.xRange[1] - payload.xRange[0]), 1e-6);
   const zMin = payload.zRange[0];
   const zSpan = Math.max(Math.abs(payload.zRange[1] - payload.zRange[0]), 1e-6);
+  const heightScale = payload.heightScale ?? 'linear';
 
   let hMin = Infinity;
   let hMax = -Infinity;
@@ -335,7 +436,7 @@ function computeScale(payload: LossSurfacePayload): SurfaceScale {
     if (h > hMax) hMax = h;
   }
   if (!Number.isFinite(hMin)) {
-    return { xMin, xSpan, zMin, zSpan, hMin: 0, hSpan: 1, flat: true };
+    return { xMin, xSpan, zMin, zSpan, hMin: 0, hSpan: 1, flat: true, heightScale };
   }
   const diff = hMax - hMin;
   return {
@@ -346,14 +447,17 @@ function computeScale(payload: LossSurfacePayload): SurfaceScale {
     hMin,
     hSpan: Math.max(diff, 1e-6),
     flat: diff < 1e-9,
+    heightScale,
   };
 }
 
 function matchesSurfaceCache(cache: SurfaceCache | null, payload: LossSurfacePayload): boolean {
+  const heightScale = payload.heightScale ?? 'linear';
   if (
     !cache ||
     cache.gridWidth !== payload.gridWidth ||
     cache.gridDepth !== payload.gridDepth ||
+    cache.heightScale !== heightScale ||
     !Object.is(cache.xMin, payload.xRange[0]) ||
     !Object.is(cache.xMax, payload.xRange[1]) ||
     !Object.is(cache.zMin, payload.zRange[0]) ||
@@ -376,6 +480,7 @@ function snapshotSurfaceCache(payload: LossSurfacePayload): SurfaceCache {
     xMax: payload.xRange[1],
     zMin: payload.zRange[0],
     zMax: payload.zRange[1],
+    heightScale: payload.heightScale ?? 'linear',
     heights: payload.heights.slice(),
   };
 }

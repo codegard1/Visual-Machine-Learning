@@ -100,4 +100,25 @@ describe('AlgorithmRegistry & leak-free switching (#26)', () => {
     scene.dispose();
     tracker.assertAllDisposed();
   });
+
+  it('configures deliberate Wave 1 pacing and surfaces converged flags on summaries', () => {
+    const registry = new AlgorithmRegistry();
+    const expectedIntervals: Record<string, number> = {
+      'gradient-optimizers': 0.125,
+      'logistic-softmax': 0.125,
+      'kmeans-gmm': 0.5,
+      'pca-svd': 0.25,
+    };
+
+    for (const [id, interval] of Object.entries(expectedIntervals)) {
+      const entry = registry.get(id);
+      expect(entry.defaultStepIntervalSec).toBe(interval);
+      const engine = entry.createEngine(1337, entry.descriptor.defaultHyperparams);
+      const snap0 = engine.snapshot();
+      expect(entry.summarize(snap0, engine).converged).toBe(false);
+      for (let i = 0; i < 60; i++) engine.trainStep();
+      const snapEnd = engine.snapshot();
+      expect(typeof entry.summarize(snapEnd, engine).converged).toBe('boolean');
+    }
+  });
 });

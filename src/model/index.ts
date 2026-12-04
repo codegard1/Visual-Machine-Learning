@@ -1,6 +1,7 @@
 export * from './rng';
 export * from './corpus';
 export * from './charModel';
+export * from './embeddingProjection';
 export * from './engine';
 export * from './simulationLoop';
 export * from './speedScale';

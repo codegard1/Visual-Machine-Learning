@@ -61,4 +61,24 @@ describe('PcaEngine', () => {
     expect(restored.snapshot()).toEqual(source.snapshot());
     expect(() => restored.setHyperparameter('componentCount', 4)).toThrow();
   });
+
+  it('starts from a misaligned basis, converges over multiple damped steps, and emits variance lengths and projection targets', () => {
+    const engine = new PcaEngine({ seed: 9, sampleCount: 120, componentCount: 2 });
+    const snap0 = engine.snapshot();
+    expect(snap0.converged).toBe(false);
+    expect(snap0.eigenvectorLengths).toHaveLength(3);
+    expect(snap0.projectionTargets).toEqual(snap0.reconstruction);
+    expect(snap0.planeNormal).toBeDefined();
+
+    engine.trainStep();
+    expect(engine.snapshot().converged).toBe(false);
+
+    for (let i = 0; i < 24; i++) engine.trainStep();
+    const snap25 = engine.snapshot();
+    expect(snap25.converged).toBe(true);
+    expect(snap25.eigenvectorLengths[0]).toBeGreaterThan(snap25.eigenvectorLengths[1]);
+
+    engine.setHyperparameter('componentCount', 1);
+    expect(engine.snapshot().planeNormal).toBeUndefined();
+  });
 });

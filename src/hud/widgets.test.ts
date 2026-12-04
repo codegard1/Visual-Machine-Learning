@@ -380,6 +380,15 @@ describe('Isolated HUD widgets', () => {
     expect(container.querySelector('[data-field="token"]')?.textContent).toBe('"a"');
     expect(container.querySelector('[data-field="row"]')?.textContent).toBe('2 / 3');
     expect(container.querySelector('[data-field="ctxState"]')?.textContent).toBe('IN CTX');
+    expect(container.querySelector('[data-field="cluster"]')?.textContent).toBe('VOWELS');
+    expect(container.querySelector('[data-field="velocity"]')?.textContent).toBe(
+      Math.hypot(0.012, -0.025, 0.0001).toFixed(4),
+    );
+    const neighborBtns = container.querySelectorAll<HTMLButtonElement>('.embed-neighbor-btn');
+    expect(neighborBtns).toHaveLength(2);
+    const firstNeighborRow = Number(neighborBtns[0].dataset.neighborRow);
+    neighborBtns[0].click();
+    expect(onSelectRow).toHaveBeenLastCalledWith(firstNeighborRow);
     expect(container.querySelector('[data-field="norm"]')?.textContent).toBe(
       Math.sqrt(1.25 * 1.25 + 0.75 * 0.75 + 0.5 * 0.5).toFixed(3),
     );

@@ -325,4 +325,65 @@ describe('NetworkView (isolated)', () => {
     view.dispose();
     tracker.assertAllDisposed();
   });
+
+  it('renders 3D Cluster Manifold mode with backprop velocity, raycast picking, and zero GPU resource growth', () => {
+    const trainer = new Trainer({ seed: 42 });
+    const topo = trainer.topology();
+    const view = new NetworkView(topo);
+    const parent = new THREE.Group();
+    parent.add(view.root);
+
+    view.setOption('manifold', true);
+    view.setStepDuration(2.0);
+    trainer.trainStep();
+    view.apply(trainer.snapshot());
+    view.update(0.1);
+
+    const baselineRes = trackDisposals(view.root).resources;
+    const baselineTexCount = baselineRes.textures.size;
+    const baselineGeomCount = baselineRes.geometries.size;
+
+    // Run multiple staged steps across all phases (including Phase 4 backprop drift)
+    for (let step = 0; step < 3; step++) {
+      trainer.trainStep();
+      view.apply(trainer.snapshot());
+      for (const dt of [0.1, 0.35, 0.35, 0.45, 0.3, 0.25, 0.25]) {
+        view.update(dt);
+        assertFiniteGeometry(view.root);
+      }
+    }
+
+    // Pick a token node directly in 3D manifold space via raycasting its InstancedMesh position
+    const manifoldRoot = view.root.getObjectByName('embedding-manifold')!;
+    expect(manifoldRoot).toBeDefined();
+    expect(manifoldRoot.visible).toBe(true);
+    const tokenMesh = manifoldRoot.children.find(
+      (obj): obj is THREE.InstancedMesh => obj instanceof THREE.InstancedMesh,
+    )!;
+    expect(tokenMesh).toBeDefined();
+    const mat = new THREE.Matrix4();
+    const pos = new THREE.Vector3();
+    tokenMesh.getMatrixAt(1, mat);
+    pos.setFromMatrixPosition(mat);
+
+    const hit = view.pickTarget(
+      new THREE.Ray(new THREE.Vector3(pos.x, pos.y + 1.5, pos.z), new THREE.Vector3(0, -1, 0)),
+    );
+    expect(hit).toEqual({ kind: 'embedding', index: 1 });
+
+    // Toggle manifold off & back on cleanly
+    view.setSelectedTarget({ kind: 'embedding', index: 1 });
+    view.setHoveredTarget({ kind: 'embedding', index: 2 });
+    view.setOption('manifold', false);
+    expect(manifoldRoot.visible).toBe(false);
+    view.setOption('manifold', true);
+    expect(manifoldRoot.visible).toBe(true);
+
+    const finalTracker = trackDisposals(view.root);
+    expect(finalTracker.resources.textures.size).toBe(baselineTexCount);
+    expect(finalTracker.resources.geometries.size).toBe(baselineGeomCount);
+
+    view.dispose();
+    finalTracker.assertAllDisposed();
+  });
 });

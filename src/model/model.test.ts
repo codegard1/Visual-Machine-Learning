@@ -6,6 +6,11 @@ import { Trainer } from './trainer';
 import { TrainingLoop } from './loop';
 import { SimulationLoop } from './simulationLoop';
 import {
+  EmbeddingManifoldProjector,
+  classifyToken,
+  computeNearestNeighbors6D,
+} from './embeddingProjection';
+import {
   SPEED_STOPS,
   findSpeedStopIndex,
   formatSpeedLabel,
@@ -399,5 +404,62 @@ describe('TelemetryStore', () => {
     off();
     store.publish(trainer.snapshot());
     expect(count).toBe(5);
+  });
+});
+
+describe('EmbeddingManifoldProjector', () => {
+  it('projects embeddings into bounded 3D PCA space with continuous signs, velocities, clusters, and KNN', () => {
+    const trainer = new Trainer({ seed: 13 });
+    const projector = new EmbeddingManifoldProjector();
+    const vocab = trainer.vocab.tokens;
+    const E = trainer.config.embedDim;
+
+    expect(classifyToken('e')).toBe('vowels');
+    expect(classifyToken('n')).toBe('consonants');
+    expect(classifyToken(' ')).toBe('delim');
+
+    const snap0 = trainer.snapshot();
+    const p0 = projector.project(snap0.embedding!.table, vocab, E);
+    expect(p0.vocabSize).toBe(vocab.length);
+    expect(p0.maxVelocitySpeed).toBe(0);
+    expect(p0.varianceRatio[0] + p0.varianceRatio[1] + p0.varianceRatio[2]).toBeLessThanOrEqual(
+      1.001,
+    );
+    for (let i = 0; i < p0.positions.length; i++) {
+      expect(Math.abs(p0.positions[i])).toBeLessThanOrEqual(1.001);
+    }
+
+    trainer.trainStep();
+    const snap1 = trainer.snapshot();
+    const p1 = projector.project(
+      snap1.embedding!.table,
+      vocab,
+      E,
+      snap1.embedding!.tableBefore,
+    );
+
+    expect(p1.maxVelocitySpeed).toBeGreaterThan(0);
+    for (let i = 0; i < p1.positions.length; i++) {
+      expect(Number.isFinite(p1.positions[i])).toBe(true);
+      expect(p1.beforePositions[i] + p1.velocities3D[i]).toBeCloseTo(p1.positions[i], 5);
+    }
+
+    // Check cluster ellipsoids have finite centers, positive radii, and orthonormal 3D axes
+    expect(p1.clusters.map((c) => c.label)).toEqual(['VOWELS', 'CONSONANTS', 'DELIM']);
+    for (const c of p1.clusters) {
+      for (const r of c.radii) expect(r).toBeGreaterThan(0);
+      const dot01 =
+        c.axes[0][0] * c.axes[1][0] +
+        c.axes[0][1] * c.axes[1][1] +
+        c.axes[0][2] * c.axes[1][2];
+      expect(Math.abs(dot01)).toBeLessThan(1e-4);
+    }
+
+    // Nearest neighbors exclude self and are sorted ascending by 6D distance
+    const nbrs = computeNearestNeighbors6D(snap1.embedding!.table, vocab.length, E, 0, 3);
+    expect(nbrs).toHaveLength(3);
+    expect(nbrs.every((n) => n.index !== 0)).toBe(true);
+    expect(nbrs[0].distance).toBeLessThanOrEqual(nbrs[1].distance);
+    expect(nbrs[1].distance).toBeLessThanOrEqual(nbrs[2].distance);
   });
 });

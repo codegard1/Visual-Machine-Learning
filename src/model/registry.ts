@@ -89,6 +89,7 @@ export interface AlgorithmTelemetrySummary {
   readonly prediction?: PredictionTelemetry;
   readonly sample?: string;
   readonly series?: readonly AlgorithmSeriesPoint[];
+  readonly converged?: boolean;
 }
 
 export interface SceneApplyOptions {
@@ -179,9 +180,21 @@ function createBuiltInEntries(): readonly AlgorithmEntry[] {
   const optimizers: AlgorithmEntry<OptimizerSnapshot, AlgorithmDescriptor, OptimizerEngine> = {
     descriptor: OPTIMIZER_DESCRIPTOR,
     defaultStepsPerTick: 1,
+    defaultStepIntervalSec: 0.125,
     createEngine: (seed, params) => {
-      const learningRate = numParam(params, 'learningRate');
-      return new OptimizerEngine(learningRate === undefined ? { seed } : { seed, learningRate });
+      const learningRate = numParam(params, 'learningRate') ?? 0.14;
+      const surface = strParam(params, 'surface');
+      return new OptimizerEngine({
+        seed,
+        learningRate,
+        surface:
+          surface === 'ravine' ||
+          surface === 'rosenbrock' ||
+          surface === 'saddle' ||
+          surface === 'polynomial'
+            ? surface
+            : 'ravine',
+      });
     },
     createScene: () => new LossSurfaceView(),
     applySnapshot: (scene, snapshot, options) => {
@@ -227,6 +240,7 @@ function createBuiltInEntries(): readonly AlgorithmEntry[] {
         primaryValue: `${best.label} ${best.currentLoss.toFixed(3)}`,
         secondaryLabel: '|∇|',
         secondaryValue: best.gradNorm.toFixed(3),
+        converged: snapshot.converged,
         series: snapshot.trajectories.map((t) => ({
           id: t.id,
           label: t.label,
@@ -241,11 +255,16 @@ function createBuiltInEntries(): readonly AlgorithmEntry[] {
   const logistic: AlgorithmEntry<LogisticSnapshot, AlgorithmDescriptor, LogisticEngine> = {
     descriptor: LOGISTIC_DESCRIPTOR,
     defaultStepsPerTick: 1,
+    defaultStepIntervalSec: 0.125,
     createEngine: (seed, params) => {
+      const mode = strParam(params, 'mode');
+      const dataset = strParam(params, 'dataset');
       const learningRate = numParam(params, 'learningRate');
       const threshold = numParam(params, 'threshold');
       return new LogisticEngine({
         seed,
+        ...(mode === 'binary' || mode === 'multiclass' ? { mode } : {}),
+        ...(dataset === 'blobs' || dataset === 'moons' ? { dataset } : {}),
         ...(learningRate !== undefined ? { learningRate } : {}),
         ...(threshold !== undefined ? { threshold } : {}),
       });
@@ -261,17 +280,22 @@ function createBuiltInEntries(): readonly AlgorithmEntry[] {
       primaryValue: snapshot.logLoss.toFixed(4),
       secondaryLabel: 'ACCURACY',
       secondaryValue: `${(snapshot.accuracy * 100).toFixed(1)}%`,
+      converged: snapshot.converged,
     }),
   };
 
   const clustering: AlgorithmEntry<ClusteringSnapshot, AlgorithmDescriptor, ClusteringEngine> = {
     descriptor: CLUSTERING_DESCRIPTOR,
     defaultStepsPerTick: 1,
+    defaultStepIntervalSec: 0.5,
     createEngine: (seed, params) => {
+      const algorithm = strParam(params, 'algorithm');
+      const initMode = strParam(params, 'initMode');
       const regularization = numParam(params, 'regularization');
       return new ClusteringEngine({
         seed,
-        algorithm: 'gmm',
+        algorithm: algorithm === 'kmeans' || algorithm === 'gmm' ? algorithm : 'gmm',
+        initMode: initMode === 'kmeans++' || initMode === 'clustered' ? initMode : 'clustered',
         ...(regularization !== undefined ? { regularization } : {}),
       });
     },
@@ -289,6 +313,7 @@ function createBuiltInEntries(): readonly AlgorithmEntry[] {
         primaryValue: (hasLl ? snapshot.logLikelihood : snapshot.inertia).toFixed(3),
         secondaryLabel: 'ENTROPY',
         secondaryValue: snapshot.responsibilityEntropy.toFixed(3),
+        converged: snapshot.converged,
       };
     },
   };
@@ -296,6 +321,7 @@ function createBuiltInEntries(): readonly AlgorithmEntry[] {
   const pca: AlgorithmEntry<PcaSnapshot, AlgorithmDescriptor, PcaEngine> = {
     descriptor: PCA_DESCRIPTOR,
     defaultStepsPerTick: 1,
+    defaultStepIntervalSec: 0.25,
     createEngine: (seed, params) => {
       const componentCount = numParam(params, 'componentCount');
       return new PcaEngine({
@@ -314,6 +340,7 @@ function createBuiltInEntries(): readonly AlgorithmEntry[] {
       primaryValue: snapshot.reconstructionError.toFixed(4),
       secondaryLabel: 'VAR K1',
       secondaryValue: `${((snapshot.explainedVarianceRatio[0] ?? 0) * 100).toFixed(1)}%`,
+      converged: snapshot.converged,
     }),
   };
 

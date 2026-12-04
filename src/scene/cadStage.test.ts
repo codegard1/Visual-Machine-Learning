@@ -41,8 +41,8 @@ describe('CameraRig', () => {
     // Embed preset zooms onto the upstream context/table stage and returns cleanly to iso.
     rig.setPreset('embed');
     rig.update(10);
-    expect(rig.target.x).toBeCloseTo(-4.6, 2);
-    expect(rig.camera.zoom).toBeCloseTo(1.65, 2);
+    expect(rig.target.x).toBeCloseTo(-5.4, 2);
+    expect(rig.camera.zoom).toBeCloseTo(1.55, 2);
     rig.setPreset('iso');
     rig.update(10);
     expect(rig.target.x).toBeCloseTo(0, 2);

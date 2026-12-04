@@ -311,6 +311,7 @@ export class NetworkView implements VisualizationScene<NetworkPayload> {
   setOption<K extends keyof ViewOptions>(key: K, value: ViewOptions[K]): void {
     if (key === 'links') this.setLinksVisible(Boolean(value));
     else if (key === 'pulses') this.setPulsesVisible(Boolean(value));
+    else if (key === 'manifold') this.embeddingStage?.setManifoldMode(Boolean(value));
   }
 
   /** Feed a new telemetry snapshot or NetworkPayload. Cheap: only updates typed arrays/attributes. */

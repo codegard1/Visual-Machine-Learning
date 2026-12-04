@@ -67,15 +67,17 @@ export interface WorkstationHandle {
 }
 
 const VIEWS: readonly ViewPreset[] = ['iso', 'top', 'front', 'side', 'embed'];
-const TOGGLES: readonly (keyof ViewOptions)[] = ['grid', 'links', 'pulses', 'orbit', 'bloom'];
+const TOGGLES: readonly (keyof ViewOptions)[] = ['grid', 'links', 'pulses', 'orbit', 'bloom', 'manifold'];
 const TOGGLE_KEYS: Record<string, keyof ViewOptions> = {
   g: 'grid',
   l: 'links',
   p: 'pulses',
   o: 'orbit',
   b: 'bloom',
+  m: 'manifold',
 };
 const HISTORY_LIMIT = 400;
+const CONVERGED_HOLD_DURATION_SEC = 2.5;
 
 /**
  * Unified Multi-Algorithm Workstation composition root.
@@ -119,6 +121,7 @@ export class WorkstationController {
   private topkRows: { label: HTMLElement; bar: HTMLElement; value: HTMLElement }[] = [];
   private readonly playBtn: HTMLButtonElement;
   private readonly compareBtn: HTMLButtonElement;
+  private readonly loopBtn: HTMLButtonElement;
   private readonly inspectRowEl: HTMLElement;
   private readonly speedInput: HTMLInputElement;
   private readonly speedOutEl: HTMLElement;
@@ -133,6 +136,8 @@ export class WorkstationController {
   private readonly seriesHistories = new Map<string, number[]>();
   private readonly enabledSeries = new Set<string>();
   private compareMode = false;
+  private autoLoop = true;
+  private convergedHoldSec = 0;
   private latestSnapshot: unknown = null;
   private latestSummary: AlgorithmTelemetrySummary | null = null;
   private pinnedBaseline: {
@@ -234,6 +239,7 @@ export class WorkstationController {
       <div class="row toggles">
         ${TOGGLES.map((t) => `<button type="button" data-toggle="${t}">${t.toUpperCase()}</button>`).join('')}
         <button type="button" data-action="compare">COMPARE</button>
+        <button type="button" data-action="loop">LOOP</button>
       </div>
       <div class="row inspect-row" data-inspect-row="true">
         <span class="inspect-label">INSPECT</span>
@@ -241,7 +247,7 @@ export class WorkstationController {
         <button type="button" data-inspect="hidden">TANH 24</button>
         <button type="button" data-inspect="output">SOFTMAX 27</button>
       </div>
-      <div class="keys">SPACE run/halt · . step · R reset · 1-5 view · G L P O B C toggles · drag/wheel camera</div>
+      <div class="keys">SPACE run/halt · . step · R reset · 1-5 view · G L P O B M C U toggles · drag/wheel camera</div>
     `;
 
     const inspectorRoot = document.createElement('section');
@@ -263,6 +269,7 @@ export class WorkstationController {
     this.topkListEl = this.query<HTMLOListElement>(this.softmaxPanelEl, '.topk');
     this.playBtn = this.query<HTMLButtonElement>(this.controlsEl, '[data-action="play"]');
     this.compareBtn = this.query<HTMLButtonElement>(this.controlsEl, '[data-action="compare"]');
+    this.loopBtn = this.query<HTMLButtonElement>(this.controlsEl, '[data-action="loop"]');
     this.inspectRowEl = this.query<HTMLElement>(this.controlsEl, '[data-inspect-row="true"]');
     this.speedInput = this.query<HTMLInputElement>(this.controlsEl, '[data-input="speed"]');
     this.speedOutEl = this.query<HTMLElement>(this.controlsEl, '[data-field="speedOut"]');
@@ -403,11 +410,13 @@ export class WorkstationController {
       this.persistence.notifyResumed();
       this.simulation.play();
     } else {
+      this.convergedHoldSec = 0;
       this.simulation.pause();
     }
   }
 
   stepOnce(): void {
+    this.convergedHoldSec = 0;
     this.persistence.notifyResumed();
     this.scene.triggerStagedStep(3.0);
     this.simulation.stepOnce();
@@ -416,6 +425,7 @@ export class WorkstationController {
   }
 
   reset(): void {
+    this.convergedHoldSec = 0;
     this.simulation.reset();
     this.persistence.notifyReset();
     this.scene.update(0.25);
@@ -441,6 +451,12 @@ export class WorkstationController {
     this.compareMode = enabled;
     this.syncControlButtons();
     this.renderComparison();
+  }
+
+  setAutoLoop(enabled: boolean): void {
+    this.autoLoop = enabled;
+    if (!enabled) this.convergedHoldSec = 0;
+    this.syncControlButtons();
   }
 
   dispose(): void {
@@ -501,6 +517,7 @@ export class WorkstationController {
     this.selectedCkptB = null;
     this.latestSnapshot = null;
     this.latestSummary = null;
+    this.convergedHoldSec = 0;
     this.rateSample = null;
     this.stepsPerSecond = 0;
 
@@ -555,12 +572,25 @@ export class WorkstationController {
   }
 
   private handleHyperparamChange(key: string, value: HyperparameterValue): void {
+    const prevStep = this.simulation.currentEngine.step;
     this.simulation.setHyperparameter(key, value);
+    const engine = this.simulation.currentEngine;
+    const structuralReset = engine.step === 0 && prevStep > 0;
+    if (structuralReset) {
+      this.lossHistory.length = 0;
+      this.seriesHistories.clear();
+      this.enabledSeries.clear();
+      this.pinnedBaseline = null;
+      this.selectedCkptA = null;
+      this.selectedCkptB = null;
+      this.convergedHoldSec = 0;
+      this.scene.clearTransient();
+    }
     this.syncHyperparamForm();
-    if (!this.simulation.isRunning) {
-      const snap = this.simulation.currentEngine.snapshot();
+    if (!this.simulation.isRunning || structuralReset) {
+      const snap = engine.snapshot();
       this.handleSnapshot(snap);
-      this.scene.update(0.1);
+      this.scene.update(0.25);
       this.scene.render();
     }
   }
@@ -656,6 +686,7 @@ export class WorkstationController {
     this.softmaxInspector.render(telemetryState);
 
     this.renderComparison();
+    this.updateStateBadge(this.simulation?.isRunning ?? false);
     this.persistence.onLiveSnapshot({ step: summary.step });
   }
 
@@ -761,8 +792,7 @@ export class WorkstationController {
     this.scene.setStepInterval(stepIntervalSec);
     this.playBtn.textContent = running ? 'HALT' : 'RUN';
     this.playBtn.classList.toggle('active', running);
-    this.setField('state', running ? 'RUNNING' : 'HALTED');
-    this.fieldEls.get('state')?.classList.toggle('live', running);
+    this.updateStateBadge(running);
     if (document.activeElement !== this.speedInput) {
       this.speedInput.value = String(findSpeedStopIndex(stepsPerTick, stepIntervalSec));
     }
@@ -927,6 +957,24 @@ export class WorkstationController {
     return bestIdx;
   }
 
+  private updateStateBadge(running: boolean): void {
+    const stateEl = this.fieldEls.get('state');
+    const converged = Boolean(running && this.latestSummary?.converged);
+    if (converged) {
+      this.setField('state', 'CONVERGED');
+      stateEl?.classList.remove('live');
+      stateEl?.classList.add('converged');
+    } else if (running) {
+      this.setField('state', 'RUNNING');
+      stateEl?.classList.add('live');
+      stateEl?.classList.remove('converged');
+    } else {
+      this.convergedHoldSec = 0;
+      this.setField('state', 'HALTED');
+      stateEl?.classList.remove('live', 'converged');
+    }
+  }
+
   private syncControlButtons(): void {
     this.controlsEl.querySelectorAll<HTMLButtonElement>('[data-view]').forEach((btn) => {
       btn.classList.toggle('active', btn.dataset.view === this.activeView);
@@ -939,6 +987,7 @@ export class WorkstationController {
       btn.classList.toggle('active', btn.dataset.inspect === this.activeInspection?.kind);
     });
     this.compareBtn.classList.toggle('active', this.compareMode);
+    this.loopBtn.classList.toggle('active', this.autoLoop);
   }
 
   private setField(field: string, text: string): void {
@@ -957,6 +1006,17 @@ export class WorkstationController {
     const dt = Math.min(0.1, Math.max(0, (now - this.lastFrameTime) / 1000));
     this.lastFrameTime = now;
     this.simulation.tick(dt);
+    if (this.simulation.isRunning && this.autoLoop && this.latestSummary?.converged) {
+      this.convergedHoldSec += dt;
+      if (this.convergedHoldSec >= CONVERGED_HOLD_DURATION_SEC) {
+        this.convergedHoldSec = 0;
+        this.simulation.reset();
+        this.persistence.notifyReset();
+        this.simulation.play();
+      }
+    } else {
+      this.convergedHoldSec = 0;
+    }
     this.scene.update(dt);
     this.scene.render();
     this.rafId = requestAnimationFrame(this.onFrame);
@@ -971,6 +1031,7 @@ export class WorkstationController {
     else if (action === 'step') this.stepOnce();
     else if (action === 'reset') this.reset();
     else if (action === 'compare') this.setCompareMode(!this.compareMode);
+    else if (action === 'loop') this.setAutoLoop(!this.autoLoop);
     else if (
       inspect === 'embedding' ||
       inspect === 'hidden' ||
@@ -1020,6 +1081,8 @@ export class WorkstationController {
       this.reset();
     } else if (key === 'c') {
       this.setCompareMode(!this.compareMode);
+    } else if (key === 'u') {
+      this.setAutoLoop(!this.autoLoop);
     } else if (/^[1-5]$/.test(key)) {
       this.setView(VIEWS[Number(key) - 1]);
     } else if (Object.hasOwn(TOGGLE_KEYS, key)) {

@@ -18,7 +18,7 @@ const PRESETS: Record<ViewPreset, PresetSpec> = {
   top: { azimuth: 0, elevation: 89.5 * DEG, target: [0, 1, 0], zoom: 1 },
   front: { azimuth: 0, elevation: 0, target: [0, 1, 0], zoom: 1 },
   side: { azimuth: 90 * DEG, elevation: 0, target: [0, 1, 0], zoom: 1 },
-  embed: { azimuth: 42 * DEG, elevation: 28 * DEG, target: [-4.6, 1.4, 1.0], zoom: 1.65 },
+  embed: { azimuth: 38 * DEG, elevation: 26 * DEG, target: [-5.4, 1.75, 0.2], zoom: 1.55 },
 };
 
 const DISTANCE = 60;

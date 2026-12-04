@@ -168,6 +168,9 @@ h3 {
   color: var(--amber);
   animation: blink 1s steps(2, start) infinite;
 }
+.metrics dd.converged {
+  color: var(--amber);
+}
 .sparkline {
   display: block;
   width: 100%;
@@ -797,6 +800,60 @@ pre {
 .embed-nav {
   display: flex;
   gap: 6px;
+}
+.embed-manifold-meta {
+  border-top: 1px dashed var(--dim);
+  padding-top: 6px;
+  margin-bottom: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  font-size: 10px;
+}
+.embed-manifold-row,
+.embed-manifold-neighbors {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+.embed-manifold-row > span,
+.embed-manifold-neighbors > span:first-child {
+  color: var(--line);
+  font-size: 9px;
+  letter-spacing: 0.08em;
+}
+.embed-manifold-row code {
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+}
+.embed-manifold-row code.is-vowels {
+  color: var(--cyan);
+}
+.embed-manifold-row code.is-consonants {
+  color: var(--phosphor);
+}
+.embed-manifold-row code.is-delim {
+  color: var(--amber);
+}
+.embed-neighbor-list {
+  display: flex;
+  gap: 4px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+.embed-neighbor-btn {
+  font: inherit;
+  font-size: 10px;
+  color: var(--cyan);
+  background: rgba(75, 232, 255, 0.08);
+  border: 1px solid var(--dim);
+  padding: 1px 5px;
+  cursor: pointer;
+}
+.embed-neighbor-btn:hover {
+  border-color: var(--cyan);
+  background: rgba(75, 232, 255, 0.18);
 }
 .embed-nav button {
   flex: 1;
