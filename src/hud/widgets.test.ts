@@ -6,7 +6,9 @@ import { EmbeddingInspector } from './embeddingInspector';
 import { ComparisonPanel, computeWeightDistance } from './comparisonPanel';
 import { HyperparamForm } from './hyperparamForm';
 import { RunScrubber } from './runScrubber';
+import { SoftmaxInspector } from './softmaxInspector';
 import { Sparkline } from './sparkline';
+import { TanhInspector } from './tanhInspector';
 
 const SAMPLE_ALGORITHMS: readonly AlgorithmDescriptor[] = [
   {
@@ -479,6 +481,234 @@ describe('Isolated HUD widgets', () => {
     expect(onClearBaseline).toHaveBeenCalledTimes(1);
 
     panel.dispose();
+    expect(container.children).toHaveLength(0);
+  });
+
+  it('TanhInspector renders curve, derivative, slot breakdown, drivers, cross-links, and navigation', () => {
+    const container = document.createElement('section');
+    document.body.appendChild(container);
+    const onSelectUnit = vi.fn();
+    const onSelectEmbeddingRow = vi.fn();
+    const inspector = new TanhInspector(container, { onSelectUnit, onSelectEmbeddingRow });
+
+    expect(container.hidden).toBe(true);
+
+    const state: TelemetryState = {
+      topology: {
+        vocab: [' ', 'a', 'b'],
+        layers: [
+          { id: 'embed', label: 'EMBED 2x2', size: 4, kind: 'input', rows: 2, cols: 2 },
+          { id: 'hidden', label: 'TANH 3', size: 3, kind: 'hidden' },
+          { id: 'output', label: 'SOFTMAX 3', size: 3, kind: 'output' },
+        ],
+        connections: [
+          { id: 'W1', fromLayer: 'embed', toLayer: 'hidden', rows: 4, cols: 3 },
+          { id: 'W2', fromLayer: 'hidden', toLayer: 'output', rows: 3, cols: 3 },
+        ],
+        embedding: { layerId: 'embed', contextSize: 2, embedDim: 2, vocabSize: 3 },
+      },
+      latest: {
+        step: 5,
+        loss: 0.9,
+        smoothedLoss: 1.0,
+        learningRate: 0.2,
+        batchSize: 8,
+        layers: [
+          { id: 'embed', activations: new Float32Array([1.0, -0.5, 0.5, 2.0]) },
+          {
+            id: 'hidden',
+            activations: new Float32Array([0.1, Math.tanh(2.5), -0.3]),
+          },
+          { id: 'output', activations: new Float32Array([0.2, 0.5, 0.3]) },
+        ],
+        weights: [
+          {
+            id: 'W1',
+            values: new Float32Array([
+              0, 0.8, 0,
+              0, -0.4, 0,
+              0, 1.0, 0,
+              0, 0.4, 0,
+            ]),
+            meanAbs: 0.3,
+            maxAbs: 1.0,
+          },
+          { id: 'W2', values: new Float32Array(9), meanAbs: 0, maxAbs: 0 },
+        ],
+        prediction: { context: 'ab', target: ' ', targetProbability: 0.2, topK: [] },
+        sample: 'ab',
+        embedding: {
+          contextIndices: [1, 2],
+          table: new Float32Array(6),
+          maxAbs: 1,
+          snippet: 'ab',
+          snippetContextStart: 0,
+          snippetContextLength: 2,
+        },
+        layerMath: {
+          hiddenPreAct: new Float32Array([0.1, 2.5, -0.31]),
+          hiddenBias: new Float32Array([0, 0.2, 0]),
+          logits: new Float32Array([0, 1, 0.5]),
+          outputBias: new Float32Array(3),
+          logitMax: 1,
+          expSum: 3.37,
+          targetIndex: 0,
+        },
+      },
+      status: { running: false, learningRate: 0.2, stepsPerTick: 1, stepIntervalSec: 0 },
+      lossHistory: [0.9],
+    };
+
+    inspector.render(state);
+    inspector.setSelectedUnit(1);
+
+    expect(container.hidden).toBe(false);
+    expect(container.querySelector('[data-field="unit"]')?.textContent).toBe('h01 · 2/3');
+    expect(container.querySelector('[data-field="preAct"]')?.textContent).toBe('+2.500');
+    const expectedH = Math.tanh(2.5);
+    expect(container.querySelector('[data-field="act"]')?.textContent).toBe(`+${expectedH.toFixed(3)}`);
+    expect(container.querySelector('[data-field="deriv"]')?.textContent).toBe(
+      (1 - expectedH * expectedH).toFixed(3),
+    );
+    expect(container.querySelector('[data-svg="regime"]')?.textContent).toContain('SATURATED');
+    expect(container.querySelector('[data-svg="dot"]')?.getAttribute('cx')).toBeTruthy();
+    expect(container.querySelector('[data-svg="tangent"]')?.getAttribute('x1')).toBeTruthy();
+
+    // Context slot click jumps to embedding row
+    container.querySelector<HTMLButtonElement>('[data-embed-row="1"]')?.click();
+    expect(onSelectEmbeddingRow).toHaveBeenCalledWith(1);
+
+    // Top driver is t-1:d1 (2.0 * 0.4 = +0.800) or t-2:d0 (1.0 * 0.8 = +0.800)
+    const drivers = container.querySelectorAll('[data-list="drivers"] li');
+    expect(drivers).toHaveLength(4);
+
+    // NEXT wraps 1 -> 2, PREV wraps 0 -> 2
+    container.querySelector<HTMLButtonElement>('[data-step="1"]')?.click();
+    expect(onSelectUnit).toHaveBeenLastCalledWith(2);
+    inspector.setSelectedUnit(0);
+    container.querySelector<HTMLButtonElement>('[data-step="-1"]')?.click();
+    expect(onSelectUnit).toHaveBeenLastCalledWith(2);
+
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+    expect(onSelectUnit).toHaveBeenLastCalledWith(null);
+    container.querySelector<HTMLButtonElement>('[data-action="close"]')?.click();
+    expect(onSelectUnit).toHaveBeenLastCalledWith(null);
+
+    inspector.dispose();
+    expect(container.children).toHaveLength(0);
+  });
+
+  it('SoftmaxInspector renders logit->exp->grad pipeline, clickable SVG bars, hidden drivers, and navigation', () => {
+    const container = document.createElement('section');
+    document.body.appendChild(container);
+    const onSelectToken = vi.fn();
+    const onSelectHiddenUnit = vi.fn();
+    const inspector = new SoftmaxInspector(container, { onSelectToken, onSelectHiddenUnit });
+
+    expect(container.hidden).toBe(true);
+
+    const logits = new Float32Array([1.2, 0.2, -0.5]);
+    const logitMax = 1.2;
+    const exp0 = Math.exp(1.2 - logitMax);
+    const exp1 = Math.exp(0.2 - logitMax);
+    const exp2 = Math.exp(-0.5 - logitMax);
+    const expSum = exp0 + exp1 + exp2;
+    const probs = new Float32Array([exp0 / expSum, exp1 / expSum, exp2 / expSum]);
+
+    const state: TelemetryState = {
+      topology: {
+        vocab: [' ', 'a', 'b'],
+        layers: [
+          { id: 'embed', label: 'EMBED 2x2', size: 4, kind: 'input', rows: 2, cols: 2 },
+          { id: 'hidden', label: 'TANH 2', size: 2, kind: 'hidden' },
+          { id: 'output', label: 'SOFTMAX 3', size: 3, kind: 'output' },
+        ],
+        connections: [
+          { id: 'W1', fromLayer: 'embed', toLayer: 'hidden', rows: 4, cols: 2 },
+          { id: 'W2', fromLayer: 'hidden', toLayer: 'output', rows: 2, cols: 3 },
+        ],
+      },
+      latest: {
+        step: 6,
+        loss: 0.7,
+        smoothedLoss: 0.8,
+        learningRate: 0.2,
+        batchSize: 8,
+        layers: [
+          { id: 'embed', activations: new Float32Array(4) },
+          { id: 'hidden', activations: new Float32Array([0.8, -0.5]) },
+          { id: 'output', activations: probs },
+        ],
+        weights: [
+          { id: 'W1', values: new Float32Array(8), meanAbs: 0, maxAbs: 0 },
+          {
+            id: 'W2',
+            values: new Float32Array([
+              1.0, 0.2, -0.5,
+              -0.4, 0.3, 0.1,
+            ]),
+            meanAbs: 0.4,
+            maxAbs: 1.0,
+          },
+        ],
+        prediction: { context: 'ab', target: 'a', targetProbability: probs[1], topK: [] },
+        sample: 'ab',
+        layerMath: {
+          hiddenPreAct: new Float32Array([1.1, -0.55]),
+          hiddenBias: new Float32Array(2),
+          logits,
+          outputBias: new Float32Array([0.2, 0.19, -0.05]),
+          logitMax,
+          expSum,
+          targetIndex: 1,
+        },
+      },
+      status: { running: false, learningRate: 0.2, stepsPerTick: 1, stepIntervalSec: 0 },
+      lossHistory: [0.7],
+    };
+
+    inspector.render(state);
+    inspector.setSelectedToken(1); // target token 'a', rank #2
+
+    expect(container.hidden).toBe(false);
+    expect(container.querySelector('[data-field="token"]')?.textContent).toBe('"a"');
+    expect(container.querySelector('[data-field="rank"]')?.textContent).toBe('#2 / 3');
+    expect(container.querySelector('[data-field="role"]')?.textContent).toBe('TARGET');
+    expect(container.querySelector('[data-field="logit"]')?.textContent).toBe('+0.200');
+    expect(container.querySelector('[data-field="gradDir"]')?.textContent).toContain('PUSH');
+    expect(container.querySelector('[data-field="grad"]')?.textContent).toBe(
+      (probs[1] - 1).toFixed(3),
+    );
+
+    // Click SVG bar for token 0 (' ')
+    const bars = container.querySelectorAll<SVGRectElement>('.dist-bar');
+    expect(bars).toHaveLength(3);
+    bars[0].dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    expect(onSelectToken).toHaveBeenLastCalledWith(0);
+
+    // Switch to non-target token 0 (' ')
+    inspector.setSelectedToken(0);
+    expect(container.querySelector('[data-field="token"]')?.textContent).toBe('"␣"');
+    expect(container.querySelector('[data-field="role"]')?.textContent).toBe('OTHER');
+    expect(container.querySelector('[data-field="gradDir"]')?.textContent).toContain('SUPPRESS');
+
+    // Click hidden driver row h00
+    container.querySelector<HTMLButtonElement>('[data-hidden-unit="0"]')?.click();
+    expect(onSelectHiddenUnit).toHaveBeenCalledWith(0);
+
+    // PREV wraps 0 -> 2, NEXT wraps 2 -> 0
+    container.querySelector<HTMLButtonElement>('[data-step="-1"]')?.click();
+    expect(onSelectToken).toHaveBeenLastCalledWith(2);
+    inspector.setSelectedToken(2);
+    container.querySelector<HTMLButtonElement>('[data-step="1"]')?.click();
+    expect(onSelectToken).toHaveBeenLastCalledWith(0);
+
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+    expect(onSelectToken).toHaveBeenLastCalledWith(null);
+    container.querySelector<HTMLButtonElement>('[data-action="close"]')?.click();
+    expect(onSelectToken).toHaveBeenLastCalledWith(null);
+
+    inspector.dispose();
     expect(container.children).toHaveLength(0);
   });
 });

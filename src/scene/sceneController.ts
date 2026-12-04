@@ -1,5 +1,9 @@
 import * as THREE from 'three';
-import type { NetworkTopology, TrainingSnapshot } from '../telemetry/types';
+import type {
+  NetworkInspectionTarget,
+  NetworkTopology,
+  TrainingSnapshot,
+} from '../telemetry/types';
 import { CameraRig, type ViewPreset } from './cameraRig';
 import { createCadGrid } from './cadGrid';
 import { disposeObject } from './dispose';
@@ -56,8 +60,8 @@ export class SceneController {
   } | null = null;
   private readonly raycaster = new THREE.Raycaster();
   private readonly pointerNdc = new THREE.Vector2();
-  private selectedEmbeddingRow: number | null = null;
-  private onEmbeddingRowSelect: ((row: number | null) => void) | null = null;
+  private selectedTarget: NetworkInspectionTarget | null = null;
+  private onInspectTargetSelect: ((target: NetworkInspectionTarget | null) => void) | null = null;
 
   constructor(container: HTMLElement) {
     this.container = container;
@@ -92,9 +96,9 @@ export class SceneController {
     }
     this.mounted = view;
     this.network = view instanceof NetworkView ? view : null;
-    if (this.selectedEmbeddingRow !== null) {
-      this.selectedEmbeddingRow = null;
-      this.onEmbeddingRowSelect?.(null);
+    if (this.selectedTarget !== null) {
+      this.selectedTarget = null;
+      this.onInspectTargetSelect?.(null);
     }
     if (view) {
       view.setOption?.('links', this.options.links);
@@ -125,13 +129,25 @@ export class SceneController {
     this.network?.requestStagedStep(durationSec);
   }
 
+  setOnInspectTargetSelect(listener: ((target: NetworkInspectionTarget | null) => void) | null): void {
+    this.onInspectTargetSelect = listener;
+  }
+
+  setSelectedTarget(target: NetworkInspectionTarget | null): void {
+    this.selectedTarget = target;
+    this.network?.setSelectedTarget(target);
+  }
+
   setOnEmbeddingRowSelect(listener: ((row: number | null) => void) | null): void {
-    this.onEmbeddingRowSelect = listener;
+    this.setOnInspectTargetSelect(
+      listener
+        ? (target) => listener(target?.kind === 'embedding' ? target.index : null)
+        : null,
+    );
   }
 
   setSelectedEmbeddingRow(row: number | null): void {
-    this.selectedEmbeddingRow = row;
-    this.network?.setSelectedEmbeddingRow(row);
+    this.setSelectedTarget(row !== null ? { kind: 'embedding', index: row } : null);
   }
 
   setView(preset: ViewPreset): void {
@@ -220,7 +236,7 @@ export class SceneController {
     this.postProcessor?.setSize(w, h, this.renderer.getPixelRatio());
   }
 
-  private pickEmbeddingRowAtClient(clientX: number, clientY: number): number | null {
+  private pickTargetAtClient(clientX: number, clientY: number): NetworkInspectionTarget | null {
     if (!this.network) return null;
     const rect = this.renderer.domElement.getBoundingClientRect();
     if (rect.width <= 0 || rect.height <= 0) return null;
@@ -229,7 +245,7 @@ export class SceneController {
       -((clientY - rect.top) / rect.height) * 2 + 1,
     );
     this.raycaster.setFromCamera(this.pointerNdc, this.rig.camera);
-    return this.network.pickEmbeddingRow(this.raycaster.ray);
+    return this.network.pickTarget(this.raycaster.ray);
   }
 
   private readonly onPointerDown = (e: PointerEvent): void => {
@@ -261,8 +277,8 @@ export class SceneController {
       return;
     }
     if (this.dragging) return;
-    const hit = this.pickEmbeddingRowAtClient(e.clientX, e.clientY);
-    this.network?.setHoveredEmbeddingRow(hit);
+    const hit = this.pickTargetAtClient(e.clientX, e.clientY);
+    this.network?.setHoveredTarget(hit);
     this.renderer.domElement.style.cursor = hit !== null ? 'pointer' : '';
   };
 
@@ -271,16 +287,27 @@ export class SceneController {
     const wasClick = !this.dragging.moved && e.type === 'pointerup';
     this.dragging = null;
     if (!wasClick) return;
-    const hit = this.pickEmbeddingRowAtClient(e.clientX, e.clientY);
-    const next = hit !== null ? (hit === this.selectedEmbeddingRow ? null : hit) : null;
-    if (next !== this.selectedEmbeddingRow) {
-      this.setSelectedEmbeddingRow(next);
-      this.onEmbeddingRowSelect?.(next);
+    const hit = this.pickTargetAtClient(e.clientX, e.clientY);
+    const same =
+      hit !== null &&
+      this.selectedTarget !== null &&
+      hit.kind === this.selectedTarget.kind &&
+      hit.index === this.selectedTarget.index;
+    const next = hit !== null ? (same ? null : hit) : null;
+    const unchanged =
+      (next === null && this.selectedTarget === null) ||
+      (next !== null &&
+        this.selectedTarget !== null &&
+        next.kind === this.selectedTarget.kind &&
+        next.index === this.selectedTarget.index);
+    if (!unchanged) {
+      this.setSelectedTarget(next);
+      this.onInspectTargetSelect?.(next);
     }
   };
 
   private readonly onPointerLeave = (): void => {
-    this.network?.setHoveredEmbeddingRow(null);
+    this.network?.setHoveredTarget(null);
     this.renderer.domElement.style.cursor = '';
   };
 

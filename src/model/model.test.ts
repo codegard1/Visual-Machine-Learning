@@ -121,6 +121,36 @@ describe('Trainer', () => {
       snippet.slice(snippetContextStart, snippetContextStart + snippetContextLength),
     ).toBe(snap.prediction.context);
 
+    // Exact forward-pass layerMath telemetry identities
+    expect(snap.layerMath).toBeDefined();
+    const math = snap.layerMath!;
+    const H = trainer.config.hiddenSize;
+    const V = trainer.vocab.size;
+    expect(math.hiddenPreAct).toHaveLength(H);
+    expect(math.hiddenBias).toHaveLength(H);
+    expect(math.logits).toHaveLength(V);
+    expect(math.outputBias).toHaveLength(V);
+    expect(topo.vocab[math.targetIndex]).toBe(snap.prediction.target);
+
+    const x = snap.layers[0].activations;
+    const h = snap.layers[1].activations;
+    const probs = snap.layers[2].activations;
+    const W1 = snap.weights.find((w) => w.id === 'W1')!.values;
+    const W2 = snap.weights.find((w) => w.id === 'W2')!.values;
+    for (let j = 0; j < H; j++) {
+      let z1 = math.hiddenBias[j];
+      for (let i = 0; i < x.length; i++) z1 += x[i] * W1[i * H + j];
+      expect(math.hiddenPreAct[j]).toBeCloseTo(z1, 5);
+      expect(h[j]).toBeCloseTo(Math.tanh(math.hiddenPreAct[j]), 5);
+    }
+    for (let k = 0; k < V; k++) {
+      let z2 = math.outputBias[k];
+      for (let j = 0; j < H; j++) z2 += h[j] * W2[j * V + k];
+      expect(math.logits[k]).toBeCloseTo(z2, 5);
+      const expectedProb = Math.exp(math.logits[k] - math.logitMax) / math.expSum;
+      expect(probs[k]).toBeCloseTo(expectedProb, 5);
+    }
+
     // Checkpoint restore clears transient step delta
     trainer.restoreCheckpoint({
       step: 1,

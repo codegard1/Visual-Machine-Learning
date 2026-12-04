@@ -378,7 +378,7 @@ export class EmbeddingStage {
     }
   }
 
-  pickRow(ray: THREE.Ray): number | null {
+  pickRowWithDistance(ray: THREE.Ray): { row: number; distance: number } | null {
     if (this.desc.vocabSize <= 0) return null;
     if (!ray.intersectPlane(this.pickPlane, this.pickHit)) return null;
     const { x: hx, z: hz } = this.pickHit;
@@ -391,7 +391,14 @@ export class EmbeddingStage {
       return null;
     }
     const row = Math.floor(((hx - TABLE_MIN_X) / TABLE_LENGTH) * this.desc.vocabSize);
-    return Math.max(0, Math.min(this.desc.vocabSize - 1, row));
+    return {
+      row: Math.max(0, Math.min(this.desc.vocabSize - 1, row)),
+      distance: ray.origin.distanceTo(this.pickHit),
+    };
+  }
+
+  pickRow(ray: THREE.Ray): number | null {
+    return this.pickRowWithDistance(ray)?.row ?? null;
   }
 
   setSelectedRow(row: number | null): void {

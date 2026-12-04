@@ -104,6 +104,28 @@ export interface EmbeddingTelemetry {
   readonly snippetContextLength: number;
 }
 
+export interface LayerMathTelemetry {
+  /** Pre-activation z1 = x·W1 + b1 before tanh (length H). */
+  readonly hiddenPreAct: Float32Array;
+  /** Hidden layer bias b1 (length H). */
+  readonly hiddenBias: Float32Array;
+  /** Raw pre-softmax logits z2 = h·W2 + b2 (length V). */
+  readonly logits: Float32Array;
+  /** Output layer bias b2 (length V). */
+  readonly outputBias: Float32Array;
+  /** Max logit subtracted for numerical stability in exp(z - logitMax). */
+  readonly logitMax: number;
+  /** Partition sum Z = Σ exp(z_k - logitMax). */
+  readonly expSum: number;
+  /** Ground-truth target token index in `topology.vocab`. */
+  readonly targetIndex: number;
+}
+
+export type NetworkInspectionTarget =
+  | { readonly kind: 'embedding'; readonly index: number }
+  | { readonly kind: 'hidden'; readonly index: number }
+  | { readonly kind: 'output'; readonly index: number };
+
 /** Everything a consumer needs to render one training step. */
 export interface TrainingSnapshot {
   readonly step: number;
@@ -120,6 +142,8 @@ export interface TrainingSnapshot {
   readonly sample: string;
   /** Optional embedding lookup state for the upstream context pipeline. */
   readonly embedding?: EmbeddingTelemetry;
+  /** Optional exact pre-activation, bias, and logit telemetry for math fixture inspectors. */
+  readonly layerMath?: LayerMathTelemetry;
 }
 
 /** Run-state of the training loop, mirrored to the HUD. */

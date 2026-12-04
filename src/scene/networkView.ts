@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import type {
   ConnectionDescriptor,
   LayerDescriptor,
+  NetworkInspectionTarget,
   NetworkPayload,
   NetworkTopology,
   TrainingSnapshot,
@@ -67,6 +68,12 @@ export class NetworkView implements VisualizationScene<NetworkPayload> {
   private readonly linksGroup = new THREE.Group();
   private readonly targetMarker: THREE.LineSegments;
   private readonly targetMarkerMaterial: THREE.LineBasicMaterial;
+  private readonly hoverNodeBracket: THREE.LineSegments;
+  private readonly selectedNodeBracket: THREE.LineSegments;
+  private readonly pickBox = new THREE.Box3();
+  private readonly pickHit = new THREE.Vector3();
+  private selectedTarget: NetworkInspectionTarget | null = null;
+  private hoveredTarget: NetworkInspectionTarget | null = null;
   private readonly topology: NetworkTopology;
   private readonly embeddingStage: EmbeddingStage | null = null;
   private readonly embedLayerId: string | null;
@@ -126,11 +133,34 @@ export class NetworkView implements VisualizationScene<NetworkPayload> {
     }
 
     // Bracket highlighting the ground-truth next token on the output layer.
-    const markerGeom = new THREE.EdgesGeometry(new THREE.BoxGeometry(NODE_GAP, NODE_GAP, NODE_GAP));
+    const markerBox = new THREE.BoxGeometry(NODE_GAP, NODE_GAP, NODE_GAP);
+    const markerGeom = new THREE.EdgesGeometry(markerBox);
+    markerBox.dispose();
     this.targetMarkerMaterial = new THREE.LineBasicMaterial({ color: PALETTE.cyan });
     this.targetMarker = new THREE.LineSegments(markerGeom, this.targetMarkerMaterial);
     this.targetMarker.visible = false;
     this.root.add(this.targetMarker);
+
+    // Interactive hover and selection brackets for TANH and SOFTMAX nodes.
+    const hoverBox = new THREE.BoxGeometry(NODE_GAP * 0.82, NODE_GAP * 0.82, NODE_GAP * 0.82);
+    const hoverGeom = new THREE.EdgesGeometry(hoverBox);
+    hoverBox.dispose();
+    this.hoverNodeBracket = new THREE.LineSegments(
+      hoverGeom,
+      new THREE.LineBasicMaterial({ color: PALETTE.amber }),
+    );
+    this.hoverNodeBracket.visible = false;
+    this.root.add(this.hoverNodeBracket);
+
+    const selectedBox = new THREE.BoxGeometry(NODE_GAP * 1.08, NODE_GAP * 1.08, NODE_GAP * 1.08);
+    const selectedGeom = new THREE.EdgesGeometry(selectedBox);
+    selectedBox.dispose();
+    this.selectedNodeBracket = new THREE.LineSegments(
+      selectedGeom,
+      new THREE.LineBasicMaterial({ color: 0xffffff }),
+    );
+    this.selectedNodeBracket.visible = false;
+    this.root.add(this.selectedNodeBracket);
 
     const pulseGeom = new THREE.BufferGeometry();
     this.pulsePositionAttr = new THREE.BufferAttribute(new Float32Array(PULSE_POOL * 3), 3);
@@ -174,16 +204,108 @@ export class NetworkView implements VisualizationScene<NetworkPayload> {
     this.forceStagedDuration = Math.max(0.45, durationSec);
   }
 
+  pickTarget(ray: THREE.Ray): NetworkInspectionTarget | null {
+    let bestTarget: NetworkInspectionTarget | null = null;
+    let bestDist = Infinity;
+
+    const embedHit = this.embeddingStage?.pickRowWithDistance(ray) ?? null;
+    if (embedHit && embedHit.distance < bestDist) {
+      bestDist = embedHit.distance;
+      bestTarget = { kind: 'embedding', index: embedHit.row };
+    }
+
+    const half = NODE_GAP * 0.48;
+    for (const layer of this.layers) {
+      if (layer.desc.kind !== 'hidden' && layer.desc.kind !== 'output') continue;
+      for (let i = 0; i < layer.desc.size; i++) {
+        const cx = layer.positions[i * 3];
+        const cy = layer.positions[i * 3 + 1];
+        const cz = layer.positions[i * 3 + 2];
+        this.pickBox.min.set(cx - half, cy - half, cz - half);
+        this.pickBox.max.set(cx + half, cy + half, cz + half);
+        if (ray.intersectBox(this.pickBox, this.pickHit)) {
+          const dist = ray.origin.distanceTo(this.pickHit);
+          if (dist < bestDist) {
+            bestDist = dist;
+            bestTarget = { kind: layer.desc.kind, index: i };
+          }
+        }
+      }
+    }
+
+    return bestTarget;
+  }
+
+  setSelectedTarget(target: NetworkInspectionTarget | null): void {
+    this.selectedTarget = this.normalizeTarget(target);
+    this.embeddingStage?.setSelectedRow(
+      this.selectedTarget?.kind === 'embedding' ? this.selectedTarget.index : null,
+    );
+    this.syncNodeBracket(this.selectedNodeBracket, this.selectedTarget);
+    this.syncHoverNodeBracket();
+  }
+
+  setHoveredTarget(target: NetworkInspectionTarget | null): void {
+    const next = this.normalizeTarget(target);
+    if (targetsEqual(next, this.hoveredTarget)) return;
+    this.hoveredTarget = next;
+    this.embeddingStage?.setHoveredRow(next?.kind === 'embedding' ? next.index : null);
+    this.syncHoverNodeBracket();
+  }
+
   pickEmbeddingRow(ray: THREE.Ray): number | null {
     return this.embeddingStage?.pickRow(ray) ?? null;
   }
 
   setSelectedEmbeddingRow(row: number | null): void {
-    this.embeddingStage?.setSelectedRow(row);
+    if (row === null) {
+      if (this.selectedTarget?.kind === 'embedding') this.setSelectedTarget(null);
+      return;
+    }
+    this.setSelectedTarget({ kind: 'embedding', index: row });
   }
 
   setHoveredEmbeddingRow(row: number | null): void {
-    this.embeddingStage?.setHoveredRow(row);
+    if (row === null) {
+      if (this.hoveredTarget?.kind === 'embedding') this.setHoveredTarget(null);
+      return;
+    }
+    this.setHoveredTarget({ kind: 'embedding', index: row });
+  }
+
+  private normalizeTarget(target: NetworkInspectionTarget | null): NetworkInspectionTarget | null {
+    if (!target || !Number.isInteger(target.index) || target.index < 0) return null;
+    if (target.kind === 'embedding') {
+      const vocabSize = this.topology.embedding?.vocabSize ?? 0;
+      return this.embeddingStage && target.index < vocabSize ? target : null;
+    }
+    const layer = this.layers.find((l) => l.desc.kind === target.kind);
+    return layer && target.index < layer.desc.size ? target : null;
+  }
+
+  private syncHoverNodeBracket(): void {
+    if (targetsEqual(this.hoveredTarget, this.selectedTarget)) {
+      this.hoverNodeBracket.visible = false;
+      return;
+    }
+    this.syncNodeBracket(this.hoverNodeBracket, this.hoveredTarget);
+  }
+
+  private syncNodeBracket(
+    bracket: THREE.LineSegments,
+    target: NetworkInspectionTarget | null,
+  ): void {
+    if (!target || target.kind === 'embedding') {
+      bracket.visible = false;
+      return;
+    }
+    const layer = this.layers.find((l) => l.desc.kind === target.kind);
+    if (!layer || target.index < 0 || target.index >= layer.desc.size) {
+      bracket.visible = false;
+      return;
+    }
+    bracket.position.fromArray(layer.positions, target.index * 3);
+    bracket.visible = true;
   }
 
   setOption<K extends keyof ViewOptions>(key: K, value: ViewOptions[K]): void {
@@ -568,4 +690,13 @@ export class NetworkView implements VisualizationScene<NetworkPayload> {
     this.pulsePositionAttr.needsUpdate = true;
     this.pulseColorAttr.needsUpdate = true;
   }
+}
+
+function targetsEqual(
+  a: NetworkInspectionTarget | null,
+  b: NetworkInspectionTarget | null,
+): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return a.kind === b.kind && a.index === b.index;
 }

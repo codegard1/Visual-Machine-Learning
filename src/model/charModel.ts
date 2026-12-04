@@ -17,8 +17,12 @@ export interface ForwardCache {
   readonly batch: number;
   /** batch x (N*E) concatenated embeddings. */
   readonly x: Float32Array;
+  /** batch x H pre-activation hidden logits (x·W1 + b1). */
+  readonly hPre: Float32Array;
   /** batch x H tanh activations. */
   readonly h: Float32Array;
+  /** batch x V raw output logits (h·W2 + b2). */
+  readonly logits: Float32Array;
   /** batch x V softmax probabilities. */
   readonly probs: Float32Array;
 }
@@ -75,20 +79,24 @@ export class CharModel {
         x.set(this.C.subarray(tok * E, tok * E + E), b * D + n * E);
       }
     }
+    const hPre = new Float32Array(batch * H);
     const h = new Float32Array(batch * H);
     for (let b = 0; b < batch; b++) {
       for (let j = 0; j < H; j++) {
         let s = this.b1[j];
         for (let i = 0; i < D; i++) s += x[b * D + i] * this.W1[i * H + j];
+        hPre[b * H + j] = s;
         h[b * H + j] = Math.tanh(s);
       }
     }
+    const logits = new Float32Array(batch * V);
     const probs = new Float32Array(batch * V);
     for (let b = 0; b < batch; b++) {
       let max = -Infinity;
       for (let k = 0; k < V; k++) {
         let s = this.b2[k];
         for (let j = 0; j < H; j++) s += h[b * H + j] * this.W2[j * V + k];
+        logits[b * V + k] = s;
         probs[b * V + k] = s;
         if (s > max) max = s;
       }
@@ -100,7 +108,7 @@ export class CharModel {
       }
       for (let k = 0; k < V; k++) probs[b * V + k] /= sum;
     }
-    return { batch, x, h, probs };
+    return { batch, x, hPre, h, logits, probs };
   }
 
   /** Mean cross-entropy of `cache.probs` against `targets`. */

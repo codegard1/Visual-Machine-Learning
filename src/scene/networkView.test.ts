@@ -266,4 +266,63 @@ describe('NetworkView (isolated)', () => {
     view.dispose();
     tracker.assertAllDisposed();
   });
+
+  it('picks TABLE C, TANH 24, and SOFTMAX 27 targets by raycast and disposes selection brackets cleanly', () => {
+    const trainer = new Trainer({ seed: 42 });
+    const topo = trainer.topology();
+    const view = new NetworkView(topo);
+    const parent = new THREE.Group();
+    parent.add(view.root);
+
+    trainer.trainStep();
+    view.apply(trainer.snapshot());
+    view.update(0.1);
+
+    const meshes = view.root.children.filter(
+      (obj): obj is THREE.InstancedMesh => obj instanceof THREE.InstancedMesh,
+    );
+    // [0]=EMBED, [1]=TANH 24, [2]=SOFTMAX 27
+    expect(meshes).toHaveLength(3);
+    const mat = new THREE.Matrix4();
+    const pos = new THREE.Vector3();
+
+    // Raycast TANH node 7 from +X along -X
+    meshes[1].getMatrixAt(7, mat);
+    pos.setFromMatrixPosition(mat);
+    const tanhHit = view.pickTarget(
+      new THREE.Ray(new THREE.Vector3(pos.x + 2, pos.y, pos.z), new THREE.Vector3(-1, 0, 0)),
+    );
+    expect(tanhHit).toEqual({ kind: 'hidden', index: 7 });
+
+    // Raycast SOFTMAX node 12 from +X along -X
+    meshes[2].getMatrixAt(12, mat);
+    pos.setFromMatrixPosition(mat);
+    const softmaxHit = view.pickTarget(
+      new THREE.Ray(new THREE.Vector3(pos.x + 2, pos.y, pos.z), new THREE.Vector3(-1, 0, 0)),
+    );
+    expect(softmaxHit).toEqual({ kind: 'output', index: 12 });
+
+    // Raycast TABLE C row 0
+    const rowPitch = 5.0 / topo.vocab.length;
+    const embedHit = view.pickTarget(
+      new THREE.Ray(
+        new THREE.Vector3(-8.1 + rowPitch * 0.5, 5, 0),
+        new THREE.Vector3(0, -1, 0),
+      ),
+    );
+    expect(embedHit).toEqual({ kind: 'embedding', index: 0 });
+
+    view.setHoveredTarget({ kind: 'hidden', index: 7 });
+    view.setSelectedTarget({ kind: 'hidden', index: 7 });
+    view.setHoveredTarget({ kind: 'output', index: 12 });
+    view.setSelectedTarget({ kind: 'output', index: 12 });
+    view.setHoveredTarget(null);
+    view.setSelectedTarget(null);
+    view.update(0.1);
+    assertFiniteGeometry(view.root);
+
+    const tracker = trackDisposals(view.root);
+    view.dispose();
+    tracker.assertAllDisposed();
+  });
 });

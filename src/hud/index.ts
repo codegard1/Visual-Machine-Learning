@@ -5,4 +5,6 @@ export * from './algorithmPicker';
 export * from './hyperparamForm';
 export * from './persistenceController';
 export * from './embeddingInspector';
+export * from './tanhInspector';
+export * from './softmaxInspector';
 export * from './comparisonPanel';

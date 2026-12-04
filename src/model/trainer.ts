@@ -302,6 +302,14 @@ export class Trainer implements AlgorithmEngine<TrainingSnapshot, NetworkTopolog
       }
     }
     const { snippet, snippetContextStart, snippetContextLength } = this.buildSnippet(context);
+    let logitMax = -Infinity;
+    for (let k = 0; k < V; k++) {
+      if (cache.logits[k] > logitMax) logitMax = cache.logits[k];
+    }
+    let expSum = 0;
+    for (let k = 0; k < V; k++) {
+      expSum += Math.exp(cache.logits[k] - logitMax);
+    }
 
     return {
       step: this.stepCount,
@@ -332,6 +340,15 @@ export class Trainer implements AlgorithmEngine<TrainingSnapshot, NetworkTopolog
         snippet,
         snippetContextStart,
         snippetContextLength,
+      },
+      layerMath: {
+        hiddenPreAct: cache.hPre,
+        hiddenBias: this.model.b1.slice(),
+        logits: cache.logits,
+        outputBias: this.model.b2.slice(),
+        logitMax,
+        expSum,
+        targetIndex: this.probeTarget,
       },
     };
   }

@@ -671,18 +671,26 @@ pre {
   }
 }
 
-/* Floating TABLE C Vector Inspector */
-.hud > .embed-inspector {
+/* Floating TABLE C & Math Fixture Inspectors */
+.hud > .embed-inspector,
+.hud > .fixture-inspector {
   left: 16px;
   bottom: 16px;
   width: 280px;
   z-index: 2;
 }
-.hud > .hud-col-left ~ .embed-inspector {
+.hud > .hud-col-left ~ .embed-inspector,
+.hud > .hud-col-left ~ .fixture-inspector {
+  top: 12px;
   left: 280px;
-  bottom: 16px;
+  bottom: auto;
+  width: 304px;
+  max-height: calc(100% - 24px);
+  overflow-y: auto;
+  z-index: 3;
 }
-.embed-inspector[hidden] {
+.embed-inspector[hidden],
+.fixture-inspector[hidden] {
   display: none;
 }
 .embed-header {
@@ -806,9 +814,243 @@ pre {
 }
 
 @media (max-width: 900px) {
-  .hud > .embed-inspector {
+  .hud > .embed-inspector:not(.hud-col-left ~ .embed-inspector) {
     display: none;
   }
+}
+
+.math-plot {
+  width: 100%;
+  height: auto;
+  display: block;
+  margin-bottom: 6px;
+  border: 1px solid var(--dim);
+  background: rgba(2, 6, 5, 0.85);
+}
+.math-plot .plot-axis {
+  stroke: var(--dim);
+  stroke-width: 1;
+}
+.math-plot .plot-asymptote {
+  stroke: var(--dim);
+  stroke-width: 0.8;
+  stroke-dasharray: 3 3;
+}
+.math-plot .plot-curve {
+  fill: none;
+  stroke: var(--phosphor);
+  stroke-width: 1.5;
+}
+.math-plot .plot-guide {
+  stroke: var(--line);
+  stroke-width: 0.8;
+  stroke-dasharray: 2 2;
+}
+.math-plot .plot-tangent {
+  stroke: var(--amber);
+  stroke-width: 1.5;
+}
+.math-plot .plot-dot {
+  stroke: var(--bg);
+  stroke-width: 1.2;
+}
+.math-plot .plot-dot.is-pos {
+  fill: var(--phosphor);
+}
+.math-plot .plot-dot.is-neg {
+  fill: var(--magenta);
+}
+.math-plot .plot-label,
+.math-plot .plot-regime {
+  font-size: 8px;
+  fill: var(--line);
+  font-family: inherit;
+}
+.math-plot .plot-regime.is-sat {
+  fill: var(--amber);
+}
+.math-eq {
+  font-size: 10px;
+  color: var(--cyan);
+  border: 1px solid var(--dim);
+  background: rgba(4, 10, 8, 0.75);
+  padding: 3px 5px;
+  margin-bottom: 6px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.math-bars {
+  list-style: none;
+  margin: 0 0 8px;
+  padding: 0;
+}
+.math-bars li,
+.math-bars .math-row-btn {
+  display: grid;
+  grid-template-columns: 5.4em 1fr 4.4em;
+  align-items: center;
+  gap: 5px;
+  height: 18px;
+  width: 100%;
+  padding: 0;
+  border: none;
+  background: transparent;
+  font: inherit;
+  color: inherit;
+  text-align: left;
+}
+.math-bars .math-row-btn:not(:disabled) {
+  cursor: pointer;
+}
+.math-bars .math-row-btn:not(:disabled):hover {
+  background: rgba(57, 255, 156, 0.08);
+}
+.math-bars code {
+  color: var(--amber);
+  text-align: left;
+  border: 1px solid var(--dim);
+  padding: 0 3px;
+  font-size: 10px;
+  line-height: 14px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.math-bars .track {
+  position: relative;
+  height: 8px;
+  border: 1px solid var(--dim);
+  background: repeating-linear-gradient(to right, transparent 0 9px, var(--dim) 9px 10px);
+}
+.math-bars .center-tick {
+  position: absolute;
+  top: -1px;
+  bottom: -1px;
+  left: 50%;
+  width: 1px;
+  background: var(--line);
+  z-index: 1;
+}
+.math-bars .bar {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  transition: width 80ms linear;
+}
+.math-bars .bar.is-pos {
+  left: 50%;
+  background: var(--phosphor);
+  box-shadow: 0 0 6px rgba(57, 255, 156, 0.5);
+}
+.math-bars .bar.is-neg {
+  right: 50%;
+  background: var(--magenta);
+  box-shadow: 0 0 6px rgba(255, 79, 216, 0.5);
+}
+.math-bars .value {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  font-size: 10px;
+}
+.math-bars .value.is-pos {
+  color: var(--phosphor);
+}
+.math-bars .value.is-neg {
+  color: var(--magenta);
+}
+.embed-meta code.is-pos {
+  color: var(--phosphor);
+}
+.embed-meta code.is-neg {
+  color: var(--magenta);
+}
+.embed-meta code.is-sat {
+  color: var(--amber);
+}
+.math-steps {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  margin-bottom: 8px;
+}
+.math-step {
+  border: 1px solid var(--dim);
+  background: rgba(4, 10, 8, 0.7);
+  padding: 4px 6px;
+}
+.math-step-head,
+.math-step-sub {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+}
+.math-step-head {
+  color: var(--line);
+  margin-bottom: 3px;
+}
+.math-step-head code {
+  color: var(--text);
+}
+.math-step-head code.is-pos {
+  color: var(--phosphor);
+}
+.math-step-head code.is-neg {
+  color: var(--magenta);
+}
+.math-step-sub {
+  color: var(--dim);
+  font-size: 9px;
+}
+.step-track {
+  flex: 1;
+  height: 5px;
+  border: 1px solid var(--dim);
+  position: relative;
+  background: rgba(2, 6, 5, 0.9);
+}
+.step-fill {
+  display: block;
+  height: 100%;
+  transition: width 80ms linear;
+}
+.step-fill.is-cyan {
+  background: var(--cyan);
+}
+.step-fill.is-amber {
+  background: var(--amber);
+}
+.softmax-dist .dist-bar {
+  fill: rgba(255, 176, 46, 0.45);
+  cursor: pointer;
+}
+.softmax-dist .dist-bar.is-target {
+  fill: var(--cyan);
+}
+.softmax-dist .dist-bar.is-selected {
+  fill: var(--phosphor);
+  stroke: #ffffff;
+  stroke-width: 0.9;
+}
+.softmax-dist .dist-caret {
+  fill: #ffffff;
+}
+.controls .inspect-row {
+  align-items: center;
+}
+.controls .inspect-row[hidden] {
+  display: none;
+}
+.controls .inspect-label {
+  flex: 0 0 auto;
+  font-size: 9px;
+  letter-spacing: 0.08em;
+  color: var(--line);
+  padding-right: 2px;
 }
 
 /* Multi-Algorithm Workstation HUD Columns (Epic 5 / #26) */
@@ -899,8 +1141,11 @@ pre {
   .hud > .hud-col-left ~ .controls {
     width: min(560px, calc(100% - 32px));
   }
-  .hud > .hud-col-left ~ .embed-inspector {
-    left: 16px;
+  .hud > .hud-col-left ~ .embed-inspector,
+  .hud > .hud-col-left ~ .fixture-inspector {
+    left: 12px;
+    top: 12px;
+    width: min(312px, calc(100% - 24px));
   }
 }
 

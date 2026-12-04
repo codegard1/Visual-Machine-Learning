@@ -8,7 +8,9 @@ import {
   PersistenceController,
   type PersistableCheckpoint,
   type PersistableSimulation,
+  SoftmaxInspector,
   Sparkline,
+  TanhInspector,
 } from './hud';
 import {
   type AlgorithmEngine,
@@ -32,7 +34,13 @@ import {
   type VisualizationSceneHandle,
 } from './scene';
 import { createMemoryRuntimeStorage, probeStorageBackend } from './storage';
-import type { HyperparameterValue, TokenProbability, TrainingSnapshot } from './telemetry/types';
+import type {
+  HyperparameterValue,
+  NetworkInspectionTarget,
+  TelemetryState,
+  TokenProbability,
+  TrainingSnapshot,
+} from './telemetry/types';
 
 export interface WorkstationOptions {
   readonly root: HTMLElement;
@@ -102,6 +110,8 @@ export class WorkstationController {
   private readonly sparkline: Sparkline;
   private readonly persistence: PersistenceController;
   private readonly inspector: EmbeddingInspector;
+  private readonly tanhInspector: TanhInspector;
+  private readonly softmaxInspector: SoftmaxInspector;
 
   // Dynamic HUD element caches
   private readonly fieldEls = new Map<string, HTMLElement>();
@@ -109,8 +119,10 @@ export class WorkstationController {
   private topkRows: { label: HTMLElement; bar: HTMLElement; value: HTMLElement }[] = [];
   private readonly playBtn: HTMLButtonElement;
   private readonly compareBtn: HTMLButtonElement;
+  private readonly inspectRowEl: HTMLElement;
   private readonly speedInput: HTMLInputElement;
   private readonly speedOutEl: HTMLElement;
+  private activeInspection: NetworkInspectionTarget | null = null;
 
   // Active simulation state
   private activeEntry: AlgorithmEntry;
@@ -223,11 +235,26 @@ export class WorkstationController {
         ${TOGGLES.map((t) => `<button type="button" data-toggle="${t}">${t.toUpperCase()}</button>`).join('')}
         <button type="button" data-action="compare">COMPARE</button>
       </div>
+      <div class="row inspect-row" data-inspect-row="true">
+        <span class="inspect-label">INSPECT</span>
+        <button type="button" data-inspect="embedding">TABLE C</button>
+        <button type="button" data-inspect="hidden">TANH 24</button>
+        <button type="button" data-inspect="output">SOFTMAX 27</button>
+      </div>
       <div class="keys">SPACE run/halt · . step · R reset · 1-5 view · G L P O B C toggles · drag/wheel camera</div>
     `;
 
     const inspectorRoot = document.createElement('section');
-    this.hudEl.append(this.leftColEl, this.rightColEl, this.controlsEl, inspectorRoot);
+    const tanhRoot = document.createElement('section');
+    const softmaxRoot = document.createElement('section');
+    this.hudEl.append(
+      this.leftColEl,
+      this.rightColEl,
+      this.controlsEl,
+      inspectorRoot,
+      tanhRoot,
+      softmaxRoot,
+    );
     this.root.replaceChildren(this.viewportEl, this.hudEl);
 
     this.hudEl.querySelectorAll<HTMLElement>('[data-field]').forEach((el) => {
@@ -236,6 +263,7 @@ export class WorkstationController {
     this.topkListEl = this.query<HTMLOListElement>(this.softmaxPanelEl, '.topk');
     this.playBtn = this.query<HTMLButtonElement>(this.controlsEl, '[data-action="play"]');
     this.compareBtn = this.query<HTMLButtonElement>(this.controlsEl, '[data-action="compare"]');
+    this.inspectRowEl = this.query<HTMLElement>(this.controlsEl, '[data-inspect-row="true"]');
     this.speedInput = this.query<HTMLInputElement>(this.controlsEl, '[data-input="speed"]');
     this.speedOutEl = this.query<HTMLElement>(this.controlsEl, '[data-field="speedOut"]');
     this.sparkline = new Sparkline(this.query<HTMLCanvasElement>(this.metricsPanelEl, 'canvas.sparkline'));
@@ -296,12 +324,22 @@ export class WorkstationController {
     });
 
     this.inspector = new EmbeddingInspector(inspectorRoot, {
-      onSelectRow: (row) => {
-        this.scene.setSelectedEmbeddingRow(row);
-        this.inspector.setSelectedRow(row);
-      },
+      onSelectRow: (row) =>
+        this.setInspectionTarget(row !== null ? { kind: 'embedding', index: row } : null),
     });
-    this.scene.setOnEmbeddingRowSelect((row) => this.inspector.setSelectedRow(row));
+    this.tanhInspector = new TanhInspector(tanhRoot, {
+      onSelectUnit: (unit) =>
+        this.setInspectionTarget(unit !== null ? { kind: 'hidden', index: unit } : null),
+      onSelectEmbeddingRow: (row) =>
+        this.setInspectionTarget({ kind: 'embedding', index: row }),
+    });
+    this.softmaxInspector = new SoftmaxInspector(softmaxRoot, {
+      onSelectToken: (token) =>
+        this.setInspectionTarget(token !== null ? { kind: 'output', index: token } : null),
+      onSelectHiddenUnit: (unit) =>
+        this.setInspectionTarget({ kind: 'hidden', index: unit }),
+    });
+    this.scene.setOnInspectTargetSelect((target) => this.setInspectionTarget(target));
 
     this.controlsEl.addEventListener('click', this.onControlsClick);
     this.controlsEl.addEventListener('input', this.onControlsInput);
@@ -421,6 +459,8 @@ export class WorkstationController {
 
     this.simulation.pause();
     this.inspector.dispose();
+    this.tanhInspector.dispose();
+    this.softmaxInspector.dispose();
     this.persistence.dispose();
     this.comparison.dispose();
     this.picker.dispose();
@@ -469,6 +509,8 @@ export class WorkstationController {
     }
 
     const desc = entry.descriptor;
+    this.inspectRowEl.hidden = desc.id !== 'char-mlp';
+    this.setInspectionTarget(null);
     this.setField('subtitle', `${desc.shortName.toUpperCase()} · WAVE ${desc.wave}`);
     this.setField('waveBadge', `WAVE ${desc.wave}`);
     this.setField('viewKind', (desc.supportedViews[0] ?? 'scene').toUpperCase());
@@ -585,32 +627,33 @@ export class WorkstationController {
       this.softmaxPanelEl.hidden = true;
     }
 
-    if (engine instanceof Trainer) {
-      const snap = snapshot as TrainingSnapshot;
-      this.inspector.render({
-        topology: engine.topology(),
-        latest: snap,
-        status: {
-          running: this.simulation?.isRunning ?? false,
-          learningRate: snap.learningRate,
-          stepsPerTick: this.simulation?.stepsPerTick ?? 1,
-          stepIntervalSec: this.simulation?.stepIntervalSec ?? 0,
-        },
-        lossHistory: this.lossHistory,
-      });
-    } else {
-      this.inspector.render({
-        topology: null,
-        latest: null,
-        status: {
-          running: false,
-          learningRate: 0,
-          stepsPerTick: 1,
-          stepIntervalSec: 0,
-        },
-        lossHistory: this.lossHistory,
-      });
-    }
+    const telemetryState: TelemetryState =
+      engine instanceof Trainer
+        ? {
+            topology: engine.topology(),
+            latest: snapshot as TrainingSnapshot,
+            status: {
+              running: this.simulation?.isRunning ?? false,
+              learningRate: (snapshot as TrainingSnapshot).learningRate,
+              stepsPerTick: this.simulation?.stepsPerTick ?? 1,
+              stepIntervalSec: this.simulation?.stepIntervalSec ?? 0,
+            },
+            lossHistory: this.lossHistory,
+          }
+        : {
+            topology: null,
+            latest: null,
+            status: {
+              running: false,
+              learningRate: 0,
+              stepsPerTick: 1,
+              stepIntervalSec: 0,
+            },
+            lossHistory: this.lossHistory,
+          };
+    this.inspector.render(telemetryState);
+    this.tanhInspector.render(telemetryState);
+    this.softmaxInspector.render(telemetryState);
 
     this.renderComparison();
     this.persistence.onLiveSnapshot({ step: summary.step });
@@ -856,6 +899,34 @@ export class WorkstationController {
     this.rateSample = { step, time: now };
   }
 
+  private setInspectionTarget(target: NetworkInspectionTarget | null): void {
+    this.activeInspection = target;
+    this.scene.setSelectedTarget(target);
+    this.inspector.setSelectedRow(target?.kind === 'embedding' ? target.index : null);
+    this.tanhInspector.setSelectedUnit(target?.kind === 'hidden' ? target.index : null);
+    this.softmaxInspector.setSelectedToken(target?.kind === 'output' ? target.index : null);
+    this.syncControlButtons();
+  }
+
+  private defaultIndexForInspectionKind(kind: NetworkInspectionTarget['kind']): number {
+    const snap = this.latestSnapshot as TrainingSnapshot | null;
+    if (!snap || !(this.activeEngine instanceof Trainer)) return 0;
+    if (kind === 'embedding') return snap.embedding?.contextIndices[0] ?? 0;
+    if (kind === 'output') return snap.layerMath?.targetIndex ?? 0;
+    const hidden = snap.layers.find((l) => l.id === 'hidden')?.activations;
+    if (!hidden || hidden.length === 0) return 0;
+    let bestIdx = 0;
+    let bestMag = -1;
+    for (let j = 0; j < hidden.length; j++) {
+      const mag = Math.abs(hidden[j]);
+      if (mag > bestMag) {
+        bestMag = mag;
+        bestIdx = j;
+      }
+    }
+    return bestIdx;
+  }
+
   private syncControlButtons(): void {
     this.controlsEl.querySelectorAll<HTMLButtonElement>('[data-view]').forEach((btn) => {
       btn.classList.toggle('active', btn.dataset.view === this.activeView);
@@ -863,6 +934,9 @@ export class WorkstationController {
     this.controlsEl.querySelectorAll<HTMLButtonElement>('[data-toggle]').forEach((btn) => {
       const key = btn.dataset.toggle as keyof ViewOptions;
       btn.classList.toggle('active', this.viewOptions[key]);
+    });
+    this.controlsEl.querySelectorAll<HTMLButtonElement>('[data-inspect]').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.inspect === this.activeInspection?.kind);
     });
     this.compareBtn.classList.toggle('active', this.compareMode);
   }
@@ -892,12 +966,25 @@ export class WorkstationController {
     const btn = (e.target as Element | null)?.closest<HTMLButtonElement>('button');
     if (!btn) return;
     btn.blur();
-    const { action, view, toggle } = btn.dataset;
+    const { action, view, toggle, inspect } = btn.dataset;
     if (action === 'play') this.setRunning(!this.simulation.isRunning);
     else if (action === 'step') this.stepOnce();
     else if (action === 'reset') this.reset();
     else if (action === 'compare') this.setCompareMode(!this.compareMode);
-    else if (view && (VIEWS as readonly string[]).includes(view)) {
+    else if (
+      inspect === 'embedding' ||
+      inspect === 'hidden' ||
+      inspect === 'output'
+    ) {
+      if (this.activeInspection?.kind === inspect) {
+        this.setInspectionTarget(null);
+      } else {
+        this.setInspectionTarget({
+          kind: inspect,
+          index: this.defaultIndexForInspectionKind(inspect),
+        });
+      }
+    } else if (view && (VIEWS as readonly string[]).includes(view)) {
       this.setView(view as ViewPreset);
     } else if (toggle && (TOGGLES as readonly string[]).includes(toggle)) {
       const key = toggle as keyof ViewOptions;
