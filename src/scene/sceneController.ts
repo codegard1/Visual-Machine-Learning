@@ -44,7 +44,18 @@ export class SceneController {
   private readonly options: ViewOptions = { ...DEFAULT_VIEW_OPTIONS };
   private mounted: VisualizationSceneHandle | null = null;
   private network: NetworkView | null = null;
-  private dragging: { x: number; y: number; id: number } | null = null;
+  private dragging: {
+    x: number;
+    y: number;
+    startX: number;
+    startY: number;
+    moved: boolean;
+    id: number;
+  } | null = null;
+  private readonly raycaster = new THREE.Raycaster();
+  private readonly pointerNdc = new THREE.Vector2();
+  private selectedEmbeddingRow: number | null = null;
+  private onEmbeddingRowSelect: ((row: number | null) => void) | null = null;
 
   constructor(container: HTMLElement) {
     this.container = container;
@@ -66,6 +77,7 @@ export class SceneController {
     canvas.addEventListener('pointermove', this.onPointerMove);
     canvas.addEventListener('pointerup', this.onPointerUp);
     canvas.addEventListener('pointercancel', this.onPointerUp);
+    canvas.addEventListener('pointerleave', this.onPointerLeave);
     canvas.addEventListener('wheel', this.onWheel, { passive: false });
   }
 
@@ -78,6 +90,10 @@ export class SceneController {
     }
     this.mounted = view;
     this.network = view instanceof NetworkView ? view : null;
+    if (this.selectedEmbeddingRow !== null) {
+      this.selectedEmbeddingRow = null;
+      this.onEmbeddingRowSelect?.(null);
+    }
     if (view) {
       view.setOption?.('links', this.options.links);
       view.setOption?.('pulses', this.options.pulses);
@@ -97,6 +113,23 @@ export class SceneController {
   /** Clear transient effects (pulses) after a reset. */
   clearTransient(): void {
     this.mounted?.clearTransient?.();
+  }
+
+  setStepInterval(seconds: number): void {
+    this.network?.setStepDuration(seconds);
+  }
+
+  triggerStagedStep(durationSec = 3.0): void {
+    this.network?.requestStagedStep(durationSec);
+  }
+
+  setOnEmbeddingRowSelect(listener: ((row: number | null) => void) | null): void {
+    this.onEmbeddingRowSelect = listener;
+  }
+
+  setSelectedEmbeddingRow(row: number | null): void {
+    this.selectedEmbeddingRow = row;
+    this.network?.setSelectedEmbeddingRow(row);
   }
 
   setView(preset: ViewPreset): void {
@@ -138,6 +171,7 @@ export class SceneController {
     canvas.removeEventListener('pointermove', this.onPointerMove);
     canvas.removeEventListener('pointerup', this.onPointerUp);
     canvas.removeEventListener('pointercancel', this.onPointerUp);
+    canvas.removeEventListener('pointerleave', this.onPointerLeave);
     canvas.removeEventListener('wheel', this.onWheel);
     if (this.mounted) {
       this.mounted.dispose();
@@ -158,22 +192,68 @@ export class SceneController {
     this.rig.setAspect(w / h);
   }
 
+  private pickEmbeddingRowAtClient(clientX: number, clientY: number): number | null {
+    if (!this.network) return null;
+    const rect = this.renderer.domElement.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return null;
+    this.pointerNdc.set(
+      ((clientX - rect.left) / rect.width) * 2 - 1,
+      -((clientY - rect.top) / rect.height) * 2 + 1,
+    );
+    this.raycaster.setFromCamera(this.pointerNdc, this.rig.camera);
+    return this.network.pickEmbeddingRow(this.raycaster.ray);
+  }
+
   private readonly onPointerDown = (e: PointerEvent): void => {
-    this.dragging = { x: e.clientX, y: e.clientY, id: e.pointerId };
+    this.dragging = {
+      x: e.clientX,
+      y: e.clientY,
+      startX: e.clientX,
+      startY: e.clientY,
+      moved: false,
+      id: e.pointerId,
+    };
     this.renderer.domElement.setPointerCapture(e.pointerId);
   };
 
   private readonly onPointerMove = (e: PointerEvent): void => {
-    if (!this.dragging || this.dragging.id !== e.pointerId) return;
-    const dx = e.clientX - this.dragging.x;
-    const dy = e.clientY - this.dragging.y;
-    this.dragging.x = e.clientX;
-    this.dragging.y = e.clientY;
-    this.rig.rotate(-dx * 0.006, dy * 0.006);
+    if (this.dragging && this.dragging.id === e.pointerId) {
+      if (
+        !this.dragging.moved &&
+        Math.hypot(e.clientX - this.dragging.startX, e.clientY - this.dragging.startY) > 4
+      ) {
+        this.dragging.moved = true;
+      }
+      if (!this.dragging.moved) return;
+      const dx = e.clientX - this.dragging.x;
+      const dy = e.clientY - this.dragging.y;
+      this.dragging.x = e.clientX;
+      this.dragging.y = e.clientY;
+      this.rig.rotate(-dx * 0.006, dy * 0.006);
+      return;
+    }
+    if (this.dragging) return;
+    const hit = this.pickEmbeddingRowAtClient(e.clientX, e.clientY);
+    this.network?.setHoveredEmbeddingRow(hit);
+    this.renderer.domElement.style.cursor = hit !== null ? 'pointer' : '';
   };
 
   private readonly onPointerUp = (e: PointerEvent): void => {
-    if (this.dragging?.id === e.pointerId) this.dragging = null;
+    if (!this.dragging || this.dragging.id !== e.pointerId) return;
+    const wasClick = !this.dragging.moved && e.type === 'pointerup';
+    this.dragging = null;
+    if (!wasClick) return;
+    const hit = this.pickEmbeddingRowAtClient(e.clientX, e.clientY);
+    const next = hit !== null ? (hit === this.selectedEmbeddingRow ? null : hit) : null;
+    if (next !== this.selectedEmbeddingRow) {
+      this.setSelectedEmbeddingRow(next);
+      this.onEmbeddingRowSelect?.(next);
+    }
+  };
+
+  private readonly onPointerLeave = (): void => {
+    this.network?.setHoveredEmbeddingRow(null);
+    this.renderer.domElement.style.cursor = '';
   };
 
   private readonly onWheel = (e: WheelEvent): void => {

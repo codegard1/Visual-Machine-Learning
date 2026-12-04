@@ -7,11 +7,14 @@ import type {
   TrainingSnapshot,
 } from '../telemetry/types';
 import { disposeObject } from './dispose';
+import { EmbeddingStage, type EmbeddingUpdateResult } from './embeddingStage';
 import { PALETTE } from './palette';
 import { createTextSprite } from './textSprite';
 import type { ViewOptions, VisualizationScene } from './types';
 
 const LAYER_SPACING = 6;
+const EMBED_LAYOUT_START_X = -1.8;
+const EMBED_LAYOUT_SPACING = 4.5;
 const NODE_GAP = 0.55;
 const NODE_SIZE = 0.3;
 const PANEL_BASE_Y = 0.9;
@@ -24,6 +27,8 @@ const ACTIVATION_SMOOTHING = 10;
 interface LayerView {
   readonly desc: LayerDescriptor;
   readonly mesh: THREE.InstancedMesh;
+  readonly frameMaterial: THREE.LineBasicMaterial;
+  readonly cols: number;
   /** World-space node centres (xyz triples). */
   readonly positions: Float32Array;
   /** Smoothed, normalised activations in [-1, 1] currently displayed. */
@@ -61,7 +66,18 @@ export class NetworkView implements VisualizationScene<NetworkPayload> {
   private readonly connections: ConnectionView[] = [];
   private readonly linksGroup = new THREE.Group();
   private readonly targetMarker: THREE.LineSegments;
+  private readonly targetMarkerMaterial: THREE.LineBasicMaterial;
   private readonly topology: NetworkTopology;
+  private readonly embeddingStage: EmbeddingStage | null = null;
+  private readonly embedLayerId: string | null;
+
+  // Staged slow-mo sequencing state
+  private stepIntervalSec = 0;
+  private forceStagedDuration: number | null = null;
+  private pendingDownstream = false;
+  private pendingBackprop = false;
+  private deferredLayers = new Map<string, { target: Float32Array; raw: Float32Array }>();
+  private deferredTargetToken: string | null = null;
 
   // Pulse pool (struct-of-arrays).
   private readonly pulseFrom = new Float32Array(PULSE_POOL * 3);
@@ -78,10 +94,29 @@ export class NetworkView implements VisualizationScene<NetworkPayload> {
   constructor(topology: NetworkTopology) {
     this.topology = topology;
     this.root.name = 'network';
+    this.embedLayerId = topology.embedding?.layerId ?? null;
     const n = topology.layers.length;
     topology.layers.forEach((desc, i) => {
-      this.layers.push(this.buildLayer(desc, (i - (n - 1) / 2) * LAYER_SPACING));
+      const x = topology.embedding
+        ? EMBED_LAYOUT_START_X + i * EMBED_LAYOUT_SPACING
+        : (i - (n - 1) / 2) * LAYER_SPACING;
+      this.layers.push(this.buildLayer(desc, x));
     });
+    if (topology.embedding) {
+      const embedView = this.layers.find((l) => l.desc.id === topology.embedding?.layerId);
+      if (embedView) {
+        const embedX = embedView.positions.length >= 3 ? embedView.positions[0] : EMBED_LAYOUT_START_X;
+        this.embeddingStage = new EmbeddingStage(
+          topology.embedding,
+          topology.vocab,
+          embedView.positions,
+          embedX,
+          NODE_GAP,
+          NODE_SIZE,
+        );
+        this.root.add(this.embeddingStage.root);
+      }
+    }
     this.root.add(this.linksGroup);
     for (const desc of topology.connections) {
       const from = this.layers.find((l) => l.desc.id === desc.fromLayer);
@@ -92,7 +127,8 @@ export class NetworkView implements VisualizationScene<NetworkPayload> {
 
     // Bracket highlighting the ground-truth next token on the output layer.
     const markerGeom = new THREE.EdgesGeometry(new THREE.BoxGeometry(NODE_GAP, NODE_GAP, NODE_GAP));
-    this.targetMarker = new THREE.LineSegments(markerGeom, new THREE.LineBasicMaterial({ color: PALETTE.cyan }));
+    this.targetMarkerMaterial = new THREE.LineBasicMaterial({ color: PALETTE.cyan });
+    this.targetMarker = new THREE.LineSegments(markerGeom, this.targetMarkerMaterial);
     this.targetMarker.visible = false;
     this.root.add(this.targetMarker);
 
@@ -122,10 +158,32 @@ export class NetworkView implements VisualizationScene<NetworkPayload> {
 
   setLinksVisible(visible: boolean): void {
     this.linksGroup.visible = visible;
+    this.embeddingStage?.setLinksVisible(visible);
   }
 
   setPulsesVisible(visible: boolean): void {
     this.pulsePoints.visible = visible;
+    this.embeddingStage?.setPulsesVisible(visible);
+  }
+
+  setStepDuration(intervalSec: number): void {
+    this.stepIntervalSec = Number.isFinite(intervalSec) && intervalSec > 0 ? intervalSec : 0;
+  }
+
+  requestStagedStep(durationSec = 3.0): void {
+    this.forceStagedDuration = Math.max(0.45, durationSec);
+  }
+
+  pickEmbeddingRow(ray: THREE.Ray): number | null {
+    return this.embeddingStage?.pickRow(ray) ?? null;
+  }
+
+  setSelectedEmbeddingRow(row: number | null): void {
+    this.embeddingStage?.setSelectedRow(row);
+  }
+
+  setHoveredEmbeddingRow(row: number | null): void {
+    this.embeddingStage?.setHoveredRow(row);
   }
 
   setOption<K extends keyof ViewOptions>(key: K, value: ViewOptions[K]): void {
@@ -136,22 +194,49 @@ export class NetworkView implements VisualizationScene<NetworkPayload> {
   /** Feed a new telemetry snapshot or NetworkPayload. Cheap: only updates typed arrays/attributes. */
   apply(input: TrainingSnapshot | NetworkPayload): void {
     const snapshot = 'kind' in input ? input.snapshot : input;
+    const shouldStage = Boolean(
+      this.embeddingStage &&
+        snapshot.embedding &&
+        (this.forceStagedDuration !== null || this.stepIntervalSec >= 0.2),
+    );
+    const durationSec = this.forceStagedDuration ?? Math.min(3.8, this.stepIntervalSec * 0.9);
+    this.forceStagedDuration = null;
+
+    if (this.embeddingStage && snapshot.embedding) {
+      this.embeddingStage.apply(snapshot.embedding, this.topology.vocab, shouldStage, durationSec);
+    }
+
+    this.deferredLayers.clear();
+    this.deferredTargetToken = null;
+    this.pendingDownstream = shouldStage;
+    this.pendingBackprop = Boolean(
+      shouldStage &&
+        snapshot.embedding?.tableDelta &&
+        (snapshot.embedding.maxDeltaAbs ?? 0) > 1e-9,
+    );
+
     for (const layerTel of snapshot.layers) {
       const view = this.layers.find((l) => l.desc.id === layerTel.id);
       if (!view || layerTel.activations.length !== view.desc.size) continue;
-      view.raw = layerTel.activations;
-      const isProb = view.desc.kind === 'output';
+
       let maxAbs = 1e-6;
       for (const v of layerTel.activations) maxAbs = Math.max(maxAbs, Math.abs(v));
-      // Probabilities are scaled against the peak; signed activations against max |a|.
-      for (let i = 0; i < view.desc.size; i++) view.target[i] = layerTel.activations[i] / maxAbs;
-      if (isProb) {
-        const targetIdx = this.topology.vocab.indexOf(snapshot.prediction.target);
-        if (targetIdx >= 0 && targetIdx < view.desc.size) {
-          this.targetMarker.position.fromArray(view.positions, targetIdx * 3);
-          this.targetMarker.visible = true;
+      const normalized = new Float32Array(view.desc.size);
+      for (let i = 0; i < view.desc.size; i++) normalized[i] = layerTel.activations[i] / maxAbs;
+
+      if (shouldStage && layerTel.id !== this.embedLayerId) {
+        this.deferredLayers.set(layerTel.id, { target: normalized, raw: layerTel.activations });
+      } else {
+        view.raw = layerTel.activations;
+        view.target.set(normalized);
+        if (view.desc.kind === 'output') {
+          this.updateTargetMarker(view, snapshot.prediction.target);
         }
       }
+    }
+
+    if (shouldStage) {
+      this.deferredTargetToken = snapshot.prediction.target;
     }
 
     for (const conn of this.connections) {
@@ -171,7 +256,7 @@ export class NetworkView implements VisualizationScene<NetworkPayload> {
       }
       conn.colors.needsUpdate = true;
     }
-    this.pendingSpawn = true;
+    this.pendingSpawn = !shouldStage;
   }
 
   /** Remove in-flight pulses (e.g. after a reset). */
@@ -182,24 +267,66 @@ export class NetworkView implements VisualizationScene<NetworkPayload> {
 
   clearTransient(): void {
     this.clearPulses();
+    this.pendingDownstream = false;
+    this.pendingBackprop = false;
+    this.deferredLayers.clear();
+    this.deferredTargetToken = null;
+    this.targetMarker.scale.set(1, 1, 1);
+    this.targetMarkerMaterial.color.copy(PALETTE.cyan);
+    this.embeddingStage?.clearTransient();
   }
 
   /** Per-frame animation. */
   update(dt: number): void {
+    const embedState: EmbeddingUpdateResult | null = this.embeddingStage
+      ? this.embeddingStage.update(dt)
+      : null;
+
+    if (embedState?.forwardReady && this.pendingDownstream) {
+      this.commitDeferredDownstream();
+    }
+    if (embedState?.backpropReady && this.pendingBackprop) {
+      this.spawnReversePulses();
+      this.pendingBackprop = false;
+    }
+
+    if (embedState) {
+      this.targetMarkerMaterial.color
+        .copy(PALETTE.cyan)
+        .lerp(PALETTE.amber, embedState.targetMarkerFlash);
+      const ms = 1 + 0.28 * embedState.targetMarkerFlash;
+      this.targetMarker.scale.set(ms, ms, ms);
+    }
+
     const k = 1 - Math.exp(-dt * ACTIVATION_SMOOTHING);
     const color = new THREE.Color();
     const matrix = new THREE.Matrix4();
     for (const layer of this.layers) {
       const isProb = layer.desc.kind === 'output';
+      const isEmbed = layer.desc.id === this.embedLayerId && embedState !== null;
+      if (isEmbed && embedState) {
+        layer.frameMaterial.color
+          .copy(PALETTE.frame)
+          .lerp(PALETTE.cyan, embedState.embedFrameBoost)
+          .lerp(PALETTE.amber, embedState.embedFrameBackprop);
+      }
+
       for (let i = 0; i < layer.desc.size; i++) {
-        const a = (layer.display[i] += (layer.target[i] - layer.display[i]) * k);
-        const mag = Math.min(1, Math.abs(a));
-        const s = NODE_SIZE * (0.25 + 0.75 * mag);
+        const row = Math.floor(i / layer.cols);
+        const docked = !isEmbed || (embedState?.dockedRows[row] ?? true);
+        const goal = docked ? layer.target[i] : 0;
+        const a = (layer.display[i] += (goal - layer.display[i]) * k);
+        const mag = docked ? Math.min(1, Math.abs(a)) : 0;
+        const s = docked ? NODE_SIZE * (0.25 + 0.75 * mag) : NODE_SIZE * 0.14;
         matrix.makeScale(s, s, s);
         matrix.setPosition(layer.positions[i * 3], layer.positions[i * 3 + 1], layer.positions[i * 3 + 2]);
         layer.mesh.setMatrixAt(i, matrix);
-        const base = isProb ? PALETTE.amber : a >= 0 ? PALETTE.phosphor : PALETTE.magenta;
-        color.copy(base).multiplyScalar(0.25 + 0.75 * mag);
+        if (!docked) {
+          color.copy(PALETTE.dim).multiplyScalar(0.45);
+        } else {
+          const base = isProb ? PALETTE.amber : a >= 0 ? PALETTE.phosphor : PALETTE.magenta;
+          color.copy(base).multiplyScalar(0.25 + 0.75 * mag);
+        }
         layer.mesh.setColorAt(i, color);
       }
       layer.mesh.instanceMatrix.needsUpdate = true;
@@ -219,16 +346,49 @@ export class NetworkView implements VisualizationScene<NetworkPayload> {
     disposeObject(this.root);
   }
 
+  private commitDeferredDownstream(): void {
+    for (const [id, data] of this.deferredLayers) {
+      const view = this.layers.find((l) => l.desc.id === id);
+      if (!view) continue;
+      view.raw = data.raw;
+      view.target.set(data.target);
+      if (view.desc.kind === 'output' && this.deferredTargetToken !== null) {
+        this.updateTargetMarker(view, this.deferredTargetToken);
+      }
+    }
+    this.deferredLayers.clear();
+    this.deferredTargetToken = null;
+    this.pendingDownstream = false;
+    this.pendingSpawn = true;
+    this.sinceSpawn = PULSE_SPAWN_INTERVAL;
+  }
+
+  private updateTargetMarker(view: LayerView, targetToken: string): void {
+    const targetIdx = this.topology.vocab.indexOf(targetToken);
+    if (targetIdx >= 0 && targetIdx < view.desc.size) {
+      this.targetMarker.position.fromArray(view.positions, targetIdx * 3);
+      this.targetMarker.visible = true;
+    }
+  }
+
   private buildLayer(desc: LayerDescriptor, x: number): LayerView {
-    const cols = Math.max(1, Math.ceil(Math.sqrt(desc.size)));
-    const rows = Math.max(1, Math.ceil(desc.size / cols));
+    const hasExplicitGrid =
+      desc.rows !== undefined &&
+      desc.cols !== undefined &&
+      desc.rows > 0 &&
+      desc.cols > 0 &&
+      desc.rows * desc.cols === desc.size;
+    const cols = hasExplicitGrid ? desc.cols! : Math.max(1, Math.ceil(Math.sqrt(desc.size)));
+    const rows = hasExplicitGrid ? desc.rows! : Math.max(1, Math.ceil(desc.size / cols));
     const positions = new Float32Array(desc.size * 3);
     for (let i = 0; i < desc.size; i++) {
       const c = i % cols;
       const r = Math.floor(i / cols);
       positions[i * 3] = x;
       positions[i * 3 + 1] = PANEL_BASE_Y + (rows - 1 - r) * NODE_GAP;
-      positions[i * 3 + 2] = (c - (cols - 1) / 2) * NODE_GAP;
+      positions[i * 3 + 2] = hasExplicitGrid
+        ? ((cols - 1) / 2 - c) * NODE_GAP
+        : (c - (cols - 1) / 2) * NODE_GAP;
     }
 
     const mesh = new THREE.InstancedMesh(
@@ -281,10 +441,12 @@ export class NetworkView implements VisualizationScene<NetworkPayload> {
     ].flat();
     const frameGeom = new THREE.BufferGeometry();
     frameGeom.setAttribute('position', new THREE.Float32BufferAttribute(frame, 3));
-    this.root.add(new THREE.LineSegments(frameGeom, new THREE.LineBasicMaterial({ color: PALETTE.frame })));
+    const frameMaterial = new THREE.LineBasicMaterial({ color: PALETTE.frame });
+    this.root.add(new THREE.LineSegments(frameGeom, frameMaterial));
 
+    const labelOffset = desc.id === this.embedLayerId ? 0.78 : 0.5;
     const label = createTextSprite(desc.label, PALETTE.phosphor, 0.32);
-    label.position.set(x, top + 0.5, 0);
+    label.position.set(x, top + labelOffset, 0);
     this.root.add(label);
 
     if (desc.kind === 'output') {
@@ -300,6 +462,8 @@ export class NetworkView implements VisualizationScene<NetworkPayload> {
     return {
       desc,
       mesh,
+      frameMaterial,
+      cols,
       positions,
       display: new Float32Array(desc.size),
       target: new Float32Array(desc.size),
@@ -335,16 +499,28 @@ export class NetworkView implements VisualizationScene<NetworkPayload> {
     return { desc, from, to, lines, colors, weights: new Float32Array(count) };
   }
 
-  /** Launch pulses along the connections with the largest |activation × weight|. */
+  /** Launch forward pulses along the connections with the largest |activation × weight|. */
   private spawnPulses(): void {
+    this.emitConnectionPulses('forward', 0);
+  }
+
+  /** Launch reverse backprop pulses right-to-left across W2 and W1. */
+  private spawnReversePulses(): void {
+    this.emitConnectionPulses('reverse', PULSE_DURATION * 0.22);
+  }
+
+  private emitConnectionPulses(direction: 'forward' | 'reverse', initialAge: number): void {
+    const isReverse = direction === 'reverse';
     for (const conn of this.connections) {
       const { rows, cols } = conn.desc;
       const best: { score: number; i: number; j: number; sign: number }[] = [];
       for (let i = 0; i < rows; i++) {
-        const a = conn.from.raw[i] ?? 0;
-        if (a === 0) continue;
+        const aFrom = conn.from.raw[i] ?? 0;
+        if (!isReverse && aFrom === 0) continue;
         for (let j = 0; j < cols; j++) {
-          const contribution = a * conn.weights[i * cols + j];
+          const act = isReverse ? (conn.to.raw[j] ?? 0) : aFrom;
+          if (act === 0) continue;
+          const contribution = act * conn.weights[i * cols + j];
           const score = Math.abs(contribution);
           if (best.length < PULSES_PER_CONNECTION || score > best[best.length - 1].score) {
             best.push({ score, i, j, sign: Math.sign(contribution) });
@@ -356,10 +532,15 @@ export class NetworkView implements VisualizationScene<NetworkPayload> {
       for (const b of best) {
         const slot = this.pulseCursor;
         this.pulseCursor = (this.pulseCursor + 1) % PULSE_POOL;
-        this.pulseFrom.set(conn.from.positions.subarray(b.i * 3, b.i * 3 + 3), slot * 3);
-        this.pulseTo.set(conn.to.positions.subarray(b.j * 3, b.j * 3 + 3), slot * 3);
-        this.pulseAge[slot] = 0;
-        const c = b.sign >= 0 ? PALETTE.cyan : PALETTE.magenta;
+        const fromPos = isReverse ? conn.to.positions : conn.from.positions;
+        const fromIdx = isReverse ? b.j : b.i;
+        const toPos = isReverse ? conn.from.positions : conn.to.positions;
+        const toIdx = isReverse ? b.i : b.j;
+        this.pulseFrom.set(fromPos.subarray(fromIdx * 3, fromIdx * 3 + 3), slot * 3);
+        this.pulseTo.set(toPos.subarray(toIdx * 3, toIdx * 3 + 3), slot * 3);
+        this.pulseAge[slot] = initialAge;
+        const positiveColor = isReverse ? PALETTE.amber : PALETTE.cyan;
+        const c = b.sign >= 0 ? positiveColor : PALETTE.magenta;
         this.pulseColor[slot * 3] = c.r;
         this.pulseColor[slot * 3 + 1] = c.g;
         this.pulseColor[slot * 3 + 2] = c.b;

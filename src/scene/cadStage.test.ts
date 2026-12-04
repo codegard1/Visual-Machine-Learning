@@ -29,7 +29,7 @@ describe('CameraRig', () => {
 
   it('transitions across presets via shortest azimuth arc and clamps rotation/zoom', () => {
     const rig = new CameraRig();
-    const presets: readonly ViewPreset[] = ['top', 'front', 'side', 'iso'];
+    const presets: readonly ViewPreset[] = ['top', 'front', 'side', 'embed', 'iso'];
     for (const preset of presets) {
       rig.setPreset(preset);
       rig.update(5);
@@ -37,6 +37,16 @@ describe('CameraRig', () => {
       expect(Number.isFinite(rig.camera.position.y)).toBe(true);
       expect(Number.isFinite(rig.camera.position.z)).toBe(true);
     }
+
+    // Embed preset zooms onto the upstream context/table stage and returns cleanly to iso.
+    rig.setPreset('embed');
+    rig.update(10);
+    expect(rig.target.x).toBeCloseTo(-4.6, 2);
+    expect(rig.camera.zoom).toBeCloseTo(1.65, 2);
+    rig.setPreset('iso');
+    rig.update(10);
+    expect(rig.target.x).toBeCloseTo(0, 2);
+    expect(rig.camera.zoom).toBeCloseTo(1, 2);
 
     // Top view places camera nearly straight above target.
     rig.setPreset('top');

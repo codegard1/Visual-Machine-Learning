@@ -18,6 +18,15 @@ export interface NetworkTopology {
   readonly connections: readonly ConnectionDescriptor[];
   /** Token vocabulary (index -> character). */
   readonly vocab: readonly string[];
+  /** Optional embedding table metadata for the upstream context lookup stage. */
+  readonly embedding?: EmbeddingDescriptor;
+}
+
+export interface EmbeddingDescriptor {
+  readonly layerId: string;
+  readonly contextSize: number;
+  readonly embedDim: number;
+  readonly vocabSize: number;
 }
 
 export interface LayerDescriptor {
@@ -26,6 +35,9 @@ export interface LayerDescriptor {
   readonly size: number;
   /** Semantic role, used for colouring/legend. */
   readonly kind: 'input' | 'hidden' | 'output';
+  /** Optional explicit grid rows/columns (overrides square auto-layout when rows * cols === size). */
+  readonly rows?: number;
+  readonly cols?: number;
 }
 
 export interface ConnectionDescriptor {
@@ -71,6 +83,27 @@ export interface PredictionTelemetry {
   readonly topK: readonly TokenProbability[];
 }
 
+export interface EmbeddingTelemetry {
+  /** Token indices for each context slot (length === contextSize). */
+  readonly contextIndices: readonly number[];
+  /** Copy of row-major V x E embedding lookup table C. */
+  readonly table: Float32Array;
+  /** Max |C| across `table` for consistent normalization. */
+  readonly maxAbs: number;
+  /** Pre-update V x E embedding table C captured right before the last SGD step. */
+  readonly tableBefore?: Float32Array;
+  /** Signed per-cell SGD update delta (C_after - C_before = -lr * dC), length V x E. */
+  readonly tableDelta?: Float32Array;
+  /** Max |tableDelta| across the table for normalizing backprop visual intensity. */
+  readonly maxDeltaAbs?: number;
+  /** Surrounding corpus snippet for the floating ticker. */
+  readonly snippet: string;
+  /** Start index of the active context substring within `snippet`. */
+  readonly snippetContextStart: number;
+  /** Length of the active context substring within `snippet`. */
+  readonly snippetContextLength: number;
+}
+
 /** Everything a consumer needs to render one training step. */
 export interface TrainingSnapshot {
   readonly step: number;
@@ -85,6 +118,8 @@ export interface TrainingSnapshot {
   readonly prediction: PredictionTelemetry;
   /** A short sampled continuation, refreshed periodically. */
   readonly sample: string;
+  /** Optional embedding lookup state for the upstream context pipeline. */
+  readonly embedding?: EmbeddingTelemetry;
 }
 
 /** Run-state of the training loop, mirrored to the HUD. */
@@ -92,6 +127,8 @@ export interface TrainingStatus {
   readonly running: boolean;
   readonly learningRate: number;
   readonly stepsPerTick: number;
+  /** Time-paced slow-mo interval in seconds between single steps (`0` = frame-paced). */
+  readonly stepIntervalSec?: number;
 }
 
 /** Aggregate state held by the telemetry store. */

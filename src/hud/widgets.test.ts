@@ -1,7 +1,8 @@
 // @vitest-environment happy-dom
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { AlgorithmDescriptor, HyperparameterValue } from '../telemetry/types';
+import type { AlgorithmDescriptor, HyperparameterValue, TelemetryState } from '../telemetry/types';
 import { AlgorithmPicker } from './algorithmPicker';
+import { EmbeddingInspector } from './embeddingInspector';
 import { HyperparamForm } from './hyperparamForm';
 import { RunScrubber } from './runScrubber';
 import { Sparkline } from './sparkline';
@@ -316,5 +317,100 @@ describe('Isolated HUD widgets', () => {
     expect(ops).toContain('clearRect');
     expect(ops.some((op) => op.startsWith('fillText:MAX 3.200'))).toBe(true);
     expect(ops.some((op) => op.startsWith('fillText:MIN 1.200'))).toBe(true);
+  });
+
+  it('EmbeddingInspector shows d0..d5 values, diverging bars, context state, nav wrap, and close/Escape', () => {
+    const container = document.createElement('section');
+    document.body.appendChild(container);
+    const onSelectRow = vi.fn();
+    const inspector = new EmbeddingInspector(container, { onSelectRow });
+
+    expect(container.hidden).toBe(true);
+
+    const state: TelemetryState = {
+      topology: {
+        vocab: [' ', 'a', 'b'],
+        layers: [{ id: 'embed', label: 'EMBED 2x3', size: 6, kind: 'input', rows: 2, cols: 3 }],
+        connections: [],
+        embedding: { layerId: 'embed', contextSize: 2, embedDim: 3, vocabSize: 3 },
+      },
+      latest: {
+        step: 4,
+        loss: 1.1,
+        smoothedLoss: 1.2,
+        learningRate: 0.2,
+        batchSize: 8,
+        layers: [],
+        weights: [],
+        prediction: { context: 'ab', target: ' ', targetProbability: 0.5, topK: [] },
+        sample: 'ab ',
+        embedding: {
+          contextIndices: [1, 2],
+          table: new Float32Array([
+            0.5, -0.5, 0.0,
+            1.25, -0.75, 0.5,
+            -0.1, 0.2, -0.3,
+          ]),
+          maxAbs: 1.25,
+          tableDelta: new Float32Array([
+            0.0, 0.0, 0.0,
+            0.012, -0.025, 0.0001,
+            0.0, 0.0, 0.0,
+          ]),
+          maxDeltaAbs: 0.025,
+          snippet: 'ab',
+          snippetContextStart: 0,
+          snippetContextLength: 2,
+        },
+      },
+      status: { running: false, learningRate: 0.2, stepsPerTick: 1, stepIntervalSec: 0 },
+      lossHistory: [1.1],
+    };
+
+    inspector.render(state);
+    expect(container.hidden).toBe(true);
+
+    // Select row 1 ('a', in context)
+    inspector.setSelectedRow(1);
+    expect(container.hidden).toBe(false);
+    expect(container.querySelector('[data-field="token"]')?.textContent).toBe('"a"');
+    expect(container.querySelector('[data-field="row"]')?.textContent).toBe('2 / 3');
+    expect(container.querySelector('[data-field="ctxState"]')?.textContent).toBe('IN CTX');
+    expect(container.querySelector('[data-field="norm"]')?.textContent).toBe(
+      Math.sqrt(1.25 * 1.25 + 0.75 * 0.75 + 0.5 * 0.5).toFixed(3),
+    );
+
+    const rows = Array.from(container.querySelectorAll('.embed-dims li'));
+    expect(rows).toHaveLength(3);
+    expect(rows[0].querySelector('.value')?.textContent).toBe('+1.250');
+    expect(rows[0].querySelector('.bar')?.classList.contains('is-pos')).toBe(true);
+    expect(rows[0].querySelector('.delta')?.textContent).toBe('+0.012');
+    expect(rows[1].querySelector('.value')?.textContent).toBe('-0.750');
+    expect(rows[1].querySelector('.bar')?.classList.contains('is-neg')).toBe(true);
+    expect(rows[1].querySelector('.delta')?.textContent).toBe('-0.025');
+    expect(rows[2].querySelector('.delta')?.textContent).toBe('0.000');
+
+    // Select row 0 (' ', idle)
+    inspector.setSelectedRow(0);
+    expect(container.querySelector('[data-field="token"]')?.textContent).toBe('"␣"');
+    expect(container.querySelector('[data-field="ctxState"]')?.textContent).toBe('IDLE');
+
+    // PREV wraps 0 -> 2, NEXT wraps after selecting 2 -> 0
+    container.querySelector<HTMLButtonElement>('[data-step="-1"]')?.click();
+    expect(onSelectRow).toHaveBeenLastCalledWith(2);
+
+    inspector.setSelectedRow(2);
+    container.querySelector<HTMLButtonElement>('[data-step="1"]')?.click();
+    expect(onSelectRow).toHaveBeenLastCalledWith(0);
+
+    // Escape and close button dismiss
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+    expect(onSelectRow).toHaveBeenLastCalledWith(null);
+
+    container.querySelector<HTMLButtonElement>('[data-action="close"]')?.click();
+    expect(onSelectRow).toHaveBeenLastCalledWith(null);
+
+    inspector.dispose();
+    expect(container.children).toHaveLength(0);
   });
 });

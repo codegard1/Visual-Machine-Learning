@@ -11,6 +11,7 @@ export interface EngineCreationContext {
 export interface SimulationStatus {
   readonly running: boolean;
   readonly stepsPerTick: number;
+  readonly stepIntervalSec: number;
   readonly hyperparameters: Readonly<Record<string, HyperparameterValue>>;
 }
 
@@ -41,6 +42,7 @@ export interface SimulationLoopOptions<
 > {
   readonly seed: number;
   readonly stepsPerTick?: number;
+  readonly stepIntervalSec?: number;
   readonly hooks?: SimulationLoopHooks<TSnapshot, TTopology, TEngine>;
 }
 
@@ -65,6 +67,8 @@ export class SimulationLoop<
   #engine: TEngine;
   #running = false;
   #stepsPerTick: number;
+  #stepIntervalSec = 0;
+  #stepElapsed = 0;
   #resets = 0;
 
   constructor(
@@ -75,6 +79,8 @@ export class SimulationLoop<
     this.#baseSeed = options.seed;
     this.#hooks = options.hooks ?? {};
     this.#stepsPerTick = clampInt(options.stepsPerTick ?? 1, 1, MAX_STEPS_PER_TICK);
+    this.#stepIntervalSec = clampInterval(options.stepIntervalSec ?? 0);
+    if (this.#stepIntervalSec > 0) this.#stepsPerTick = 1;
     this.#engine = createEngine({ seed: options.seed, hyperparameters: {} });
     this.#hooks.onEngineChanged?.(this.#engine, 'initial');
     this.#hooks.onSnapshot?.(this.#engine.snapshot());
@@ -93,9 +99,17 @@ export class SimulationLoop<
     return this.#stepsPerTick;
   }
 
+  get stepIntervalSec(): number {
+    return this.#stepIntervalSec;
+  }
+
   play(): void {
     if (this.#running) return;
     this.#running = true;
+    if (this.#stepIntervalSec > 0) {
+      // Trigger the first slow-mo step immediately on play instead of waiting a full interval.
+      this.#stepElapsed = this.#stepIntervalSec;
+    }
     this.emitStatus();
   }
 
@@ -142,6 +156,28 @@ export class SimulationLoop<
 
   setStepsPerTick(steps: number): void {
     this.#stepsPerTick = clampInt(steps, 1, MAX_STEPS_PER_TICK);
+    this.#stepIntervalSec = 0;
+    this.#stepElapsed = 0;
+    this.emitStatus();
+  }
+
+  setStepInterval(seconds: number): void {
+    this.#stepIntervalSec = clampInterval(seconds);
+    if (this.#stepIntervalSec > 0) this.#stepsPerTick = 1;
+    this.#stepElapsed = 0;
+    this.emitStatus();
+  }
+
+  setSpeed(stepsPerTick: number, stepIntervalSec = 0): void {
+    const interval = clampInterval(stepIntervalSec);
+    if (interval > 0) {
+      this.#stepIntervalSec = interval;
+      this.#stepsPerTick = 1;
+    } else {
+      this.#stepIntervalSec = 0;
+      this.#stepsPerTick = clampInt(stepsPerTick, 1, MAX_STEPS_PER_TICK);
+    }
+    this.#stepElapsed = 0;
     this.emitStatus();
   }
 
@@ -155,8 +191,19 @@ export class SimulationLoop<
   }
 
   /** Advances the engine and returns true when a new snapshot was published. */
-  tick(): boolean {
+  tick(dt = 0): boolean {
     if (!this.#running) return false;
+    if (this.#stepIntervalSec > 0) {
+      this.#stepElapsed += Math.max(0, Number.isFinite(dt) ? dt : 0);
+      if (this.#stepElapsed < this.#stepIntervalSec) return false;
+      this.#stepElapsed = Math.min(
+        this.#stepElapsed - this.#stepIntervalSec,
+        this.#stepIntervalSec * 0.5,
+      );
+      this.#engine.trainStep();
+      this.#hooks.onSnapshot?.(this.#engine.snapshot());
+      return true;
+    }
     for (let i = 0; i < this.#stepsPerTick; i++) this.#engine.trainStep();
     this.#hooks.onSnapshot?.(this.#engine.snapshot());
     return true;
@@ -166,6 +213,7 @@ export class SimulationLoop<
     this.#hooks.onStatus?.({
       running: this.#running,
       stepsPerTick: this.#stepsPerTick,
+      stepIntervalSec: this.#stepIntervalSec,
       hyperparameters: this.#engine.getHyperparameters(),
     });
   }
@@ -174,4 +222,9 @@ export class SimulationLoop<
 function clampInt(value: number, lo: number, hi: number): number {
   if (!Number.isFinite(value)) return lo;
   return Math.min(hi, Math.max(lo, Math.round(value)));
+}
+
+function clampInterval(seconds: number): number {
+  if (!Number.isFinite(seconds) || seconds <= 0) return 0;
+  return Math.min(60, seconds);
 }
