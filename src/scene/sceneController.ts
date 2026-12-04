@@ -57,6 +57,7 @@ export class SceneController {
     startY: number;
     moved: boolean;
     id: number;
+    mode: 'rotate' | 'pan';
   } | null = null;
   private readonly raycaster = new THREE.Raycaster();
   private readonly pointerNdc = new THREE.Vector2();
@@ -85,6 +86,7 @@ export class SceneController {
     canvas.addEventListener('pointercancel', this.onPointerUp);
     canvas.addEventListener('pointerleave', this.onPointerLeave);
     canvas.addEventListener('wheel', this.onWheel, { passive: false });
+    canvas.addEventListener('contextmenu', this.onContextMenu);
   }
 
   /** Mount an isolated `VisualizationScene`, disposing and detaching any previous scene. */
@@ -199,6 +201,7 @@ export class SceneController {
     canvas.removeEventListener('pointercancel', this.onPointerUp);
     canvas.removeEventListener('pointerleave', this.onPointerLeave);
     canvas.removeEventListener('wheel', this.onWheel);
+    canvas.removeEventListener('contextmenu', this.onContextMenu);
     this.syncPostProcessor(false);
     if (this.mounted) {
       this.mounted.dispose();
@@ -250,6 +253,9 @@ export class SceneController {
   }
 
   private readonly onPointerDown = (e: PointerEvent): void => {
+    const mode: 'rotate' | 'pan' =
+      e.button === 1 || e.button === 2 || e.shiftKey ? 'pan' : 'rotate';
+    if (mode === 'pan') e.preventDefault();
     this.dragging = {
       x: e.clientX,
       y: e.clientY,
@@ -257,6 +263,7 @@ export class SceneController {
       startY: e.clientY,
       moved: false,
       id: e.pointerId,
+      mode,
     };
     this.renderer.domElement.setPointerCapture(e.pointerId);
   };
@@ -274,7 +281,18 @@ export class SceneController {
       const dy = e.clientY - this.dragging.y;
       this.dragging.x = e.clientX;
       this.dragging.y = e.clientY;
-      this.rig.rotate(-dx * 0.006, dy * 0.006);
+      if (this.dragging.mode === 'pan') {
+        const rect = this.renderer.domElement.getBoundingClientRect();
+        this.rig.pan(
+          dx,
+          dy,
+          rect.width || this.container.clientWidth || 1,
+          rect.height || this.container.clientHeight || 1,
+        );
+        this.renderer.domElement.style.cursor = 'grabbing';
+      } else {
+        this.rig.rotate(-dx * 0.006, dy * 0.006);
+      }
       return;
     }
     if (this.dragging) return;
@@ -285,8 +303,10 @@ export class SceneController {
 
   private readonly onPointerUp = (e: PointerEvent): void => {
     if (!this.dragging || this.dragging.id !== e.pointerId) return;
-    const wasClick = !this.dragging.moved && e.type === 'pointerup';
+    const wasClick =
+      this.dragging.mode === 'rotate' && !this.dragging.moved && e.type === 'pointerup' && e.button === 0;
     this.dragging = null;
+    this.renderer.domElement.style.cursor = '';
     if (!wasClick) return;
     const hit = this.pickTargetAtClient(e.clientX, e.clientY);
     const same =
@@ -315,5 +335,9 @@ export class SceneController {
   private readonly onWheel = (e: WheelEvent): void => {
     e.preventDefault();
     this.rig.zoomBy(Math.exp(-e.deltaY * 0.001));
+  };
+
+  private readonly onContextMenu = (e: MouseEvent): void => {
+    e.preventDefault();
   };
 }

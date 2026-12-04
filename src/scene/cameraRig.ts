@@ -24,10 +24,13 @@ const PRESETS: Record<ViewPreset, PresetSpec> = {
 const DISTANCE = 60;
 const MIN_ZOOM = 0.4;
 const MAX_ZOOM = 4;
+const PAN_LIMIT_XZ = 30;
+const PAN_MIN_Y = -15;
+const PAN_MAX_Y = 25;
 
 /**
  * Orthographic camera with eased transitions between isometric/orthographic
- * presets, optional slow orbit, drag-to-rotate and wheel zoom.
+ * presets, optional slow orbit, drag-to-rotate, screen-space pan, and wheel zoom.
  */
 export class CameraRig {
   readonly camera: THREE.OrthographicCamera;
@@ -39,6 +42,8 @@ export class CameraRig {
   private goalAzimuth = this.azimuth;
   private goalElevation = this.elevation;
   private readonly goalTarget = new THREE.Vector3(0, 1, 0);
+  private readonly panRight = new THREE.Vector3();
+  private readonly panUp = new THREE.Vector3();
   private goalZoom = 1;
   private readonly viewSize: number;
 
@@ -73,6 +78,36 @@ export class CameraRig {
   rotate(dAzimuth: number, dElevation: number): void {
     this.goalAzimuth += dAzimuth;
     this.goalElevation = THREE.MathUtils.clamp(this.goalElevation + dElevation, -10 * DEG, 89.5 * DEG);
+  }
+
+  /** Pans the camera target in screen space given pointer deltas and viewport size in pixels. */
+  pan(dxPx: number, dyPx: number, viewportWidth: number, viewportHeight: number): void {
+    if (
+      !Number.isFinite(dxPx) ||
+      !Number.isFinite(dyPx) ||
+      !Number.isFinite(viewportWidth) ||
+      !Number.isFinite(viewportHeight) ||
+      viewportWidth <= 0 ||
+      viewportHeight <= 0
+    ) {
+      return;
+    }
+    this.camera.updateMatrixWorld();
+    const zoom = Math.max(MIN_ZOOM, this.camera.zoom);
+    const worldWidth = (this.camera.right - this.camera.left) / zoom;
+    const worldHeight = (this.camera.top - this.camera.bottom) / zoom;
+
+    this.panRight.setFromMatrixColumn(this.camera.matrixWorld, 0).normalize();
+    this.panUp.setFromMatrixColumn(this.camera.matrixWorld, 1).normalize();
+
+    const moveRight = -(dxPx / viewportWidth) * worldWidth;
+    const moveUp = (dyPx / viewportHeight) * worldHeight;
+
+    this.goalTarget.addScaledVector(this.panRight, moveRight);
+    this.goalTarget.addScaledVector(this.panUp, moveUp);
+    this.goalTarget.x = THREE.MathUtils.clamp(this.goalTarget.x, -PAN_LIMIT_XZ, PAN_LIMIT_XZ);
+    this.goalTarget.y = THREE.MathUtils.clamp(this.goalTarget.y, PAN_MIN_Y, PAN_MAX_Y);
+    this.goalTarget.z = THREE.MathUtils.clamp(this.goalTarget.z, -PAN_LIMIT_XZ, PAN_LIMIT_XZ);
   }
 
   zoomBy(factor: number): void {

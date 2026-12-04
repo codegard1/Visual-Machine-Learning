@@ -112,6 +112,7 @@ export class WorkstationController {
   private readonly titlePanelEl: HTMLElement;
   private readonly metricsPanelEl: HTMLElement;
   private readonly softmaxPanelEl: HTMLElement;
+  private readonly viewportBarEl: HTMLElement;
   private readonly controlsEl: HTMLElement;
 
   // Modular widgets
@@ -132,8 +133,12 @@ export class WorkstationController {
   private readonly compareBtn: HTMLButtonElement;
   private readonly loopBtn: HTMLButtonElement;
   private readonly linkBaseBtn: HTMLButtonElement;
+  private readonly keysBtn: HTMLButtonElement;
+  private readonly keysLegendEl: HTMLElement;
   private readonly baselineLinkBarEl: HTMLElement;
   private readonly inspectRowEl: HTMLElement;
+  private readonly embedViewBtn: HTMLButtonElement;
+  private readonly manifoldToggleBtn: HTMLButtonElement;
   private readonly speedInput: HTMLInputElement;
   private readonly speedOutEl: HTMLElement;
   private activeInspection: NetworkInspectionTarget | null = null;
@@ -149,6 +154,7 @@ export class WorkstationController {
   private compareMode = false;
   private autoLoop = true;
   private linkBaseline = false;
+  private showKeys = false;
   private convergedHoldSec = 0;
   private shadowBaseline: ShadowBaselineComparator | null = null;
   private probeBridge: BaselineProbeBridge | null = null;
@@ -235,10 +241,26 @@ export class WorkstationController {
     const scrubberRoot = document.createElement('section');
     this.rightColEl.append(pickerRoot, this.softmaxPanelEl, compareRoot, scrubberRoot);
 
+    this.viewportBarEl = document.createElement('section');
+    this.viewportBarEl.className = 'panel viewport-bar';
+    this.viewportBarEl.innerHTML = /* html */ `
+      <div class="row views">
+        <span class="row-label">VIEW</span>
+        ${VIEWS.map((v) => `<button type="button" data-view="${v}">${v.toUpperCase()}</button>`).join('')}
+      </div>
+      <div class="row toggles">
+        <span class="row-label">LAYER</span>
+        ${TOGGLES.map((t) => `<button type="button" data-toggle="${t}">${t.toUpperCase()}</button>`).join('')}
+      </div>
+    `;
+
     this.controlsEl = document.createElement('section');
     this.controlsEl.className = 'panel controls';
     this.controlsEl.innerHTML = /* html */ `
-      <h2>CONTROL</h2>
+      <div class="controls-header">
+        <h2>CONTROL</h2>
+        <button type="button" class="keys-toggle" data-action="keys" title="Toggle keyboard shortcuts">? KEYS</button>
+      </div>
       <div class="row">
         <button type="button" data-action="play" class="primary">RUN</button>
         <button type="button" data-action="step">STEP</button>
@@ -249,22 +271,19 @@ export class WorkstationController {
         <input type="range" data-input="speed" step="1" min="0" max="${SPEED_STOPS.length - 1}" />
         <output data-field="speedOut"></output>
       </label>
-      <div class="row views">
-        ${VIEWS.map((v) => `<button type="button" data-view="${v}">${v.toUpperCase()}</button>`).join('')}
-      </div>
-      <div class="row toggles">
-        ${TOGGLES.map((t) => `<button type="button" data-toggle="${t}">${t.toUpperCase()}</button>`).join('')}
+      <div class="row modes">
+        <span class="row-label">MODE</span>
         <button type="button" data-action="compare">COMPARE</button>
         <button type="button" data-action="loop">LOOP</button>
         <button type="button" data-action="link-baseline">LINK BASE</button>
       </div>
       <div class="row inspect-row" data-inspect-row="true">
-        <span class="inspect-label">INSPECT</span>
+        <span class="row-label">INSPECT</span>
         <button type="button" data-inspect="embedding">TABLE C</button>
         <button type="button" data-inspect="hidden">TANH 24</button>
         <button type="button" data-inspect="output">SOFTMAX 27</button>
       </div>
-      <div class="keys">SPACE run/halt · . step · R reset · 1-5 view · G L P O B M C U K toggles · drag/wheel camera</div>
+      <div class="keys" data-keys-legend="true" hidden>SPACE run/halt · . step · R reset · 1-5 view · G L P O B M C U K toggles · drag orbit · right/shift-drag pan · wheel zoom</div>
     `;
 
     const inspectorRoot = document.createElement('section');
@@ -273,6 +292,7 @@ export class WorkstationController {
     this.hudEl.append(
       this.leftColEl,
       this.rightColEl,
+      this.viewportBarEl,
       this.controlsEl,
       inspectorRoot,
       tanhRoot,
@@ -288,8 +308,12 @@ export class WorkstationController {
     this.compareBtn = this.query<HTMLButtonElement>(this.controlsEl, '[data-action="compare"]');
     this.loopBtn = this.query<HTMLButtonElement>(this.controlsEl, '[data-action="loop"]');
     this.linkBaseBtn = this.query<HTMLButtonElement>(this.controlsEl, '[data-action="link-baseline"]');
+    this.keysBtn = this.query<HTMLButtonElement>(this.controlsEl, '[data-action="keys"]');
+    this.keysLegendEl = this.query<HTMLElement>(this.controlsEl, '[data-keys-legend="true"]');
     this.baselineLinkBarEl = this.query<HTMLElement>(this.metricsPanelEl, '[data-field="baselineLinkBar"]');
     this.inspectRowEl = this.query<HTMLElement>(this.controlsEl, '[data-inspect-row="true"]');
+    this.embedViewBtn = this.query<HTMLButtonElement>(this.viewportBarEl, '[data-view="embed"]');
+    this.manifoldToggleBtn = this.query<HTMLButtonElement>(this.viewportBarEl, '[data-toggle="manifold"]');
     this.speedInput = this.query<HTMLInputElement>(this.controlsEl, '[data-input="speed"]');
     this.speedOutEl = this.query<HTMLElement>(this.controlsEl, '[data-field="speedOut"]');
     this.sparkline = new Sparkline(this.query<HTMLCanvasElement>(this.metricsPanelEl, 'canvas.sparkline'));
@@ -367,6 +391,7 @@ export class WorkstationController {
     });
     this.scene.setOnInspectTargetSelect((target) => this.setInspectionTarget(target));
 
+    this.viewportBarEl.addEventListener('click', this.onControlsClick);
     this.controlsEl.addEventListener('click', this.onControlsClick);
     this.controlsEl.addEventListener('input', this.onControlsInput);
     window.addEventListener('keydown', this.onKey);
@@ -499,6 +524,7 @@ export class WorkstationController {
       cancelAnimationFrame(this.rafId);
       this.rafId = null;
     }
+    this.viewportBarEl.removeEventListener('click', this.onControlsClick);
     this.controlsEl.removeEventListener('click', this.onControlsClick);
     this.controlsEl.removeEventListener('input', this.onControlsInput);
     window.removeEventListener('keydown', this.onKey);
@@ -568,7 +594,10 @@ export class WorkstationController {
     this.linkBaseBtn.title = linkable
       ? 'Link baseline char-mlp state & action comparison'
       : 'Baseline linking not available for this algorithm';
-    this.inspectRowEl.hidden = desc.id !== 'char-mlp';
+    const isCharMlp = desc.id === 'char-mlp';
+    this.inspectRowEl.hidden = !isCharMlp;
+    this.embedViewBtn.hidden = !isCharMlp;
+    this.manifoldToggleBtn.hidden = !isCharMlp;
     this.setInspectionTarget(null);
     this.setField('subtitle', `${desc.shortName.toUpperCase()} · WAVE ${desc.wave}`);
     this.setField('waveBadge', `WAVE ${desc.wave}`);
@@ -1082,10 +1111,10 @@ export class WorkstationController {
   }
 
   private syncControlButtons(): void {
-    this.controlsEl.querySelectorAll<HTMLButtonElement>('[data-view]').forEach((btn) => {
+    this.viewportBarEl.querySelectorAll<HTMLButtonElement>('[data-view]').forEach((btn) => {
       btn.classList.toggle('active', btn.dataset.view === this.activeView);
     });
-    this.controlsEl.querySelectorAll<HTMLButtonElement>('[data-toggle]').forEach((btn) => {
+    this.viewportBarEl.querySelectorAll<HTMLButtonElement>('[data-toggle]').forEach((btn) => {
       const key = btn.dataset.toggle as keyof ViewOptions;
       btn.classList.toggle('active', this.viewOptions[key]);
     });
@@ -1098,6 +1127,8 @@ export class WorkstationController {
       'active',
       this.linkBaseline && BASELINE_LINKABLE_ALGORITHMS.has(this.activeEntry.descriptor.id),
     );
+    this.keysBtn.classList.toggle('active', this.showKeys);
+    this.keysLegendEl.hidden = !this.showKeys;
   }
 
   private setField(field: string, text: string): void {
@@ -1143,6 +1174,10 @@ export class WorkstationController {
     else if (action === 'compare') this.setCompareMode(!this.compareMode);
     else if (action === 'loop') this.setAutoLoop(!this.autoLoop);
     else if (action === 'link-baseline') this.setBaselineLinked(!this.linkBaseline);
+    else if (action === 'keys') {
+      this.showKeys = !this.showKeys;
+      this.syncControlButtons();
+    }
     else if (
       inspect === 'embedding' ||
       inspect === 'hidden' ||
@@ -1198,6 +1233,9 @@ export class WorkstationController {
       if (BASELINE_LINKABLE_ALGORITHMS.has(this.activeEntry.descriptor.id)) {
         this.setBaselineLinked(!this.linkBaseline);
       }
+    } else if (key === '?') {
+      this.showKeys = !this.showKeys;
+      this.syncControlButtons();
     } else if (/^[1-5]$/.test(key)) {
       this.setView(VIEWS[Number(key) - 1]);
     } else if (Object.hasOwn(TOGGLE_KEYS, key)) {

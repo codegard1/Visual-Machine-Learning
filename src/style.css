@@ -256,31 +256,93 @@ pre {
   min-height: 4.2em;
 }
 
-.controls {
+.controls,
+.viewport-bar {
   left: 50%;
-  bottom: 16px;
   transform: translateX(-50%);
   width: min(560px, calc(100% - 32px));
 }
-.controls .row {
+.controls {
+  bottom: 16px;
+}
+.viewport-bar {
+  top: 12px;
+  padding: 6px 10px;
+}
+.controls-header {
   display: flex;
-  gap: 6px;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 6px;
+  border-bottom: 1px dashed var(--dim);
+  padding-bottom: 3px;
+}
+.controls-header h2 {
+  margin: 0;
+  padding: 0;
+  border: none;
+}
+.controls .keys-toggle {
+  flex: 0 0 auto;
+  font-size: 9px;
+  padding: 1px 6px;
+  color: var(--cyan);
+  border-color: var(--dim);
+}
+.controls .row,
+.viewport-bar .row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
   margin-bottom: 6px;
 }
-.controls button {
-  flex: 1;
-  font: inherit;
+.viewport-bar .row:last-child,
+.controls .row:last-child {
+  margin-bottom: 0;
+}
+.controls .row-label,
+.viewport-bar .row-label {
+  flex: 0 0 46px;
+  font-size: 9px;
   letter-spacing: 0.1em;
+  color: var(--line);
+}
+.controls button,
+.viewport-bar button {
+  flex: 1 1 auto;
+  min-width: 0;
+  font: inherit;
+  letter-spacing: 0.08em;
   color: var(--phosphor);
   background: transparent;
   border: 1px solid var(--line);
   padding: 4px 6px;
   cursor: pointer;
+  white-space: nowrap;
 }
-.controls button:hover {
+.viewport-bar button,
+.controls .modes button,
+.controls .inspect-row button {
+  font-size: 10px;
+  padding: 3px 6px;
+}
+.controls button[hidden],
+.viewport-bar button[hidden] {
+  display: none;
+}
+.controls button:disabled,
+.viewport-bar button:disabled {
+  opacity: 0.38;
+  cursor: default;
+}
+.controls button:hover:not(:disabled):not(.active),
+.viewport-bar button:hover:not(:disabled):not(.active) {
   background: rgba(57, 255, 156, 0.08);
 }
-.controls button.active {
+.controls button.active,
+.viewport-bar button.active {
   color: var(--bg);
   background: var(--phosphor);
   border-color: var(--phosphor);
@@ -290,6 +352,7 @@ pre {
   border-color: var(--amber);
 }
 .controls button:focus-visible,
+.viewport-bar button:focus-visible,
 .controls input:focus-visible {
   outline: 1px dashed var(--cyan);
   outline-offset: 2px;
@@ -1194,8 +1257,11 @@ pre {
   border-color: var(--phosphor);
 }
 
-.hud > .hud-col-left ~ .controls {
+.hud > .hud-col-left ~ .controls,
+.hud > .hud-col-left ~ .viewport-bar {
   width: min(520px, calc(100% - 600px));
+}
+.hud > .hud-col-left ~ .controls {
   bottom: 12px;
 }
 
@@ -1204,7 +1270,8 @@ pre {
   .hud-col-right {
     display: none;
   }
-  .hud > .hud-col-left ~ .controls {
+  .hud > .hud-col-left ~ .controls,
+  .hud > .hud-col-left ~ .viewport-bar {
     width: min(560px, calc(100% - 32px));
   }
   .hud > .hud-col-left ~ .embed-inspector,
