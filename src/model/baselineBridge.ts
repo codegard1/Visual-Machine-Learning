@@ -6,6 +6,7 @@ import type {
   TrainingSnapshot,
 } from '../telemetry/types';
 import { CharModel } from './charModel';
+import { DEFAULT_CORPUS_ID, type CorpusId } from './corpus';
 import type {
   AlgorithmEngine,
   AlgorithmWeights,
@@ -51,12 +52,17 @@ export interface ShadowBaselineComparison {
  */
 export class ShadowBaselineComparator {
   readonly #seed: number;
+  #corpusId: CorpusId;
   #shadow: Trainer;
 
-  constructor(options: { readonly seed?: number; readonly learningRate?: number } = {}) {
+  constructor(
+    options: { readonly seed?: number; readonly learningRate?: number; readonly corpusId?: CorpusId } = {},
+  ) {
     this.#seed = options.seed ?? DEFAULT_TRAINER_CONFIG.seed;
+    this.#corpusId = options.corpusId ?? DEFAULT_CORPUS_ID;
     this.#shadow = new Trainer({
       seed: this.#seed,
+      corpusId: this.#corpusId,
       learningRate: options.learningRate ?? DEFAULT_TRAINER_CONFIG.learningRate,
       optimizer: 'sgd',
       activation: 'tanh',
@@ -68,9 +74,15 @@ export class ShadowBaselineComparator {
     return this.#shadow.step;
   }
 
-  reset(seed = this.#seed, learningRate = this.#shadow.learningRate): void {
+  reset(
+    seed = this.#seed,
+    learningRate = this.#shadow.learningRate,
+    corpusId = this.#corpusId,
+  ): void {
+    this.#corpusId = corpusId;
     this.#shadow = new Trainer({
       seed,
+      corpusId,
       learningRate,
       optimizer: 'sgd',
       activation: 'tanh',
@@ -78,9 +90,13 @@ export class ShadowBaselineComparator {
     });
   }
 
-  syncToStep(targetStep: number, learningRate: number): TrainingSnapshot {
-    if (targetStep < this.#shadow.step) {
-      this.reset(this.#seed, learningRate);
+  syncToStep(
+    targetStep: number,
+    learningRate: number,
+    corpusId: CorpusId = this.#corpusId,
+  ): TrainingSnapshot {
+    if (targetStep < this.#shadow.step || corpusId !== this.#corpusId) {
+      this.reset(this.#seed, learningRate, corpusId);
     }
     this.#shadow.setHyperparameter('learningRate', learningRate);
     while (this.#shadow.step < targetStep) {
@@ -90,7 +106,7 @@ export class ShadowBaselineComparator {
   }
 
   getComparison(active: Trainer, activeSnap: TrainingSnapshot): ShadowBaselineComparison {
-    const shadowSnap = this.syncToStep(active.step, active.learningRate);
+    const shadowSnap = this.syncToStep(active.step, active.learningRate, active.corpusId);
     const activePpl = Math.exp(activeSnap.smoothedLoss);
     const shadowPpl = Math.exp(shadowSnap.smoothedLoss);
     return {

@@ -7,7 +7,14 @@ import type {
 } from '../telemetry/types';
 import type { HyperparameterValue } from '../telemetry/types';
 import { CharModel, type CharActivation } from './charModel';
-import { DEFAULT_CORPUS, Vocabulary } from './corpus';
+import {
+  DEFAULT_CORPUS,
+  DEFAULT_CORPUS_ID,
+  getCorpusEntry,
+  isCorpusId,
+  Vocabulary,
+  type CorpusId,
+} from './corpus';
 import type { AlgorithmEngine, AlgorithmWeights } from './engine';
 import { Rng } from './rng';
 
@@ -15,6 +22,7 @@ export type TrainerOptimizerKind = 'sgd' | 'momentum' | 'rmsprop' | 'adam';
 export type TrainerLrPolicy = 'fixed' | 'bandit';
 
 export interface TrainerConfig {
+  readonly corpusId: CorpusId;
   readonly corpus: string;
   readonly contextSize: number;
   readonly embedDim: number;
@@ -42,6 +50,7 @@ export interface TrainerCheckpointState {
 }
 
 export const DEFAULT_TRAINER_CONFIG: TrainerConfig = {
+  corpusId: DEFAULT_CORPUS_ID,
   corpus: DEFAULT_CORPUS,
   contextSize: 3,
   embedDim: 6,
@@ -74,32 +83,36 @@ interface OptimizerTensorBuffers {
  */
 export class Trainer implements AlgorithmEngine<TrainingSnapshot, NetworkTopology> {
   readonly config: TrainerConfig;
-  readonly vocab: Vocabulary;
-  readonly model: CharModel;
+  vocab!: Vocabulary;
+  model!: CharModel;
+  corpusId: CorpusId;
   learningRate: number;
   optimizer: TrainerOptimizerKind;
   activation: CharActivation;
   lrPolicy: TrainerLrPolicy;
 
-  private readonly data: Int32Array;
-  private readonly rng: Rng;
-  private readonly sampleRng: Rng;
+  private activeCorpus: string;
+  private corpusLabel: string;
+  private data!: Int32Array;
+  private rng!: Rng;
+  private sampleRng!: Rng;
   private stepCount = 0;
   private optStep = 0;
-  private lastLoss: number;
-  private smoothed: number;
+  private lastLoss = 0;
+  private smoothed = 0;
   private lastEffectiveLr: number;
   private sampleText = '';
-  /** Probe example (first item of the last batch). */
-  private probeContext: Int32Array;
+  /** Probe example (first item of the last batch, advancing smoothly along the corpus). */
+  private probeContext!: Int32Array;
   private probeTarget = 0;
-  private probePosition: number;
+  private probePosition = 0;
+  private streamCursor = 0;
   private lastTableBefore: Float32Array | null = null;
   private lastTableDelta: Float32Array | null = null;
   /** Token used to left-pad contexts at the start of the corpus. */
-  private readonly padToken: number;
+  private padToken = 0;
 
-  private readonly optBuffers: {
+  private optBuffers!: {
     readonly C: OptimizerTensorBuffers;
     readonly W1: OptimizerTensorBuffers;
     readonly b1: OptimizerTensorBuffers;
@@ -112,21 +125,37 @@ export class Trainer implements AlgorithmEngine<TrainingSnapshot, NetworkTopolog
   private lastBanditArm = 2;
 
   constructor(config: Partial<TrainerConfig> = {}) {
-    this.config = { ...DEFAULT_TRAINER_CONFIG, ...config };
-    const { corpus, contextSize, seed } = this.config;
-    if (corpus.length <= contextSize) {
-      throw new Error(`Corpus must be longer than contextSize (${contextSize})`);
-    }
-    this.vocab = new Vocabulary(corpus);
-    this.padToken = Math.max(0, this.vocab.tokens.indexOf(' '));
-    this.data = this.vocab.encode(corpus);
-    this.rng = new Rng(seed);
-    this.sampleRng = new Rng(seed ^ 0x9e3779b9);
+    const corpusId = config.corpusId ?? DEFAULT_CORPUS_ID;
+    const catalogEntry = getCorpusEntry(corpusId);
+    const corpus = config.corpus ?? catalogEntry.text;
+    this.config = { ...DEFAULT_TRAINER_CONFIG, ...config, corpusId, corpus };
+    this.corpusId = corpusId;
+    this.activeCorpus = corpus;
+    this.corpusLabel = config.corpus ? 'Custom Corpus' : catalogEntry.label;
     this.learningRate = this.config.learningRate;
     this.lastEffectiveLr = this.learningRate;
     this.optimizer = this.config.optimizer;
     this.activation = this.config.activation;
     this.lrPolicy = this.config.lrPolicy;
+    this.initCorpusAndModel(corpus);
+  }
+
+  private initCorpusAndModel(corpus: string): void {
+    const { contextSize, seed } = this.config;
+    if (corpus.length <= contextSize) {
+      throw new Error(`Corpus must be longer than contextSize (${contextSize})`);
+    }
+    this.activeCorpus = corpus;
+    this.vocab = new Vocabulary(corpus);
+    this.padToken = Math.max(0, this.vocab.tokens.indexOf(' '));
+    this.data = this.vocab.encode(corpus);
+    this.rng = new Rng(seed);
+    this.sampleRng = new Rng(seed ^ 0x9e3779b9);
+    this.stepCount = 0;
+    this.optStep = 0;
+    this.lastTableBefore = null;
+    this.lastTableDelta = null;
+    this.resetBanditState();
     this.model = new CharModel(
       {
         vocabSize: this.vocab.size,
@@ -148,6 +177,8 @@ export class Trainer implements AlgorithmEngine<TrainingSnapshot, NetworkTopolog
     this.fillExample(contextSize, this.probeContext, 0);
     this.probeTarget = this.data[contextSize];
     this.probePosition = contextSize;
+    this.streamCursor =
+      contextSize + 1 < this.data.length ? contextSize + 1 : contextSize;
     // Uniform-guess baseline so the EMA starts somewhere sensible.
     this.lastLoss = Math.log(this.vocab.size);
     this.smoothed = this.lastLoss;
@@ -187,6 +218,7 @@ export class Trainer implements AlgorithmEngine<TrainingSnapshot, NetworkTopolog
 
   getHyperparameters(): Readonly<Record<string, HyperparameterValue>> {
     return {
+      corpus: this.corpusId,
       learningRate: this.learningRate,
       optimizer: this.optimizer,
       activation: this.activation,
@@ -195,6 +227,18 @@ export class Trainer implements AlgorithmEngine<TrainingSnapshot, NetworkTopolog
   }
 
   setHyperparameter(key: string, value: HyperparameterValue): void {
+    if (key === 'corpus') {
+      if (!isCorpusId(value)) {
+        throw new Error(`Invalid trainer corpus "${String(value)}"`);
+      }
+      if (value !== this.corpusId) {
+        const entry = getCorpusEntry(value);
+        this.corpusId = entry.id;
+        this.corpusLabel = entry.label;
+        this.initCorpusAndModel(entry.text);
+      }
+      return;
+    }
     if (key === 'learningRate') {
       if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) {
         throw new Error('learningRate must be a positive finite number');
@@ -313,8 +357,14 @@ export class Trainer implements AlgorithmEngine<TrainingSnapshot, NetworkTopolog
     ) {
       try {
         this.probeContext = this.vocab.encode(checkpoint.context);
-        const idx = this.config.corpus.indexOf(checkpoint.context);
+        const idx = this.activeCorpus.indexOf(checkpoint.context);
         this.probePosition = idx >= 0 ? idx + this.config.contextSize : -1;
+        if (this.probePosition >= 0) {
+          this.streamCursor =
+            this.probePosition + 1 < this.data.length
+              ? this.probePosition + 1
+              : this.config.contextSize;
+        }
       } catch {
         // Keep existing probeContext if external checkpoint context uses unfamiliar tokens.
       }
@@ -323,15 +373,22 @@ export class Trainer implements AlgorithmEngine<TrainingSnapshot, NetworkTopolog
     this.sampleText = this.generate(this.config.sampleLength);
   }
 
-  /** Draws one deterministic minibatch using the trainer's PRNG. */
+  /** Draws one deterministic minibatch: probe item (b=0) streams sequentially; b=1..B-1 are IID random. */
   sampleBatch(): { contexts: Int32Array; targets: Int32Array; probePosition: number } {
     const { contextSize: N, batchSize: B } = this.config;
     const contexts = new Int32Array(B * N);
     const targets = new Int32Array(B);
     let probePosition = 0;
     for (let b = 0; b < B; b++) {
-      const t = this.rng.int(this.data.length);
-      if (b === 0) probePosition = t;
+      let t: number;
+      if (b === 0) {
+        t = this.streamCursor;
+        probePosition = t;
+        this.streamCursor =
+          this.streamCursor + 1 < this.data.length ? this.streamCursor + 1 : N;
+      } else {
+        t = this.rng.int(this.data.length);
+      }
       this.fillExample(t, contexts, b * N);
       targets[b] = this.data[t];
     }
@@ -471,6 +528,9 @@ export class Trainer implements AlgorithmEngine<TrainingSnapshot, NetworkTopolog
         snippet,
         snippetContextStart,
         snippetContextLength,
+        corpusText: this.activeCorpus,
+        corpusPosition: this.probePosition,
+        corpusLabel: this.corpusLabel,
       },
       layerMath: {
         hiddenPreAct: cache.hPre,
@@ -498,7 +558,8 @@ export class Trainer implements AlgorithmEngine<TrainingSnapshot, NetworkTopolog
     }
     const beforeLen = 7;
     const afterLen = 7;
-    const { corpus, contextSize } = this.config;
+    const corpus = this.activeCorpus;
+    const { contextSize } = this.config;
     const ctxStart = Math.max(0, this.probePosition - contextSize);
     const ctxEnd = this.probePosition;
     const beforeStart = Math.max(0, ctxStart - beforeLen);

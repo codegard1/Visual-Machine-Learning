@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import type { EmbeddingDescriptor, EmbeddingTelemetry } from '../telemetry/types';
+import { CorpusStreamColumn } from './corpusStreamColumn';
 import { EmbeddingManifold } from './embeddingManifold';
 import { PALETTE } from './palette';
 import {
@@ -51,10 +52,11 @@ export class EmbeddingStage {
   private readonly cellMaxY = 0.11;
   private readonly cellMaxZ: number;
 
-  // Context rail + corpus ticker
+  // Context rail + corpus ticker + continuous scrolling corpus column
   private readonly contextSlots: DynamicTextSprite[] = [];
   private readonly embedRowGlyphs: DynamicTextSprite[] = [];
   private readonly snippetSprite: DynamicTextSprite;
+  private readonly corpusColumn: CorpusStreamColumn;
   private readonly contextHighlight: THREE.LineSegments;
 
   // Table C floor plate & 3D Cluster Manifold
@@ -151,8 +153,11 @@ export class EmbeddingStage {
     this.cellMaxX = Math.min(0.14, rowPitch * 0.78);
     this.cellMaxZ = Math.min(0.26, nodeGap * 0.52);
 
-    // 1. Context rail stand + corpus snippet
+    // 1. Context rail stand + corpus snippet + continuous scrolling corpus column
     this.snippetSprite = this.buildContextStand(N);
+    const contextSlotYs = Array.from({ length: N }, (_, n) => this.contextSlotY(n));
+    this.corpusColumn = new CorpusStreamColumn(N, CONTEXT_X, CONTEXT_Z, contextSlotYs);
+    this.root.add(this.corpusColumn.root);
 
     // 2. Table C floor drafting plate + user selection/hover brackets + 3D Cluster Manifold
     this.plateGroup.name = 'embedding-plate';
@@ -397,6 +402,7 @@ export class EmbeddingStage {
     this.linksVisible = visible;
     this.laserLines.visible = visible && this.hasData;
     this.manifold.setLinksVisible(visible);
+    this.corpusColumn.setLinksVisible(visible);
     if (!visible) {
       this.railLines.visible = false;
       this.backpropRailLines.visible = false;
@@ -477,6 +483,7 @@ export class EmbeddingStage {
     this.hideFlightElements();
     this.hideBackpropElements();
     this.manifold.clearTransient();
+    this.corpusColumn.clearTransient();
     if (this.hasData) this.updateTableVisuals(1, 0);
   }
 
@@ -518,6 +525,12 @@ export class EmbeddingStage {
       embedding.snippetContextStart,
       embedding.snippetContextLength,
     );
+    this.corpusColumn.apply(
+      embedding.corpusText ?? embedding.snippet,
+      embedding.corpusPosition ??
+        embedding.snippetContextStart + embedding.snippetContextLength,
+      embedding.corpusLabel,
+    );
 
     this.manifold.apply(embedding, vocab, staged);
     this.updateTableVisuals(staged && this.hasBackprop ? 0 : 1, 0);
@@ -549,6 +562,7 @@ export class EmbeddingStage {
       this.hideFlightElements();
       this.hideBackpropElements();
       this.updateLasers(0.45, -1);
+      this.corpusColumn.update(dt, -1, 0.55);
       return {
         dockedRows: this.dockedRows,
         forwardReady: true,
@@ -572,6 +586,7 @@ export class EmbeddingStage {
         this.embedRowBracket.visible = false;
         this.hideFlightElements();
         this.updateLasers(0.25 + 0.35 * (p / 0.12), -1);
+        this.corpusColumn.update(dt, -1, 0.78);
         return {
           dockedRows: this.dockedRows,
           forwardReady: false,
@@ -582,7 +597,8 @@ export class EmbeddingStage {
         };
       }
       if (p < 0.78) {
-        this.runExtractionPhase((p - 0.12) / 0.66, N, this.tableValues);
+        const activeSlot = this.runExtractionPhase((p - 0.12) / 0.66, N, this.tableValues);
+        this.corpusColumn.update(dt, activeSlot, 0.85);
         return {
           dockedRows: this.dockedRows,
           forwardReady: false,
@@ -597,6 +613,7 @@ export class EmbeddingStage {
       this.embedRowBracket.visible = false;
       this.hideFlightElements();
       this.updateLasers(0.35, -1);
+      this.corpusColumn.update(dt, -1, 0.42);
       const waveP = (p - 0.78) / 0.22;
       return {
         dockedRows: this.dockedRows,
@@ -620,6 +637,7 @@ export class EmbeddingStage {
       this.hideBackpropElements();
       this.updateTableVisuals(0, 0);
       this.updateLasers(0.25 + 0.35 * (p / 0.08), -1);
+      this.corpusColumn.update(dt, -1, 0.8);
       return {
         dockedRows: this.dockedRows,
         forwardReady: false,
@@ -633,7 +651,8 @@ export class EmbeddingStage {
     // Phase 2 [0.08, 0.54]: Staggered lookup & row docking using pre-update C
     if (p < 0.54) {
       this.hideBackpropElements();
-      this.runExtractionPhase((p - 0.08) / 0.46, N, sourceTable);
+      const activeSlot = this.runExtractionPhase((p - 0.08) / 0.46, N, sourceTable);
+      this.corpusColumn.update(dt, activeSlot, 0.85);
       return {
         dockedRows: this.dockedRows,
         forwardReady: false,
@@ -652,6 +671,7 @@ export class EmbeddingStage {
       this.hideFlightElements();
       this.hideBackpropElements();
       this.updateLasers(0.35, -1);
+      this.corpusColumn.update(dt, -1, 0.45);
       const waveP = (p - 0.54) / 0.16;
       return {
         dockedRows: this.dockedRows,
@@ -669,6 +689,7 @@ export class EmbeddingStage {
     this.embedRowBracket.visible = false;
     this.hideFlightElements();
     this.updateLasers(0.22, -1);
+    this.corpusColumn.update(dt, -1, 0.38);
 
     const bpGlobal = (p - 0.70) / 0.30;
     const targetMarkerFlash = Math.max(0, Math.sin(Math.PI * Math.min(1, bpGlobal * 2.2)));
@@ -698,7 +719,7 @@ export class EmbeddingStage {
     };
   }
 
-  private runExtractionPhase(normProgress: number, N: number, sourceTable: Float32Array): void {
+  private runExtractionPhase(normProgress: number, N: number, sourceTable: Float32Array): number {
     const rel = clamp01(normProgress) * N;
     const activeSlot = Math.min(N - 1, Math.floor(rel));
     const local = Math.min(1, Math.max(0, rel - activeSlot));
@@ -723,6 +744,7 @@ export class EmbeddingStage {
       const flightU = (local - 0.18) / 0.82;
       this.updateFlight(activeSlot, tok, flightU, sourceTable);
     }
+    return activeSlot;
   }
 
   private contextSlotY(slot: number): number {

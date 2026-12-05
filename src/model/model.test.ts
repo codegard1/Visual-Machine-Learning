@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { CharModel } from './charModel';
-import { Vocabulary } from './corpus';
+import { CORPUS_CATALOG, DEFAULT_CORPUS_ID, Vocabulary } from './corpus';
 import { Rng } from './rng';
 import { Trainer } from './trainer';
 import { TrainingLoop } from './loop';
@@ -102,6 +102,43 @@ describe('Trainer', () => {
     trainer.trainStep();
     expect(Number.isFinite(trainer.snapshot().prediction.targetProbability)).toBe(true);
     expect(() => new Trainer({ corpus: 'abc' })).toThrow();
+  });
+
+  it('provides 6000-8000 char built-in corpora, switches corpus cleanly, and streams probe cursor sequentially', () => {
+    expect(CORPUS_CATALOG.length).toBeGreaterThanOrEqual(4);
+    for (const entry of CORPUS_CATALOG) {
+      expect(entry.text.length, entry.id).toBeGreaterThanOrEqual(6000);
+      expect(entry.text.length, entry.id).toBeLessThanOrEqual(8000);
+      const vocab = new Vocabulary(entry.text);
+      for (let code = 97; code <= 122; code++) {
+        expect(vocab.tokens, `${entry.id} missing ${String.fromCharCode(code)}`).toContain(
+          String.fromCharCode(code),
+        );
+      }
+      expect(vocab.decode(vocab.encode(entry.text))).toBe(entry.text);
+    }
+
+    const trainer = new Trainer({ seed: 11 });
+    expect(trainer.corpusId).toBe(DEFAULT_CORPUS_ID);
+    const pos0 = trainer.snapshot().embedding?.corpusPosition;
+    trainer.trainStep();
+    const pos1 = trainer.snapshot().embedding?.corpusPosition;
+    trainer.trainStep();
+    const pos2 = trainer.snapshot().embedding?.corpusPosition;
+    expect(pos0).toBe(3);
+    expect(pos1).toBe(4);
+    expect(pos2).toBe(5);
+
+    trainer.setHyperparameter('corpus', 'names');
+    expect(trainer.corpusId).toBe('names');
+    expect(trainer.step).toBe(0);
+    expect(trainer.vocab.size).toBe(27);
+    expect(trainer.topology().layers[2].label).toBe('SOFTMAX 27');
+    expect(trainer.getHyperparameters().corpus).toBe('names');
+    trainer.trainStep();
+    const snapNames = trainer.snapshot();
+    expect(snapNames.embedding?.corpusLabel).toBe('Names Lexicon');
+    expect(snapNames.embedding?.corpusPosition).toBe(4);
   });
 
   it('produces well-formed telemetry', () => {

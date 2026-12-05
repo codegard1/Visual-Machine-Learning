@@ -140,6 +140,7 @@ export class WorkstationController {
   private readonly baselineLinkBarEl: HTMLElement;
   private readonly inspectRowEl: HTMLElement;
   private readonly hiddenInspectBtn: HTMLButtonElement;
+  private readonly outputInspectBtn: HTMLButtonElement;
   private readonly embedViewBtn: HTMLButtonElement;
   private readonly manifoldToggleBtn: HTMLButtonElement;
   private readonly spreadRowEl: HTMLElement;
@@ -324,6 +325,7 @@ export class WorkstationController {
     this.baselineLinkBarEl = this.query<HTMLElement>(this.metricsPanelEl, '[data-field="baselineLinkBar"]');
     this.inspectRowEl = this.query<HTMLElement>(this.controlsEl, '[data-inspect-row="true"]');
     this.hiddenInspectBtn = this.query<HTMLButtonElement>(this.controlsEl, '[data-inspect="hidden"]');
+    this.outputInspectBtn = this.query<HTMLButtonElement>(this.controlsEl, '[data-inspect="output"]');
     this.embedViewBtn = this.query<HTMLButtonElement>(this.viewportBarEl, '[data-view="embed"]');
     this.manifoldToggleBtn = this.query<HTMLButtonElement>(this.viewportBarEl, '[data-toggle="manifold"]');
     this.spreadRowEl = this.query<HTMLElement>(this.viewportBarEl, '[data-spread-row="true"]');
@@ -654,6 +656,7 @@ export class WorkstationController {
                 ? new ShadowBaselineComparator({
                     seed: this.baseSeed,
                     learningRate: engine.learningRate,
+                    corpusId: engine.corpusId,
                   })
                 : null;
             this.latestShadowComparison = null;
@@ -691,10 +694,26 @@ export class WorkstationController {
     const prevStep = this.simulation.currentEngine.step;
     this.simulation.setHyperparameter(key, value);
     const engine = this.simulation.currentEngine;
-    const structuralReset = engine.step === 0 && prevStep > 0;
+    const corpusChanged = engine instanceof Trainer && key === 'corpus';
+    const structuralReset = (engine.step === 0 && prevStep > 0) || corpusChanged;
     const modifierChange =
       engine instanceof Trainer &&
       (key === 'optimizer' || key === 'activation' || key === 'lrPolicy');
+    if (corpusChanged) {
+      this.setInspectionTarget(null);
+      if (this.linkBaseline) {
+        this.shadowBaseline = new ShadowBaselineComparator({
+          seed: this.baseSeed,
+          learningRate: engine.learningRate,
+          corpusId: engine.corpusId,
+        });
+      }
+      this.latestShadowComparison = null;
+      const nextScene = this.activeEntry.createScene(engine);
+      this.activeScene = nextScene;
+      this.scene.mountScene(nextScene);
+      this.persistence.notifyReset();
+    }
     if (structuralReset) {
       this.lossHistory.length = 0;
       this.seriesHistories.clear();
@@ -808,9 +827,14 @@ export class WorkstationController {
             lossHistory: this.lossHistory,
           };
     if (engine instanceof Trainer) {
-      const hiddenLabel = engine.topology().layers.find((l) => l.kind === 'hidden')?.label ?? 'TANH 24';
+      const topo = engine.topology();
+      const hiddenLabel = topo.layers.find((l) => l.kind === 'hidden')?.label ?? 'TANH 24';
       if (this.hiddenInspectBtn.textContent !== hiddenLabel) {
         this.hiddenInspectBtn.textContent = hiddenLabel;
+      }
+      const outputLabel = topo.layers.find((l) => l.kind === 'output')?.label ?? 'SOFTMAX';
+      if (this.outputInspectBtn.textContent !== outputLabel) {
+        this.outputInspectBtn.textContent = outputLabel;
       }
     }
     this.inspector.render(telemetryState);

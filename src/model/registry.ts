@@ -20,6 +20,7 @@ import type {
   PredictionTelemetry,
   TrainingSnapshot,
 } from '../telemetry/types';
+import { CORPUS_CATALOG, isCorpusId, type CorpusId } from './corpus';
 import type { AlgorithmEngine } from './engine';
 import {
   DEFAULT_TRAINER_CONFIG,
@@ -75,6 +76,13 @@ export const CHAR_MLP_DESCRIPTOR: AlgorithmDescriptor = {
   hyperparameters: [
     {
       kind: 'select',
+      key: 'corpus',
+      label: 'Corpus',
+      options: CORPUS_CATALOG.map((c) => ({ value: c.id, label: c.label })),
+      defaultValue: DEFAULT_TRAINER_CONFIG.corpusId,
+    },
+    {
+      kind: 'select',
       key: 'optimizer',
       label: 'Optimizer',
       options: [
@@ -119,6 +127,7 @@ export const CHAR_MLP_DESCRIPTOR: AlgorithmDescriptor = {
     },
   ],
   defaultHyperparams: {
+    corpus: DEFAULT_TRAINER_CONFIG.corpusId,
     optimizer: DEFAULT_TRAINER_CONFIG.optimizer,
     activation: DEFAULT_TRAINER_CONFIG.activation,
     lrPolicy: DEFAULT_TRAINER_CONFIG.lrPolicy,
@@ -210,12 +219,14 @@ function createBuiltInEntries(): readonly AlgorithmEntry[] {
     defaultStepsPerTick: 1,
     defaultStepIntervalSec: 2.0,
     createEngine: (seed, params) => {
+      const corpus = strParam(params, 'corpus');
       const learningRate = numParam(params, 'learningRate');
       const optimizer = strParam(params, 'optimizer');
       const activation = strParam(params, 'activation');
       const lrPolicy = strParam(params, 'lrPolicy');
       return new Trainer({
         seed,
+        ...(isCorpusId(corpus) ? { corpusId: corpus as CorpusId } : {}),
         ...(learningRate !== undefined ? { learningRate } : {}),
         ...(optimizer === 'sgd' ||
         optimizer === 'momentum' ||

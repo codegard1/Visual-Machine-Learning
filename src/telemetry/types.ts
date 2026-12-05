@@ -102,6 +102,12 @@ export interface EmbeddingTelemetry {
   readonly snippetContextStart: number;
   /** Length of the active context substring within `snippet`. */
   readonly snippetContextLength: number;
+  /** Full active corpus text reference for the continuous scrolling corpus column fixture. */
+  readonly corpusText?: string;
+  /** Target character index within `corpusText` (context spans `[pos - contextSize, pos)`). */
+  readonly corpusPosition?: number;
+  /** Display label of the active corpus (e.g. `CAD-1 Manual`). */
+  readonly corpusLabel?: string;
 }
 
 export interface LayerMathTelemetry {

@@ -467,4 +467,49 @@ describe('NetworkView (isolated)', () => {
     view.dispose();
     finalTracker.assertAllDisposed();
   });
+
+  it('renders continuous scrolling CorpusStreamColumn fixture with moving window projections and zero GPU leaks', () => {
+    const trainer = new Trainer({ seed: 42 });
+    const view = new NetworkView(trainer.topology());
+    const parent = new THREE.Group();
+    parent.add(view.root);
+
+    const column = view.root.getObjectByName('corpus-stream-column');
+    const panel = view.root.getObjectByName('corpus-stream-panel') as THREE.Mesh | undefined;
+    const projections = view.root.getObjectByName('corpus-stream-projections') as
+      | THREE.LineSegments
+      | undefined;
+    expect(column).toBeDefined();
+    expect(panel).toBeDefined();
+    expect(projections).toBeDefined();
+
+    const baselineRes = trackDisposals(view.root).resources;
+    const baselineGeomCount = baselineRes.geometries.size;
+    const baselineTexCount = baselineRes.textures.size;
+
+    // Advance across multiple 18-character rows so the column scrolls continuously
+    for (let step = 0; step < 26; step++) {
+      trainer.trainStep();
+      view.apply(trainer.snapshot());
+      view.update(0.12);
+      assertFiniteGeometry(view.root);
+    }
+
+    // 3 projection rays (6 verts) + 4 moving-window border edges (8 verts) = 14 verts
+    expect(projections!.visible).toBe(true);
+    expect(projections!.geometry.drawRange.count).toBe(14);
+
+    // Toggling links off hides projection rays while keeping the 3D window frame (8 verts)
+    view.setOption('links', false);
+    expect(projections!.geometry.drawRange.count).toBe(8);
+    view.setOption('links', true);
+    expect(projections!.geometry.drawRange.count).toBe(14);
+
+    const finalTracker = trackDisposals(view.root);
+    expect(finalTracker.resources.geometries.size).toBe(baselineGeomCount);
+    expect(finalTracker.resources.textures.size).toBe(baselineTexCount);
+
+    view.dispose();
+    finalTracker.assertAllDisposed();
+  });
 });
