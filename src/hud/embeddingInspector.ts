@@ -1,3 +1,4 @@
+import { classifyToken, computeNearestNeighbors6D } from '../model/embeddingProjection';
 import type { TelemetryState } from '../telemetry/types';
 
 export interface EmbeddingInspectorActions {
@@ -16,6 +17,16 @@ const TEMPLATE = /* html */ `
     <span>‖v‖₂</span><code data-field="norm"></code>
   </div>
   <ol class="embed-dims"></ol>
+  <div class="embed-manifold-meta">
+    <div class="embed-manifold-row">
+      <span>CLUSTER</span><code data-field="cluster"></code>
+      <span>‖−η∇C‖₂</span><code data-field="velocity"></code>
+    </div>
+    <div class="embed-manifold-neighbors">
+      <span>NEAREST</span>
+      <span class="embed-neighbor-list" data-field="neighbors"></span>
+    </div>
+  </div>
   <div class="embed-nav">
     <button type="button" data-step="-1">◀ PREV</button>
     <button type="button" data-step="1">NEXT ▶</button>
@@ -38,6 +49,7 @@ export class EmbeddingInspector {
   private readonly actions: EmbeddingInspectorActions;
   private readonly fields = new Map<string, HTMLElement>();
   private readonly dimsList: HTMLOListElement;
+  private readonly neighborsList: HTMLElement;
   private dimRows: DimRowRefs[] = [];
   private selectedRow: number | null = null;
   private latestState: TelemetryState | null = null;
@@ -55,6 +67,9 @@ export class EmbeddingInspector {
     const list = root.querySelector<HTMLOListElement>('.embed-dims');
     if (!list) throw new Error('EmbeddingInspector .embed-dims missing');
     this.dimsList = list;
+    const neighborsEl = this.fields.get('neighbors');
+    if (!neighborsEl) throw new Error('EmbeddingInspector neighbors missing');
+    this.neighborsList = neighborsEl;
 
     root.addEventListener('click', this.onClick);
     window.addEventListener('keydown', this.onKey);
@@ -164,6 +179,38 @@ export class EmbeddingInspector {
         dim.delta.classList.add('is-zero');
       }
     }
+
+    const clusterKind = classifyToken(tok);
+    const clusterLabel =
+      clusterKind === 'vowels' ? 'VOWELS' : clusterKind === 'consonants' ? 'CONSONANTS' : 'DELIM';
+    this.set('cluster', clusterLabel);
+    const clusterEl = this.fields.get('cluster');
+    clusterEl?.classList.toggle('is-vowels', clusterKind === 'vowels');
+    clusterEl?.classList.toggle('is-consonants', clusterKind === 'consonants');
+    clusterEl?.classList.toggle('is-delim', clusterKind === 'delim');
+
+    if (snapEmbed.tableDelta) {
+      let dSq = 0;
+      for (let c = 0; c < E; c++) {
+        const d = snapEmbed.tableDelta[offset + c] ?? 0;
+        dSq += d * d;
+      }
+      this.set('velocity', Math.sqrt(dSq).toFixed(4));
+    } else {
+      this.set('velocity', '—');
+    }
+
+    const neighbors = computeNearestNeighbors6D(snapEmbed.table, V, E, row, 3);
+    this.neighborsList.replaceChildren();
+    for (const nb of neighbors) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'embed-neighbor-btn';
+      btn.dataset.neighborRow = String(nb.index);
+      btn.textContent = `"${visible(state.topology.vocab[nb.index] ?? '?')}"`;
+      btn.title = `6D dist ${nb.distance.toFixed(3)}`;
+      this.neighborsList.appendChild(btn);
+    }
   }
 
   private set(field: string, text: string): void {
@@ -177,6 +224,13 @@ export class EmbeddingInspector {
     button.blur();
     if (button.dataset.action === 'close') {
       this.actions.onSelectRow(null);
+      return;
+    }
+    if (button.dataset.neighborRow !== undefined) {
+      const nb = Number(button.dataset.neighborRow);
+      if (Number.isInteger(nb) && nb >= 0) {
+        this.actions.onSelectRow(nb);
+      }
       return;
     }
     if (button.dataset.step) {

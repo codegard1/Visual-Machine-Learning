@@ -3,7 +3,7 @@ import type {
   HyperparameterValue,
   PointCloudPayload,
 } from '../../telemetry/types';
-import type { AlgorithmEngine, AlgorithmWeights } from '../engine';
+import type { AlgorithmEngine, AlgorithmWeights, BaselinePointCloudConsumer } from '../engine';
 import { Rng } from '../rng';
 
 export type SvmKernel = 'linear' | 'rbf';
@@ -78,11 +78,14 @@ export const SVM_DESCRIPTOR: AlgorithmDescriptor = {
 };
 
 /** Binary kernel SVM trained by deterministic sequential minimal optimization. */
-export class SvmEngine implements AlgorithmEngine<SvmSnapshot, AlgorithmDescriptor> {
+export class SvmEngine
+  implements AlgorithmEngine<SvmSnapshot, AlgorithmDescriptor>, BaselinePointCloudConsumer
+{
   readonly #config: SvmEngineConfig;
-  readonly #features: Float32Array;
-  readonly #labels: Float32Array;
-  readonly #alphas: Float32Array;
+  #features: Float32Array;
+  #labels: Float32Array;
+  #alphas: Float32Array;
+  #externalTokenLabels: readonly string[] | undefined;
   #c: number;
   #gamma: number;
   #bias = 0;
@@ -102,6 +105,39 @@ export class SvmEngine implements AlgorithmEngine<SvmSnapshot, AlgorithmDescript
     this.#features = new Float32Array(this.#config.sampleCount * 2);
     this.#labels = new Float32Array(this.#config.sampleCount);
     this.#alphas = new Float32Array(this.#config.sampleCount);
+    this.generateData(new Rng(this.#config.seed));
+  }
+
+  setExternalCloud(
+    positions3D: Float32Array,
+    labels: Int32Array,
+    tokenLabels?: readonly string[],
+  ): void {
+    if (labels.length < 4 || positions3D.length < labels.length * 3) {
+      throw new Error('External cloud requires at least 4 3D points');
+    }
+    const count = labels.length;
+    this.#features = new Float32Array(count * 2);
+    this.#labels = new Float32Array(count);
+    for (let i = 0; i < count; i++) {
+      this.#features[i * 2] = positions3D[i * 3];
+      this.#features[i * 2 + 1] = positions3D[i * 3 + 2];
+      this.#labels[i] = labels[i] === 0 ? 1 : -1;
+    }
+    if (this.#alphas.length !== count) {
+      this.#alphas = new Float32Array(count);
+      this.#bias = 0;
+    }
+    this.#externalTokenLabels = tokenLabels ? [...tokenLabels] : undefined;
+  }
+
+  clearExternalCloud(): void {
+    this.#externalTokenLabels = undefined;
+    this.#features = new Float32Array(this.#config.sampleCount * 2);
+    this.#labels = new Float32Array(this.#config.sampleCount);
+    this.#alphas = new Float32Array(this.#config.sampleCount);
+    this.#bias = 0;
+    this.#step = 0;
     this.generateData(new Rng(this.#config.seed));
   }
 
@@ -159,6 +195,7 @@ export class SvmEngine implements AlgorithmEngine<SvmSnapshot, AlgorithmDescript
       step: this.#step,
       positions,
       labels,
+      ...(this.#externalTokenLabels ? { pointLabels: [...this.#externalTokenLabels] } : {}),
       highlighted: supportVectorIndices,
       planeNormal: this.#config.kernel === 'linear' ? [w0, -1, w1] : undefined,
       planeOffset: this.#config.kernel === 'linear' ? -this.#bias : undefined,

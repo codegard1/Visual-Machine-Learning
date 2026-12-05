@@ -1,5 +1,7 @@
 import * as THREE from 'three';
 import type { EmbeddingDescriptor, EmbeddingTelemetry } from '../telemetry/types';
+import { CorpusStreamColumn } from './corpusStreamColumn';
+import { EmbeddingManifold } from './embeddingManifold';
 import { PALETTE } from './palette';
 import {
   createDynamicTextSprite,
@@ -50,13 +52,17 @@ export class EmbeddingStage {
   private readonly cellMaxY = 0.11;
   private readonly cellMaxZ: number;
 
-  // Context rail + corpus ticker
+  // Context rail + corpus ticker + continuous scrolling corpus column
   private readonly contextSlots: DynamicTextSprite[] = [];
   private readonly embedRowGlyphs: DynamicTextSprite[] = [];
   private readonly snippetSprite: DynamicTextSprite;
+  private readonly corpusColumn: CorpusStreamColumn;
   private readonly contextHighlight: THREE.LineSegments;
 
-  // Table C floor plate
+  // Table C floor plate & 3D Cluster Manifold
+  private readonly plateGroup = new THREE.Group();
+  private readonly manifold: EmbeddingManifold;
+  private manifoldMode = false;
   private readonly tableMesh: THREE.InstancedMesh;
   private readonly tableBrackets: THREE.LineSegments[] = [];
   private readonly selectedBracket: THREE.LineSegments;
@@ -111,6 +117,7 @@ export class EmbeddingStage {
   // Scratch objects to avoid per-frame allocations
   private readonly tmpMat = new THREE.Matrix4();
   private readonly tmpColor = new THREE.Color();
+  private readonly tmpPos = new THREE.Vector3();
   private readonly pickPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), -0.06);
   private readonly pickHit = new THREE.Vector3();
 
@@ -146,32 +153,42 @@ export class EmbeddingStage {
     this.cellMaxX = Math.min(0.14, rowPitch * 0.78);
     this.cellMaxZ = Math.min(0.26, nodeGap * 0.52);
 
-    // 1. Context rail stand + corpus snippet
+    // 1. Context rail stand + corpus snippet + continuous scrolling corpus column
     this.snippetSprite = this.buildContextStand(N);
+    const contextSlotYs = Array.from({ length: N }, (_, n) => this.contextSlotY(n));
+    this.corpusColumn = new CorpusStreamColumn(N, CONTEXT_X, CONTEXT_Z, contextSlotYs);
+    this.root.add(this.corpusColumn.root);
 
-    // 2. Table C floor drafting plate + user selection/hover brackets
+    // 2. Table C floor drafting plate + user selection/hover brackets + 3D Cluster Manifold
+    this.plateGroup.name = 'embedding-plate';
+    this.root.add(this.plateGroup);
+
     this.tableMesh = this.buildTablePlate(V, E, rowPitch);
-    const selGeom = new THREE.EdgesGeometry(
-      new THREE.BoxGeometry(Math.max(0.18, rowPitch * 0.96), 0.22, E * nodeGap + 0.14),
-    );
+    const selBox = new THREE.BoxGeometry(Math.max(0.18, rowPitch * 0.96), 0.22, E * nodeGap + 0.14);
+    const selGeom = new THREE.EdgesGeometry(selBox);
+    selBox.dispose();
     this.selectedBracket = new THREE.LineSegments(
       selGeom,
       new THREE.LineBasicMaterial({ color: PALETTE.amber }),
     );
     this.selectedBracket.visible = false;
     this.selectedBracket.renderOrder = 5;
-    this.root.add(this.selectedBracket);
+    this.plateGroup.add(this.selectedBracket);
 
-    const hoverGeom = new THREE.EdgesGeometry(
-      new THREE.BoxGeometry(Math.max(0.17, rowPitch * 0.94), 0.17, E * nodeGap + 0.11),
-    );
+    const hoverBox = new THREE.BoxGeometry(Math.max(0.17, rowPitch * 0.94), 0.17, E * nodeGap + 0.11);
+    const hoverGeom = new THREE.EdgesGeometry(hoverBox);
+    hoverBox.dispose();
     this.hoverBracket = new THREE.LineSegments(
       hoverGeom,
       new THREE.LineBasicMaterial({ color: PALETTE.phosphor, transparent: true, opacity: 0.6 }),
     );
     this.hoverBracket.visible = false;
     this.hoverBracket.renderOrder = 4;
-    this.root.add(this.hoverBracket);
+    this.plateGroup.add(this.hoverBracket);
+
+    this.manifold = new EmbeddingManifold(desc, vocab);
+    this.manifold.root.visible = false;
+    this.root.add(this.manifold.root);
 
     // 3. EMBED 3x6 row dividers, d0..d{E-1} column ticks, row glyphs & target bracket
     this.embedRowBracket = this.buildEmbedAnnotations(N, E, embedPositions);
@@ -357,12 +374,35 @@ export class EmbeddingStage {
     this.deltaSpikeLines.visible = false;
     this.deltaSpikeLines.frustumCulled = false;
     this.deltaSpikeLines.renderOrder = 5;
-    this.root.add(this.deltaSpikeLines);
+    this.plateGroup.add(this.deltaSpikeLines);
+  }
+
+  setManifoldMode(enabled: boolean): void {
+    if (this.manifoldMode === enabled) return;
+    this.manifoldMode = enabled;
+    this.plateGroup.visible = !enabled;
+    this.manifold.root.visible = enabled;
+    if (enabled) {
+      this.deltaSpikeLines.visible = false;
+    }
+    if (this.hasData) {
+      this.updateTableVisuals(this.currentMorph, this.currentSpikeEnv);
+      this.updateLasers(this.staged ? 0.35 : 0.45, -1);
+    }
+  }
+
+  setManifoldSpread(spread: number): void {
+    this.manifold.setSpread(spread);
+    if (this.hasData && this.manifoldMode) {
+      this.updateLasers(this.staged ? 0.35 : 0.45, -1);
+    }
   }
 
   setLinksVisible(visible: boolean): void {
     this.linksVisible = visible;
     this.laserLines.visible = visible && this.hasData;
+    this.manifold.setLinksVisible(visible);
+    this.corpusColumn.setLinksVisible(visible);
     if (!visible) {
       this.railLines.visible = false;
       this.backpropRailLines.visible = false;
@@ -379,6 +419,9 @@ export class EmbeddingStage {
   }
 
   pickRowWithDistance(ray: THREE.Ray): { row: number; distance: number } | null {
+    if (this.manifoldMode) {
+      return this.manifold.pickTokenWithDistance(ray);
+    }
     if (this.desc.vocabSize <= 0) return null;
     if (!ray.intersectPlane(this.pickPlane, this.pickHit)) return null;
     const { x: hx, z: hz } = this.pickHit;
@@ -411,6 +454,7 @@ export class EmbeddingStage {
       this.selectedBracket.visible = true;
     }
     this.syncHoverBracket();
+    this.manifold.setSelectedRow(this.selectedRow);
     if (this.hasData) this.updateTableVisuals(this.currentMorph, this.currentSpikeEnv);
   }
 
@@ -420,6 +464,7 @@ export class EmbeddingStage {
     if (next === this.hoveredRow) return;
     this.hoveredRow = next;
     this.syncHoverBracket();
+    this.manifold.setHoveredRow(next);
   }
 
   private syncHoverBracket(): void {
@@ -437,6 +482,8 @@ export class EmbeddingStage {
     this.dockedRows.fill(true);
     this.hideFlightElements();
     this.hideBackpropElements();
+    this.manifold.clearTransient();
+    this.corpusColumn.clearTransient();
     if (this.hasData) this.updateTableVisuals(1, 0);
   }
 
@@ -478,7 +525,14 @@ export class EmbeddingStage {
       embedding.snippetContextStart,
       embedding.snippetContextLength,
     );
+    this.corpusColumn.apply(
+      embedding.corpusText ?? embedding.snippet,
+      embedding.corpusPosition ??
+        embedding.snippetContextStart + embedding.snippetContextLength,
+      embedding.corpusLabel,
+    );
 
+    this.manifold.apply(embedding, vocab, staged);
     this.updateTableVisuals(staged && this.hasBackprop ? 0 : 1, 0);
     this.updateLasers(staged ? 0.35 : 0.45, -1);
     this.hideBackpropElements();
@@ -508,6 +562,7 @@ export class EmbeddingStage {
       this.hideFlightElements();
       this.hideBackpropElements();
       this.updateLasers(0.45, -1);
+      this.corpusColumn.update(dt, -1, 0.55);
       return {
         dockedRows: this.dockedRows,
         forwardReady: true,
@@ -531,6 +586,7 @@ export class EmbeddingStage {
         this.embedRowBracket.visible = false;
         this.hideFlightElements();
         this.updateLasers(0.25 + 0.35 * (p / 0.12), -1);
+        this.corpusColumn.update(dt, -1, 0.78);
         return {
           dockedRows: this.dockedRows,
           forwardReady: false,
@@ -541,7 +597,8 @@ export class EmbeddingStage {
         };
       }
       if (p < 0.78) {
-        this.runExtractionPhase((p - 0.12) / 0.66, N, this.tableValues);
+        const activeSlot = this.runExtractionPhase((p - 0.12) / 0.66, N, this.tableValues);
+        this.corpusColumn.update(dt, activeSlot, 0.85);
         return {
           dockedRows: this.dockedRows,
           forwardReady: false,
@@ -556,6 +613,7 @@ export class EmbeddingStage {
       this.embedRowBracket.visible = false;
       this.hideFlightElements();
       this.updateLasers(0.35, -1);
+      this.corpusColumn.update(dt, -1, 0.42);
       const waveP = (p - 0.78) / 0.22;
       return {
         dockedRows: this.dockedRows,
@@ -579,6 +637,7 @@ export class EmbeddingStage {
       this.hideBackpropElements();
       this.updateTableVisuals(0, 0);
       this.updateLasers(0.25 + 0.35 * (p / 0.08), -1);
+      this.corpusColumn.update(dt, -1, 0.8);
       return {
         dockedRows: this.dockedRows,
         forwardReady: false,
@@ -592,7 +651,8 @@ export class EmbeddingStage {
     // Phase 2 [0.08, 0.54]: Staggered lookup & row docking using pre-update C
     if (p < 0.54) {
       this.hideBackpropElements();
-      this.runExtractionPhase((p - 0.08) / 0.46, N, sourceTable);
+      const activeSlot = this.runExtractionPhase((p - 0.08) / 0.46, N, sourceTable);
+      this.corpusColumn.update(dt, activeSlot, 0.85);
       return {
         dockedRows: this.dockedRows,
         forwardReady: false,
@@ -611,6 +671,7 @@ export class EmbeddingStage {
       this.hideFlightElements();
       this.hideBackpropElements();
       this.updateLasers(0.35, -1);
+      this.corpusColumn.update(dt, -1, 0.45);
       const waveP = (p - 0.54) / 0.16;
       return {
         dockedRows: this.dockedRows,
@@ -628,6 +689,7 @@ export class EmbeddingStage {
     this.embedRowBracket.visible = false;
     this.hideFlightElements();
     this.updateLasers(0.22, -1);
+    this.corpusColumn.update(dt, -1, 0.38);
 
     const bpGlobal = (p - 0.70) / 0.30;
     const targetMarkerFlash = Math.max(0, Math.sin(Math.PI * Math.min(1, bpGlobal * 2.2)));
@@ -657,7 +719,7 @@ export class EmbeddingStage {
     };
   }
 
-  private runExtractionPhase(normProgress: number, N: number, sourceTable: Float32Array): void {
+  private runExtractionPhase(normProgress: number, N: number, sourceTable: Float32Array): number {
     const rel = clamp01(normProgress) * N;
     const activeSlot = Math.min(N - 1, Math.floor(rel));
     const local = Math.min(1, Math.max(0, rel - activeSlot));
@@ -682,6 +744,7 @@ export class EmbeddingStage {
       const flightU = (local - 0.18) / 0.82;
       this.updateFlight(activeSlot, tok, flightU, sourceTable);
     }
+    return activeSlot;
   }
 
   private contextSlotY(slot: number): number {
@@ -782,7 +845,7 @@ export class EmbeddingStage {
     ].flat();
     const borderGeom = new THREE.BufferGeometry();
     borderGeom.setAttribute('position', new THREE.Float32BufferAttribute(borderPts, 3));
-    this.root.add(new THREE.LineSegments(borderGeom, new THREE.LineBasicMaterial({ color: PALETTE.frame })));
+    this.plateGroup.add(new THREE.LineSegments(borderGeom, new THREE.LineBasicMaterial({ color: PALETTE.frame })));
 
     // Internal row & column divider grid
     const gridPts: number[] = [];
@@ -797,7 +860,7 @@ export class EmbeddingStage {
     if (gridPts.length > 0) {
       const gridGeom = new THREE.BufferGeometry();
       gridGeom.setAttribute('position', new THREE.Float32BufferAttribute(gridPts, 3));
-      this.root.add(new THREE.LineSegments(gridGeom, new THREE.LineBasicMaterial({ color: PALETTE.dim })));
+      this.plateGroup.add(new THREE.LineSegments(gridGeom, new THREE.LineBasicMaterial({ color: PALETTE.dim })));
     }
 
     // Instanced cubes for all V x E table cells
@@ -812,7 +875,7 @@ export class EmbeddingStage {
     const dimColor = PALETTE.dim.clone();
     for (let i = 0; i < V * E; i++) mesh.setColorAt(i, dimColor);
     mesh.frustumCulled = false;
-    this.root.add(mesh);
+    this.plateGroup.add(mesh);
 
     // Floor label strips (1 texture for all vocab rows, 1 texture for d0..d{E-1})
     const vocabStrip = createFloorLabelStrip(this.vocab, {
@@ -823,7 +886,7 @@ export class EmbeddingStage {
       fontPx: 26,
     });
     vocabStrip.position.set((TABLE_MIN_X + TABLE_MAX_X) / 2, 0.025, zMax + 0.22);
-    this.root.add(vocabStrip);
+    this.plateGroup.add(vocabStrip);
 
     const dimLabels = Array.from({ length: E }, (_, c) => `d${c}`);
     const dimStrip = createFloorLabelStrip(dimLabels, {
@@ -834,23 +897,23 @@ export class EmbeddingStage {
       fontPx: 26,
     });
     dimStrip.position.set(TABLE_MAX_X + 0.22, 0.025, 0);
-    this.root.add(dimStrip);
+    this.plateGroup.add(dimStrip);
 
     const title = createTextSprite(`TABLE C ${V}x${E}`, PALETTE.phosphor, 0.28);
     title.position.set((TABLE_MIN_X + TABLE_MAX_X) / 2, 0.10, zMax + 0.62);
-    this.root.add(title);
+    this.plateGroup.add(title);
 
     // Cyan wireframe row selection brackets (one per context slot)
-    const bracketGeom = new THREE.EdgesGeometry(
-      new THREE.BoxGeometry(Math.max(0.16, rowPitch * 0.92), 0.16, E * this.nodeGap + 0.08),
-    );
+    const bracketBox = new THREE.BoxGeometry(Math.max(0.16, rowPitch * 0.92), 0.16, E * this.nodeGap + 0.08);
+    const bracketGeom = new THREE.EdgesGeometry(bracketBox);
+    bracketBox.dispose();
     for (let n = 0; n < this.desc.contextSize; n++) {
       const bracket = new THREE.LineSegments(
         bracketGeom.clone(),
         new THREE.LineBasicMaterial({ color: PALETTE.cyan }),
       );
       bracket.visible = false;
-      this.root.add(bracket);
+      this.plateGroup.add(bracket);
       this.tableBrackets.push(bracket);
     }
     bracketGeom.dispose();
@@ -910,6 +973,8 @@ export class EmbeddingStage {
   private updateTableVisuals(morph = 1, spikeEnv = 0): void {
     this.currentMorph = morph;
     this.currentSpikeEnv = spikeEnv;
+    this.manifold.updateVisuals(morph, spikeEnv);
+    if (this.manifoldMode) return;
     const { vocabSize: V, embedDim: E } = this.desc;
     const selected = new Set(this.contextIndices);
     const inv = 1 / this.tableMaxAbs;
@@ -980,9 +1045,16 @@ export class EmbeddingStage {
       pos[o] = CONTEXT_X;
       pos[o + 1] = this.contextSlotY(n);
       pos[o + 2] = CONTEXT_Z - CONTEXT_SLOT_SIZE * 0.5;
-      pos[o + 3] = this.rowX(tok);
-      pos[o + 4] = 0.09;
-      pos[o + 5] = this.halfW + 0.04;
+      if (this.manifoldMode) {
+        this.manifold.getTokenWorldPosition(tok, this.tmpPos);
+        pos[o + 3] = this.tmpPos.x;
+        pos[o + 4] = this.tmpPos.y;
+        pos[o + 5] = this.tmpPos.z;
+      } else {
+        pos[o + 3] = this.rowX(tok);
+        pos[o + 4] = 0.09;
+        pos[o + 5] = this.halfW + 0.04;
+      }
 
       const intensity = n === activeSlot ? 1.0 : baseIntensity;
       col[o] = col[o + 3] = PALETTE.cyan.r * intensity;
@@ -997,18 +1069,43 @@ export class EmbeddingStage {
     this.laserLines.visible = this.linksVisible && segCount > 0;
   }
 
-  private railControlPoints(slot: number, tok: number) {
-    const rx = this.rowX(tok);
+  private railControlPoints(slot: number, tok: number, colIdx: number) {
+    const z = this.colZ[colIdx] ?? 0;
     const targetY = this.embedRowY[slot] ?? 0.9;
+    if (this.manifoldMode) {
+      this.manifold.getTokenWorldPosition(tok, this.tmpPos);
+      const p0x = this.tmpPos.x;
+      const p0y = this.tmpPos.y;
+      const p0z = this.tmpPos.z;
+      return {
+        p0x,
+        p0y,
+        p0z,
+        p1x: THREE.MathUtils.lerp(p0x, this.embedX, 0.35),
+        p1y: Math.max(p0y + 0.25, targetY * 0.85),
+        p1z: THREE.MathUtils.lerp(p0z, z, 0.35),
+        p2x: this.embedX - 1.1,
+        p2y: targetY,
+        p2z: THREE.MathUtils.lerp(p0z, z, 0.85),
+        p3x: this.embedX,
+        p3y: targetY,
+        p3z: z,
+      };
+    }
+    const rx = this.rowX(tok);
     return {
       p0x: rx,
       p0y: 0.08,
+      p0z: z,
       p1x: rx + 0.85,
       p1y: Math.max(0.95, targetY * 0.72),
+      p1z: z,
       p2x: this.embedX - 1.1,
       p2y: targetY,
+      p2z: z,
       p3x: this.embedX,
       p3y: targetY,
+      p3z: z,
     };
   }
 
@@ -1028,13 +1125,12 @@ export class EmbeddingStage {
     const dotCol = this.railDotColAttr.array as Float32Array;
     const cagePos = this.ghostCagePosAttr.array as Float32Array;
 
-    const { p0x, p0y, p1x, p1y, p2x, p2y, p3x, p3y } = this.railControlPoints(slot, tok);
-
     const inv = 1 / this.tableMaxAbs;
     const railIntensity = 0.85;
 
     for (let c = 0; c < E; c++) {
-      const z = this.colZ[c] ?? 0;
+      const { p0x, p0y, p0z, p1x, p1y, p1z, p2x, p2y, p2z, p3x, p3y, p3z } =
+        this.railControlPoints(slot, tok, c);
 
       // Guide rail polyline segments
       for (let s = 0; s < RAIL_SEGMENTS; s++) {
@@ -1042,15 +1138,17 @@ export class EmbeddingStage {
         const t1 = (s + 1) / RAIL_SEGMENTS;
         const x0 = cubicBezier1D(p0x, p1x, p2x, p3x, t0);
         const y0 = cubicBezier1D(p0y, p1y, p2y, p3y, t0);
+        const z0 = cubicBezier1D(p0z, p1z, p2z, p3z, t0);
         const x1 = cubicBezier1D(p0x, p1x, p2x, p3x, t1);
         const y1 = cubicBezier1D(p0y, p1y, p2y, p3y, t1);
+        const z1 = cubicBezier1D(p0z, p1z, p2z, p3z, t1);
         const o = (c * RAIL_SEGMENTS + s) * 6;
         railPos[o] = x0;
         railPos[o + 1] = y0;
-        railPos[o + 2] = z;
+        railPos[o + 2] = z0;
         railPos[o + 3] = x1;
         railPos[o + 4] = y1;
-        railPos[o + 5] = z;
+        railPos[o + 5] = z1;
 
         const fade0 = 0.35 + 0.65 * Math.sin(Math.PI * t0);
         const fade1 = 0.35 + 0.65 * Math.sin(Math.PI * t1);
@@ -1068,7 +1166,7 @@ export class EmbeddingStage {
         const idx = (c * DOTS_PER_RAIL + d) * 3;
         dotPos[idx] = cubicBezier1D(p0x, p1x, p2x, p3x, tDot);
         dotPos[idx + 1] = cubicBezier1D(p0y, p1y, p2y, p3y, tDot);
-        dotPos[idx + 2] = z;
+        dotPos[idx + 2] = cubicBezier1D(p0z, p1z, p2z, p3z, tDot);
         const fade = Math.sin(Math.PI * tDot);
         dotCol[idx] = PALETTE.cyan.r * fade;
         dotCol[idx + 1] = PALETTE.cyan.g * fade;
@@ -1078,6 +1176,7 @@ export class EmbeddingStage {
       // Ghost cube + cyan wireframe cage interpolated along the curve
       const gx = cubicBezier1D(p0x, p1x, p2x, p3x, eased);
       const gy = cubicBezier1D(p0y, p1y, p2y, p3y, eased);
+      const gz = cubicBezier1D(p0z, p1z, p2z, p3z, eased);
       const valIdx = tok * E + c;
       const val = valIdx < sourceTable.length ? sourceTable[valIdx] : 0;
       const mag = Math.min(1, Math.abs(val) * inv);
@@ -1087,7 +1186,7 @@ export class EmbeddingStage {
       const sy = THREE.MathUtils.lerp(this.cellMaxY, this.nodeSize, eased) * f;
       const sz = THREE.MathUtils.lerp(this.cellMaxZ, this.nodeSize, eased) * f;
       this.tmpMat.makeScale(sx, sy, sz);
-      this.tmpMat.setPosition(gx, gy, z);
+      this.tmpMat.setPosition(gx, gy, gz);
       this.ghostMesh.setMatrixAt(c, this.tmpMat);
 
       const base = val >= 0 ? PALETTE.phosphor : PALETTE.magenta;
@@ -1097,7 +1196,7 @@ export class EmbeddingStage {
       const cx = THREE.MathUtils.lerp(this.cellMaxX * 1.15, this.nodeSize, eased) * 0.5;
       const cy = THREE.MathUtils.lerp(this.cellMaxY * 1.15, this.nodeSize, eased) * 0.5;
       const cz = THREE.MathUtils.lerp(this.cellMaxZ * 1.15, this.nodeSize, eased) * 0.5;
-      writeBoxEdges(cagePos, c * 72, gx, gy, z, cx, cy, cz);
+      writeBoxEdges(cagePos, c * 72, gx, gy, gz, cx, cy, cz);
     }
 
     this.railLines.geometry.setDrawRange(0, E * RAIL_SEGMENTS * 2);
@@ -1142,10 +1241,10 @@ export class EmbeddingStage {
       for (let n = 0; n < N; n++) {
         const tok = this.contextIndices[n];
         if (tok === undefined || tok < 0 || tok >= V) continue;
-        const { p0x, p0y, p1x, p1y, p2x, p2y, p3x, p3y } = this.railControlPoints(n, tok);
 
         for (let c = 0; c < E; c++) {
-          const z = this.colZ[c] ?? 0;
+          const { p0x, p0y, p0z, p1x, p1y, p1z, p2x, p2y, p2z, p3x, p3y, p3z } =
+            this.railControlPoints(n, tok, c);
           const dVal = delta[tok * E + c] ?? 0;
           const normDelta = Math.min(1, Math.abs(dVal) * invDelta);
           const col = dVal >= 0 ? PALETTE.amber : PALETTE.magenta;
@@ -1157,10 +1256,10 @@ export class EmbeddingStage {
             const o = railSegCount * 6;
             railPos[o] = cubicBezier1D(p0x, p1x, p2x, p3x, t0);
             railPos[o + 1] = cubicBezier1D(p0y, p1y, p2y, p3y, t0);
-            railPos[o + 2] = z;
+            railPos[o + 2] = cubicBezier1D(p0z, p1z, p2z, p3z, t0);
             railPos[o + 3] = cubicBezier1D(p0x, p1x, p2x, p3x, t1);
             railPos[o + 4] = cubicBezier1D(p0y, p1y, p2y, p3y, t1);
-            railPos[o + 5] = z;
+            railPos[o + 5] = cubicBezier1D(p0z, p1z, p2z, p3z, t1);
 
             const fade0 = 0.35 + 0.65 * Math.sin(Math.PI * t0);
             const fade1 = 0.35 + 0.65 * Math.sin(Math.PI * t1);
@@ -1180,7 +1279,7 @@ export class EmbeddingStage {
             const idx = dotCount * 3;
             dotPos[idx] = cubicBezier1D(p0x, p1x, p2x, p3x, tDot);
             dotPos[idx + 1] = cubicBezier1D(p0y, p1y, p2y, p3y, tDot);
-            dotPos[idx + 2] = z;
+            dotPos[idx + 2] = cubicBezier1D(p0z, p1z, p2z, p3z, tDot);
             const fade = Math.sin(Math.PI * tDot) * (0.45 + 0.55 * normDelta);
             dotCol[idx] = col.r * fade;
             dotCol[idx + 1] = col.g * fade;
@@ -1206,7 +1305,7 @@ export class EmbeddingStage {
     const spikeCol = this.deltaSpikeColAttr.array as Float32Array;
     let spikeCount = 0;
 
-    if (spikeEnv > 0) {
+    if (spikeEnv > 0 && !this.manifoldMode) {
       const selected = new Set(this.contextIndices);
       for (let r = 0; r < V; r++) {
         const rx = this.rowX(r);
@@ -1249,7 +1348,7 @@ export class EmbeddingStage {
     this.deltaSpikeLines.geometry.setDrawRange(0, spikeCount * 2);
     this.deltaSpikePosAttr.needsUpdate = true;
     this.deltaSpikeColAttr.needsUpdate = true;
-    this.deltaSpikeLines.visible = this.linksVisible && spikeCount > 0;
+    this.deltaSpikeLines.visible = !this.manifoldMode && this.linksVisible && spikeCount > 0;
   }
 
   private hideFlightElements(): void {

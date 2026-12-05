@@ -20,8 +20,16 @@ import type {
   PredictionTelemetry,
   TrainingSnapshot,
 } from '../telemetry/types';
+import { CORPUS_CATALOG, isCorpusId, type CorpusId } from './corpus';
 import type { AlgorithmEngine } from './engine';
-import { DEFAULT_TRAINER_CONFIG, Trainer, type TrainerCheckpointState } from './trainer';
+import {
+  DEFAULT_TRAINER_CONFIG,
+  Trainer,
+  type TrainerCheckpointState,
+  type TrainerLrPolicy,
+  type TrainerOptimizerKind,
+} from './trainer';
+import type { CharActivation } from './charModel';
 import {
   CLUSTERING_DESCRIPTOR,
   ClusteringEngine,
@@ -48,15 +56,65 @@ import {
   type GridWorldSnapshot,
 } from './wave4/gridworld';
 
+export const BASELINE_LINKABLE_ALGORITHMS: ReadonlySet<string> = new Set([
+  'char-mlp',
+  'gradient-optimizers',
+  'logistic-softmax',
+  'kmeans-gmm',
+  'pca-svd',
+  'svm-kernels',
+]);
+
 export const CHAR_MLP_DESCRIPTOR: AlgorithmDescriptor = {
   id: 'char-mlp',
   name: 'Character-Level MLP LM',
   shortName: 'Char-MLP',
   wave: 0,
   category: 'language',
-  description: '3-char context embedding -> 24 tanh -> softmax character language model.',
+  description: '3-char context embedding -> hidden -> softmax character language model.',
   supportedViews: ['network'],
   hyperparameters: [
+    {
+      kind: 'select',
+      key: 'corpus',
+      label: 'Corpus',
+      options: CORPUS_CATALOG.map((c) => ({ value: c.id, label: c.label })),
+      defaultValue: DEFAULT_TRAINER_CONFIG.corpusId,
+    },
+    {
+      kind: 'select',
+      key: 'optimizer',
+      label: 'Optimizer',
+      options: [
+        { value: 'sgd', label: 'SGD (Baseline)' },
+        { value: 'momentum', label: 'Momentum' },
+        { value: 'rmsprop', label: 'RMSProp' },
+        { value: 'adam', label: 'Adam' },
+      ],
+      defaultValue: DEFAULT_TRAINER_CONFIG.optimizer,
+    },
+    {
+      kind: 'select',
+      key: 'activation',
+      label: 'Hidden unit',
+      options: [
+        { value: 'tanh', label: 'Tanh (Baseline)' },
+        { value: 'relu', label: 'ReLU' },
+        { value: 'gelu', label: 'GELU' },
+        { value: 'linear', label: 'Linear (Softmax Only)' },
+      ],
+      defaultValue: DEFAULT_TRAINER_CONFIG.activation,
+    },
+    {
+      kind: 'select',
+      key: 'lrPolicy',
+      label: 'LR policy',
+      options: [
+        { value: 'fixed', label: 'Fixed LR' },
+        { value: 'bandit', label: 'Bandit UCB1' },
+      ],
+      defaultValue: DEFAULT_TRAINER_CONFIG.lrPolicy,
+    },
     {
       kind: 'number',
       key: 'learningRate',
@@ -68,7 +126,13 @@ export const CHAR_MLP_DESCRIPTOR: AlgorithmDescriptor = {
       logScale: true,
     },
   ],
-  defaultHyperparams: { learningRate: DEFAULT_TRAINER_CONFIG.learningRate },
+  defaultHyperparams: {
+    corpus: DEFAULT_TRAINER_CONFIG.corpusId,
+    optimizer: DEFAULT_TRAINER_CONFIG.optimizer,
+    activation: DEFAULT_TRAINER_CONFIG.activation,
+    lrPolicy: DEFAULT_TRAINER_CONFIG.lrPolicy,
+    learningRate: DEFAULT_TRAINER_CONFIG.learningRate,
+  },
 };
 
 export interface AlgorithmSeriesPoint {
@@ -89,6 +153,7 @@ export interface AlgorithmTelemetrySummary {
   readonly prediction?: PredictionTelemetry;
   readonly sample?: string;
   readonly series?: readonly AlgorithmSeriesPoint[];
+  readonly converged?: boolean;
 }
 
 export interface SceneApplyOptions {
@@ -154,8 +219,31 @@ function createBuiltInEntries(): readonly AlgorithmEntry[] {
     defaultStepsPerTick: 1,
     defaultStepIntervalSec: 2.0,
     createEngine: (seed, params) => {
+      const corpus = strParam(params, 'corpus');
       const learningRate = numParam(params, 'learningRate');
-      return new Trainer(learningRate === undefined ? { seed } : { seed, learningRate });
+      const optimizer = strParam(params, 'optimizer');
+      const activation = strParam(params, 'activation');
+      const lrPolicy = strParam(params, 'lrPolicy');
+      return new Trainer({
+        seed,
+        ...(isCorpusId(corpus) ? { corpusId: corpus as CorpusId } : {}),
+        ...(learningRate !== undefined ? { learningRate } : {}),
+        ...(optimizer === 'sgd' ||
+        optimizer === 'momentum' ||
+        optimizer === 'rmsprop' ||
+        optimizer === 'adam'
+          ? { optimizer: optimizer as TrainerOptimizerKind }
+          : {}),
+        ...(activation === 'tanh' ||
+        activation === 'relu' ||
+        activation === 'gelu' ||
+        activation === 'linear'
+          ? { activation: activation as CharActivation }
+          : {}),
+        ...(lrPolicy === 'fixed' || lrPolicy === 'bandit'
+          ? { lrPolicy: lrPolicy as TrainerLrPolicy }
+          : {}),
+      });
     },
     createScene: (engine) => new NetworkView(engine.topology()),
     applySnapshot: (scene, snapshot) => {
@@ -179,9 +267,21 @@ function createBuiltInEntries(): readonly AlgorithmEntry[] {
   const optimizers: AlgorithmEntry<OptimizerSnapshot, AlgorithmDescriptor, OptimizerEngine> = {
     descriptor: OPTIMIZER_DESCRIPTOR,
     defaultStepsPerTick: 1,
+    defaultStepIntervalSec: 0.125,
     createEngine: (seed, params) => {
-      const learningRate = numParam(params, 'learningRate');
-      return new OptimizerEngine(learningRate === undefined ? { seed } : { seed, learningRate });
+      const learningRate = numParam(params, 'learningRate') ?? 0.14;
+      const surface = strParam(params, 'surface');
+      return new OptimizerEngine({
+        seed,
+        learningRate,
+        surface:
+          surface === 'ravine' ||
+          surface === 'rosenbrock' ||
+          surface === 'saddle' ||
+          surface === 'polynomial'
+            ? surface
+            : 'ravine',
+      });
     },
     createScene: () => new LossSurfaceView(),
     applySnapshot: (scene, snapshot, options) => {
@@ -227,6 +327,7 @@ function createBuiltInEntries(): readonly AlgorithmEntry[] {
         primaryValue: `${best.label} ${best.currentLoss.toFixed(3)}`,
         secondaryLabel: '|∇|',
         secondaryValue: best.gradNorm.toFixed(3),
+        converged: snapshot.converged,
         series: snapshot.trajectories.map((t) => ({
           id: t.id,
           label: t.label,
@@ -241,11 +342,16 @@ function createBuiltInEntries(): readonly AlgorithmEntry[] {
   const logistic: AlgorithmEntry<LogisticSnapshot, AlgorithmDescriptor, LogisticEngine> = {
     descriptor: LOGISTIC_DESCRIPTOR,
     defaultStepsPerTick: 1,
+    defaultStepIntervalSec: 0.125,
     createEngine: (seed, params) => {
+      const mode = strParam(params, 'mode');
+      const dataset = strParam(params, 'dataset');
       const learningRate = numParam(params, 'learningRate');
       const threshold = numParam(params, 'threshold');
       return new LogisticEngine({
         seed,
+        ...(mode === 'binary' || mode === 'multiclass' ? { mode } : {}),
+        ...(dataset === 'blobs' || dataset === 'moons' ? { dataset } : {}),
         ...(learningRate !== undefined ? { learningRate } : {}),
         ...(threshold !== undefined ? { threshold } : {}),
       });
@@ -261,17 +367,22 @@ function createBuiltInEntries(): readonly AlgorithmEntry[] {
       primaryValue: snapshot.logLoss.toFixed(4),
       secondaryLabel: 'ACCURACY',
       secondaryValue: `${(snapshot.accuracy * 100).toFixed(1)}%`,
+      converged: snapshot.converged,
     }),
   };
 
   const clustering: AlgorithmEntry<ClusteringSnapshot, AlgorithmDescriptor, ClusteringEngine> = {
     descriptor: CLUSTERING_DESCRIPTOR,
     defaultStepsPerTick: 1,
+    defaultStepIntervalSec: 0.5,
     createEngine: (seed, params) => {
+      const algorithm = strParam(params, 'algorithm');
+      const initMode = strParam(params, 'initMode');
       const regularization = numParam(params, 'regularization');
       return new ClusteringEngine({
         seed,
-        algorithm: 'gmm',
+        algorithm: algorithm === 'kmeans' || algorithm === 'gmm' ? algorithm : 'gmm',
+        initMode: initMode === 'kmeans++' || initMode === 'clustered' ? initMode : 'clustered',
         ...(regularization !== undefined ? { regularization } : {}),
       });
     },
@@ -289,6 +400,7 @@ function createBuiltInEntries(): readonly AlgorithmEntry[] {
         primaryValue: (hasLl ? snapshot.logLikelihood : snapshot.inertia).toFixed(3),
         secondaryLabel: 'ENTROPY',
         secondaryValue: snapshot.responsibilityEntropy.toFixed(3),
+        converged: snapshot.converged,
       };
     },
   };
@@ -296,6 +408,7 @@ function createBuiltInEntries(): readonly AlgorithmEntry[] {
   const pca: AlgorithmEntry<PcaSnapshot, AlgorithmDescriptor, PcaEngine> = {
     descriptor: PCA_DESCRIPTOR,
     defaultStepsPerTick: 1,
+    defaultStepIntervalSec: 0.25,
     createEngine: (seed, params) => {
       const componentCount = numParam(params, 'componentCount');
       return new PcaEngine({
@@ -314,6 +427,7 @@ function createBuiltInEntries(): readonly AlgorithmEntry[] {
       primaryValue: snapshot.reconstructionError.toFixed(4),
       secondaryLabel: 'VAR K1',
       secondaryValue: `${((snapshot.explainedVarianceRatio[0] ?? 0) * 100).toFixed(1)}%`,
+      converged: snapshot.converged,
     }),
   };
 

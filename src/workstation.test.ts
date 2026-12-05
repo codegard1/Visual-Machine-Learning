@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { AlgorithmRegistry } from './model/registry';
+import { AlgorithmRegistry, BASELINE_LINKABLE_ALGORITHMS } from './model/registry';
 import { assertFiniteGeometry, trackDisposals } from './scene/testHelpers';
 
 describe('AlgorithmRegistry & leak-free switching (#26)', () => {
@@ -99,5 +99,39 @@ describe('AlgorithmRegistry & leak-free switching (#26)', () => {
 
     scene.dispose();
     tracker.assertAllDisposed();
+  });
+
+  it('configures deliberate Wave 1 pacing and surfaces converged flags on summaries', () => {
+    const registry = new AlgorithmRegistry();
+    const expectedIntervals: Record<string, number> = {
+      'gradient-optimizers': 0.125,
+      'logistic-softmax': 0.125,
+      'kmeans-gmm': 0.5,
+      'pca-svd': 0.25,
+    };
+
+    for (const [id, interval] of Object.entries(expectedIntervals)) {
+      const entry = registry.get(id);
+      expect(entry.defaultStepIntervalSec).toBe(interval);
+      const engine = entry.createEngine(1337, entry.descriptor.defaultHyperparams);
+      const snap0 = engine.snapshot();
+      expect(entry.summarize(snap0, engine).converged).toBe(false);
+      for (let i = 0; i < 60; i++) engine.trainStep();
+      const snapEnd = engine.snapshot();
+      expect(typeof entry.summarize(snapEnd, engine).converged).toBe('boolean');
+    }
+
+    const charDesc = registry.get('char-mlp').descriptor;
+    expect(charDesc.hyperparameters.map((h) => h.key)).toEqual([
+      'corpus',
+      'optimizer',
+      'activation',
+      'lrPolicy',
+      'learningRate',
+    ]);
+    expect(BASELINE_LINKABLE_ALGORITHMS.has('char-mlp')).toBe(true);
+    expect(BASELINE_LINKABLE_ALGORITHMS.has('gradient-optimizers')).toBe(true);
+    expect(BASELINE_LINKABLE_ALGORITHMS.has('pca-svd')).toBe(true);
+    expect(BASELINE_LINKABLE_ALGORITHMS.has('svm-kernels')).toBe(true);
   });
 });

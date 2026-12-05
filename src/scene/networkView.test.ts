@@ -325,4 +325,191 @@ describe('NetworkView (isolated)', () => {
     view.dispose();
     tracker.assertAllDisposed();
   });
+
+  it('renders 3D Cluster Manifold mode with backprop velocity, raycast picking, and zero GPU resource growth', () => {
+    const trainer = new Trainer({ seed: 42 });
+    const topo = trainer.topology();
+    const view = new NetworkView(topo);
+    const parent = new THREE.Group();
+    parent.add(view.root);
+
+    view.setOption('manifold', true);
+    view.setStepDuration(2.0);
+    trainer.trainStep();
+    view.apply(trainer.snapshot());
+    view.update(0.1);
+
+    const baselineRes = trackDisposals(view.root).resources;
+    const baselineTexCount = baselineRes.textures.size;
+    const baselineGeomCount = baselineRes.geometries.size;
+
+    // Run multiple staged steps across all phases (including Phase 4 backprop drift)
+    for (let step = 0; step < 3; step++) {
+      trainer.trainStep();
+      view.apply(trainer.snapshot());
+      for (const dt of [0.1, 0.35, 0.35, 0.45, 0.3, 0.25, 0.25]) {
+        view.update(dt);
+        assertFiniteGeometry(view.root);
+      }
+    }
+
+    // Pick a token node directly in 3D manifold space via raycasting its InstancedMesh position
+    const manifoldRoot = view.root.getObjectByName('embedding-manifold')!;
+    expect(manifoldRoot).toBeDefined();
+    expect(manifoldRoot.visible).toBe(true);
+    const tokenMesh = manifoldRoot.children.find(
+      (obj): obj is THREE.InstancedMesh => obj instanceof THREE.InstancedMesh,
+    )!;
+    expect(tokenMesh).toBeDefined();
+    const mat = new THREE.Matrix4();
+    const pos = new THREE.Vector3();
+    tokenMesh.getMatrixAt(1, mat);
+    pos.setFromMatrixPosition(mat);
+
+    const hit = view.pickTarget(
+      new THREE.Ray(new THREE.Vector3(pos.x, pos.y + 1.5, pos.z), new THREE.Vector3(0, -1, 0)),
+    );
+    expect(hit).toEqual({ kind: 'embedding', index: 1 });
+
+    // Toggle manifold off & back on cleanly
+    view.setSelectedTarget({ kind: 'embedding', index: 1 });
+    view.setHoveredTarget({ kind: 'embedding', index: 2 });
+    view.setOption('manifold', false);
+    expect(manifoldRoot.visible).toBe(false);
+    view.setOption('manifold', true);
+    expect(manifoldRoot.visible).toBe(true);
+
+    const finalTracker = trackDisposals(view.root);
+    expect(finalTracker.resources.textures.size).toBe(baselineTexCount);
+    expect(finalTracker.resources.geometries.size).toBe(baselineGeomCount);
+
+    view.dispose();
+    finalTracker.assertAllDisposed();
+  });
+
+  it('expands 3D Cluster Manifold spacing via manifoldSpread and renders dotted ghost trails + diamond checkpoints without leaks', () => {
+    const trainer = new Trainer({ seed: 42 });
+    const topo = trainer.topology();
+    const view = new NetworkView(topo);
+    const parent = new THREE.Group();
+    parent.add(view.root);
+
+    view.setOption('manifold', true);
+    for (let step = 0; step < 8; step++) {
+      trainer.trainStep();
+      view.apply(trainer.snapshot());
+      view.update(0.1);
+    }
+
+    const manifoldRoot = view.root.getObjectByName('embedding-manifold')!;
+    const tokenMesh = manifoldRoot.children.find(
+      (obj): obj is THREE.InstancedMesh => obj instanceof THREE.InstancedMesh,
+    )!;
+    const baselineRes = trackDisposals(view.root).resources;
+    const baselineGeomCount = baselineRes.geometries.size;
+    const baselineTexCount = baselineRes.textures.size;
+
+    const measureSpan = (): { maxDist: number; maxX: number; minX: number } => {
+      const mat = new THREE.Matrix4();
+      const p0 = new THREE.Vector3();
+      const p1 = new THREE.Vector3();
+      let maxDist = 0;
+      let maxX = -Infinity;
+      let minX = Infinity;
+      for (let i = 0; i < tokenMesh.count; i++) {
+        tokenMesh.getMatrixAt(i, mat);
+        p0.setFromMatrixPosition(mat);
+        maxX = Math.max(maxX, p0.x);
+        minX = Math.min(minX, p0.x);
+        for (let j = i + 1; j < tokenMesh.count; j++) {
+          tokenMesh.getMatrixAt(j, mat);
+          p1.setFromMatrixPosition(mat);
+          maxDist = Math.max(maxDist, p0.distanceTo(p1));
+        }
+      }
+      return { maxDist, maxX, minX };
+    };
+
+    const span1x = measureSpan();
+    view.setOption('manifoldSpread', 2.4);
+    assertFiniteGeometry(view.root);
+    const span24x = measureSpan();
+
+    // Expanding spread increases absolute spacing and grows outward toward -X without crossing EMBED
+    expect(span24x.maxDist).toBeGreaterThan(span1x.maxDist * 1.8);
+    expect(span24x.minX).toBeLessThan(span1x.minX - 2.0);
+    expect(span24x.maxX).toBeLessThan(-2.9);
+
+    // Dotted ghost trail + diamond checkpoint LineSegments should have non-zero draw ranges
+    const activeLineSegments = manifoldRoot.children.filter(
+      (obj): obj is THREE.LineSegments =>
+        obj instanceof THREE.LineSegments && obj.visible && obj.geometry.drawRange.count > 0,
+    );
+    expect(activeLineSegments.length).toBeGreaterThanOrEqual(4);
+
+    // Picking still works accurately at expanded spread
+    const mat = new THREE.Matrix4();
+    const pos = new THREE.Vector3();
+    tokenMesh.getMatrixAt(0, mat);
+    pos.setFromMatrixPosition(mat);
+    const hit = view.pickTarget(
+      new THREE.Ray(new THREE.Vector3(pos.x, pos.y + 1.5, pos.z), new THREE.Vector3(0, -1, 0)),
+    );
+    expect(hit).toEqual({ kind: 'embedding', index: 0 });
+
+    view.clearTransient();
+    assertFiniteGeometry(view.root);
+
+    const finalTracker = trackDisposals(view.root);
+    expect(finalTracker.resources.geometries.size).toBe(baselineGeomCount);
+    expect(finalTracker.resources.textures.size).toBe(baselineTexCount);
+
+    view.dispose();
+    finalTracker.assertAllDisposed();
+  });
+
+  it('renders continuous scrolling CorpusStreamColumn fixture with moving window projections and zero GPU leaks', () => {
+    const trainer = new Trainer({ seed: 42 });
+    const view = new NetworkView(trainer.topology());
+    const parent = new THREE.Group();
+    parent.add(view.root);
+
+    const column = view.root.getObjectByName('corpus-stream-column');
+    const panel = view.root.getObjectByName('corpus-stream-panel') as THREE.Mesh | undefined;
+    const projections = view.root.getObjectByName('corpus-stream-projections') as
+      | THREE.LineSegments
+      | undefined;
+    expect(column).toBeDefined();
+    expect(panel).toBeDefined();
+    expect(projections).toBeDefined();
+
+    const baselineRes = trackDisposals(view.root).resources;
+    const baselineGeomCount = baselineRes.geometries.size;
+    const baselineTexCount = baselineRes.textures.size;
+
+    // Advance across multiple 18-character rows so the column scrolls continuously
+    for (let step = 0; step < 26; step++) {
+      trainer.trainStep();
+      view.apply(trainer.snapshot());
+      view.update(0.12);
+      assertFiniteGeometry(view.root);
+    }
+
+    // 3 projection rays (6 verts) + 4 moving-window border edges (8 verts) = 14 verts
+    expect(projections!.visible).toBe(true);
+    expect(projections!.geometry.drawRange.count).toBe(14);
+
+    // Toggling links off hides projection rays while keeping the 3D window frame (8 verts)
+    view.setOption('links', false);
+    expect(projections!.geometry.drawRange.count).toBe(8);
+    view.setOption('links', true);
+    expect(projections!.geometry.drawRange.count).toBe(14);
+
+    const finalTracker = trackDisposals(view.root);
+    expect(finalTracker.resources.geometries.size).toBe(baselineGeomCount);
+    expect(finalTracker.resources.textures.size).toBe(baselineTexCount);
+
+    view.dispose();
+    finalTracker.assertAllDisposed();
+  });
 });

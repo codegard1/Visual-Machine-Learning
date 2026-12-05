@@ -1,10 +1,15 @@
 import { describe, expect, it } from 'vitest';
 import { CharModel } from './charModel';
-import { Vocabulary } from './corpus';
+import { CORPUS_CATALOG, DEFAULT_CORPUS_ID, Vocabulary } from './corpus';
 import { Rng } from './rng';
 import { Trainer } from './trainer';
 import { TrainingLoop } from './loop';
 import { SimulationLoop } from './simulationLoop';
+import {
+  EmbeddingManifoldProjector,
+  classifyToken,
+  computeNearestNeighbors6D,
+} from './embeddingProjection';
 import {
   SPEED_STOPS,
   findSpeedStopIndex,
@@ -25,29 +30,31 @@ describe('Vocabulary', () => {
 describe('CharModel', () => {
   it('analytic gradients match numerical gradients', () => {
     const shape = { vocabSize: 5, contextSize: 2, embedDim: 3, hiddenSize: 4 };
-    const model = new CharModel(shape, new Rng(7));
-    const contexts = new Int32Array([0, 1, 2, 3, 4, 0]);
-    const targets = new Int32Array([2, 4, 1]);
-    const B = 3;
-    const grads = model.gradients(model.forward(contexts, B), contexts, targets);
-    const lossAt = () => model.loss(model.forward(contexts, B), targets);
-    const eps = 1e-2;
-    const params: [Float32Array, Float32Array][] = [
-      [model.C, grads.dC],
-      [model.W1, grads.dW1],
-      [model.b1, grads.db1],
-      [model.W2, grads.dW2],
-      [model.b2, grads.db2],
-    ];
-    for (const [p, g] of params) {
-      for (let i = 0; i < p.length; i += Math.max(1, Math.floor(p.length / 6))) {
-        const orig = p[i];
-        p[i] = orig + eps;
-        const up = lossAt();
-        p[i] = orig - eps;
-        const down = lossAt();
-        p[i] = orig;
-        expect(g[i]).toBeCloseTo((up - down) / (2 * eps), 2);
+    for (const activation of ['tanh', 'relu', 'gelu', 'linear'] as const) {
+      const model = new CharModel(shape, new Rng(7), activation);
+      const contexts = new Int32Array([0, 1, 2, 3, 4, 0]);
+      const targets = new Int32Array([2, 4, 1]);
+      const B = 3;
+      const grads = model.gradients(model.forward(contexts, B), contexts, targets);
+      const lossAt = () => model.loss(model.forward(contexts, B), targets);
+      const eps = 1e-2;
+      const params: [Float32Array, Float32Array][] = [
+        [model.C, grads.dC],
+        [model.W1, grads.dW1],
+        [model.b1, grads.db1],
+        [model.W2, grads.dW2],
+        [model.b2, grads.db2],
+      ];
+      for (const [p, g] of params) {
+        for (let i = 0; i < p.length; i += Math.max(1, Math.floor(p.length / 6))) {
+          const orig = p[i];
+          p[i] = orig + eps;
+          const up = lossAt();
+          p[i] = orig - eps;
+          const down = lossAt();
+          p[i] = orig;
+          expect(g[i], `${activation} grad mismatch`).toBeCloseTo((up - down) / (2 * eps), 2);
+        }
       }
     }
   });
@@ -66,11 +73,72 @@ describe('Trainer', () => {
     expect(recent).toBeLessThan(first - 0.5);
   });
 
+  it('supports optimizer, activation, and bandit LR modifiers while preserving 5-key checkpoints', () => {
+    for (const optimizer of ['momentum', 'rmsprop', 'adam'] as const) {
+      const t = new Trainer({ seed: 3, optimizer, activation: 'gelu', lrPolicy: 'bandit' });
+      const initial = t.loss;
+      for (let i = 0; i < 40; i++) t.trainStep();
+      const snap = t.snapshot();
+      expect(Number.isFinite(snap.loss)).toBe(true);
+      expect(snap.smoothedLoss).toBeLessThan(initial);
+      expect(Object.keys(t.getWeights()).sort()).toEqual(['C', 'W1', 'W2', 'b1', 'b2']);
+    }
+
+    const linear = new Trainer({ seed: 5, activation: 'linear' });
+    expect(linear.topology().layers[1].label).toMatch(/^LINEAR /);
+    linear.setHyperparameter('activation', 'relu');
+    expect(linear.topology().layers[1].label).toMatch(/^RELU /);
+    linear.setHyperparameter('optimizer', 'adam');
+    linear.setHyperparameter('lrPolicy', 'bandit');
+    expect(linear.getHyperparameters()).toMatchObject({
+      activation: 'relu',
+      optimizer: 'adam',
+      lrPolicy: 'bandit',
+    });
+  });
+
   it('accepts custom corpora without spaces and rejects too-short ones', () => {
     const trainer = new Trainer({ corpus: 'abcabcabd' });
     trainer.trainStep();
     expect(Number.isFinite(trainer.snapshot().prediction.targetProbability)).toBe(true);
     expect(() => new Trainer({ corpus: 'abc' })).toThrow();
+  });
+
+  it('provides 6000-8000 char built-in corpora, switches corpus cleanly, and streams probe cursor sequentially', () => {
+    expect(CORPUS_CATALOG.length).toBeGreaterThanOrEqual(4);
+    for (const entry of CORPUS_CATALOG) {
+      expect(entry.text.length, entry.id).toBeGreaterThanOrEqual(6000);
+      expect(entry.text.length, entry.id).toBeLessThanOrEqual(8000);
+      const vocab = new Vocabulary(entry.text);
+      for (let code = 97; code <= 122; code++) {
+        expect(vocab.tokens, `${entry.id} missing ${String.fromCharCode(code)}`).toContain(
+          String.fromCharCode(code),
+        );
+      }
+      expect(vocab.decode(vocab.encode(entry.text))).toBe(entry.text);
+    }
+
+    const trainer = new Trainer({ seed: 11 });
+    expect(trainer.corpusId).toBe(DEFAULT_CORPUS_ID);
+    const pos0 = trainer.snapshot().embedding?.corpusPosition;
+    trainer.trainStep();
+    const pos1 = trainer.snapshot().embedding?.corpusPosition;
+    trainer.trainStep();
+    const pos2 = trainer.snapshot().embedding?.corpusPosition;
+    expect(pos0).toBe(3);
+    expect(pos1).toBe(4);
+    expect(pos2).toBe(5);
+
+    trainer.setHyperparameter('corpus', 'names');
+    expect(trainer.corpusId).toBe('names');
+    expect(trainer.step).toBe(0);
+    expect(trainer.vocab.size).toBe(27);
+    expect(trainer.topology().layers[2].label).toBe('SOFTMAX 27');
+    expect(trainer.getHyperparameters().corpus).toBe('names');
+    trainer.trainStep();
+    const snapNames = trainer.snapshot();
+    expect(snapNames.embedding?.corpusLabel).toBe('Names Lexicon');
+    expect(snapNames.embedding?.corpusPosition).toBe(4);
   });
 
   it('produces well-formed telemetry', () => {
@@ -326,7 +394,7 @@ describe('SimulationLoop', () => {
 
     expect(seeds).toEqual([17, 18]);
     expect(loop.currentEngine.step).toBe(0);
-    expect(loop.currentEngine.getHyperparameters()).toEqual({ learningRate: 0.4 });
+    expect(loop.currentEngine.getHyperparameters()).toMatchObject({ learningRate: 0.4 });
     expect(loop.isRunning).toBe(false);
   });
 
@@ -399,5 +467,62 @@ describe('TelemetryStore', () => {
     off();
     store.publish(trainer.snapshot());
     expect(count).toBe(5);
+  });
+});
+
+describe('EmbeddingManifoldProjector', () => {
+  it('projects embeddings into bounded 3D PCA space with continuous signs, velocities, clusters, and KNN', () => {
+    const trainer = new Trainer({ seed: 13 });
+    const projector = new EmbeddingManifoldProjector();
+    const vocab = trainer.vocab.tokens;
+    const E = trainer.config.embedDim;
+
+    expect(classifyToken('e')).toBe('vowels');
+    expect(classifyToken('n')).toBe('consonants');
+    expect(classifyToken(' ')).toBe('delim');
+
+    const snap0 = trainer.snapshot();
+    const p0 = projector.project(snap0.embedding!.table, vocab, E);
+    expect(p0.vocabSize).toBe(vocab.length);
+    expect(p0.maxVelocitySpeed).toBe(0);
+    expect(p0.varianceRatio[0] + p0.varianceRatio[1] + p0.varianceRatio[2]).toBeLessThanOrEqual(
+      1.001,
+    );
+    for (let i = 0; i < p0.positions.length; i++) {
+      expect(Math.abs(p0.positions[i])).toBeLessThanOrEqual(1.001);
+    }
+
+    trainer.trainStep();
+    const snap1 = trainer.snapshot();
+    const p1 = projector.project(
+      snap1.embedding!.table,
+      vocab,
+      E,
+      snap1.embedding!.tableBefore,
+    );
+
+    expect(p1.maxVelocitySpeed).toBeGreaterThan(0);
+    for (let i = 0; i < p1.positions.length; i++) {
+      expect(Number.isFinite(p1.positions[i])).toBe(true);
+      expect(p1.beforePositions[i] + p1.velocities3D[i]).toBeCloseTo(p1.positions[i], 5);
+    }
+
+    // Check cluster ellipsoids have finite centers, positive radii, and orthonormal 3D axes
+    expect(p1.clusters.map((c) => c.label)).toEqual(['VOWELS', 'CONSONANTS', 'DELIM']);
+    for (const c of p1.clusters) {
+      for (const r of c.radii) expect(r).toBeGreaterThan(0);
+      const dot01 =
+        c.axes[0][0] * c.axes[1][0] +
+        c.axes[0][1] * c.axes[1][1] +
+        c.axes[0][2] * c.axes[1][2];
+      expect(Math.abs(dot01)).toBeLessThan(1e-4);
+    }
+
+    // Nearest neighbors exclude self and are sorted ascending by 6D distance
+    const nbrs = computeNearestNeighbors6D(snap1.embedding!.table, vocab.length, E, 0, 3);
+    expect(nbrs).toHaveLength(3);
+    expect(nbrs.every((n) => n.index !== 0)).toBe(true);
+    expect(nbrs[0].distance).toBeLessThanOrEqual(nbrs[1].distance);
+    expect(nbrs[1].distance).toBeLessThanOrEqual(nbrs[2].distance);
   });
 });

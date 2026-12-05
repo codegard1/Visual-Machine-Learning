@@ -380,6 +380,15 @@ describe('Isolated HUD widgets', () => {
     expect(container.querySelector('[data-field="token"]')?.textContent).toBe('"a"');
     expect(container.querySelector('[data-field="row"]')?.textContent).toBe('2 / 3');
     expect(container.querySelector('[data-field="ctxState"]')?.textContent).toBe('IN CTX');
+    expect(container.querySelector('[data-field="cluster"]')?.textContent).toBe('VOWELS');
+    expect(container.querySelector('[data-field="velocity"]')?.textContent).toBe(
+      Math.hypot(0.012, -0.025, 0.0001).toFixed(4),
+    );
+    const neighborBtns = container.querySelectorAll<HTMLButtonElement>('.embed-neighbor-btn');
+    expect(neighborBtns).toHaveLength(2);
+    const firstNeighborRow = Number(neighborBtns[0].dataset.neighborRow);
+    neighborBtns[0].click();
+    expect(onSelectRow).toHaveBeenLastCalledWith(firstNeighborRow);
     expect(container.querySelector('[data-field="norm"]')?.textContent).toBe(
       Math.sqrt(1.25 * 1.25 + 0.75 * 0.75 + 0.5 * 0.5).toFixed(3),
     );
@@ -593,6 +602,36 @@ describe('Isolated HUD widgets', () => {
     expect(onSelectUnit).toHaveBeenLastCalledWith(null);
     container.querySelector<HTMLButtonElement>('[data-action="close"]')?.click();
     expect(onSelectUnit).toHaveBeenLastCalledWith(null);
+
+    // Switching hidden layer activation updates title, curve, derivative, and regime
+    inspector.setSelectedUnit(0);
+    inspector.render({
+      ...state,
+      topology: {
+        ...state.topology!,
+        layers: state.topology!.layers.map((l) =>
+          l.kind === 'hidden' ? { ...l, label: 'RELU 3' } : l,
+        ),
+      },
+      latest: {
+        ...state.latest!,
+        layers: state.latest!.layers.map((l) =>
+          l.id === 'hidden' ? { ...l, activations: new Float32Array([0, 1.8, 0.5]) } : l,
+        ),
+        layerMath: {
+          ...state.latest!.layerMath!,
+          hiddenPreAct: new Float32Array([-0.6, 1.8, 0.5]),
+        },
+      },
+    });
+    expect(container.querySelector('[data-field="title"]')?.textContent).toBe('RELU//UNIT');
+    expect(container.querySelector('[data-field="actLabel"]')?.textContent).toBe('relu(z)');
+    expect(container.querySelector('[data-field="deriv"]')?.textContent).toBe('0.000');
+    expect(container.querySelector('[data-svg="regime"]')?.textContent).toContain('DEAD');
+
+    inspector.setSelectedUnit(1);
+    expect(container.querySelector('[data-field="deriv"]')?.textContent).toBe('1.000');
+    expect(container.querySelector('[data-svg="regime"]')?.textContent).toContain('ACTIVE');
 
     inspector.dispose();
     expect(container.children).toHaveLength(0);

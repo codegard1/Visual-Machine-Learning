@@ -41,8 +41,8 @@ describe('CameraRig', () => {
     // Embed preset zooms onto the upstream context/table stage and returns cleanly to iso.
     rig.setPreset('embed');
     rig.update(10);
-    expect(rig.target.x).toBeCloseTo(-4.6, 2);
-    expect(rig.camera.zoom).toBeCloseTo(1.65, 2);
+    expect(rig.target.x).toBeCloseTo(-5.4, 2);
+    expect(rig.camera.zoom).toBeCloseTo(1.55, 2);
     rig.setPreset('iso');
     rig.update(10);
     expect(rig.target.x).toBeCloseTo(0, 2);
@@ -79,6 +79,48 @@ describe('CameraRig', () => {
     rig.orbit = true;
     rig.update(1);
     expect(rig.camera.position.x).not.toBeCloseTo(xBefore, 3);
+  });
+
+  it('pans camera target in screen space scaled by zoom, clamps bounds, and recenters on preset', () => {
+    const rig = new CameraRig(20);
+    rig.setAspect(1);
+    rig.setPreset('front');
+    rig.update(10);
+
+    // Dragging right 100px on a 1000px viewport moves target -2 world units along X (worldWidth=20).
+    rig.pan(100, 0, 1000, 1000);
+    rig.update(10);
+    expect(rig.target.x).toBeCloseTo(-2, 2);
+    expect(rig.target.y).toBeCloseTo(1, 2);
+
+    // Dragging down 100px moves target +2 world units along Y.
+    rig.pan(0, 100, 1000, 1000);
+    rig.update(10);
+    expect(rig.target.y).toBeCloseTo(3, 2);
+
+    // At 2x zoom, the same pixel drag moves half the world distance.
+    rig.zoomBy(2);
+    rig.pan(100, 0, 1000, 1000);
+    rig.update(10);
+    expect(rig.target.x).toBeCloseTo(-3, 2);
+
+    // Invalid viewport dimensions are ignored safely.
+    rig.pan(100, 100, 0, 1000);
+    rig.pan(Number.NaN, 100, 1000, 1000);
+    rig.update(10);
+    expect(Number.isFinite(rig.target.x)).toBe(true);
+    expect(Number.isFinite(rig.target.y)).toBe(true);
+
+    // Clamping bounds and preset recentering.
+    rig.pan(-100000, 100000, 1000, 1000);
+    rig.update(10);
+    expect(rig.target.x).toBeLessThanOrEqual(30);
+    expect(rig.target.y).toBeLessThanOrEqual(25);
+
+    rig.setPreset('iso');
+    rig.update(10);
+    expect(rig.target.x).toBeCloseTo(0, 2);
+    expect(rig.target.y).toBeCloseTo(1, 2);
   });
 });
 
