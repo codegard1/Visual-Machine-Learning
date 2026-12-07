@@ -1,10 +1,10 @@
 import type { HandlerContext, HandlerEvent, HandlerResponse } from '@netlify/functions';
 import type { Db } from 'mongodb';
 import { describe, expect, it } from 'vitest';
-import { InMemoryBurstRateLimiter } from '../../src/server/apiGuards';
-import { areFloat32ArraysBitEqual, deserializeCheckpoint, serializeWeights } from '../../src/storage/serialization';
-import type { CheckpointSummaryRecord, SerializedCheckpointRecord, TrainingRunRecord } from '../../src/storage/types';
-import { createApiHandler } from './api';
+import { createApiHandler } from '../../netlify/functions/api';
+import { InMemoryBurstRateLimiter } from './apiGuards';
+import { areFloat32ArraysBitEqual, deserializeCheckpoint, serializeWeights } from '../storage/serialization';
+import type { CheckpointSummaryRecord, SerializedCheckpointRecord, TrainingRunRecord } from '../storage/types';
 
 type Doc = Record<string, unknown>;
 
