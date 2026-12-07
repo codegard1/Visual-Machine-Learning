@@ -47,6 +47,33 @@ export class StorageConflictError extends Error {
   }
 }
 
+/** Error thrown when authentication is missing or invalid (HTTP 401). */
+export class StorageAuthError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'StorageAuthError';
+  }
+}
+
+/** Error thrown when an account exceeds per-user storage quotas (HTTP 403). */
+export class StorageQuotaError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'StorageQuotaError';
+  }
+}
+
+/** Error thrown when an account exceeds API rate limits (HTTP 429). */
+export class StorageRateLimitError extends Error {
+  readonly retryAfterSec: number;
+
+  constructor(message: string, retryAfterSec = 60) {
+    super(message);
+    this.name = 'StorageRateLimitError';
+    this.retryAfterSec = retryAfterSec;
+  }
+}
+
 /** Generates a collision-resistant ID without requiring Node APIs. */
 export function generateId(): string {
   if (typeof globalThis.crypto !== 'undefined' && typeof globalThis.crypto.randomUUID === 'function') {
@@ -82,6 +109,15 @@ export function cloneWeightMap(weights: WeightMap): WeightMap {
     out[key] = new Float32Array(weights[key]);
   }
   return out;
+}
+
+/** Computes total raw float32 byte length of all tensors in a WeightMap. */
+export function computeWeightByteLength(weights: WeightMap): number {
+  let total = 0;
+  for (const key of Object.keys(weights)) {
+    total += weights[key].byteLength;
+  }
+  return total;
 }
 
 /** Checks exact bit-for-bit equality of two Float32Arrays (preserving -0 and exact IEEE-754 bits). */

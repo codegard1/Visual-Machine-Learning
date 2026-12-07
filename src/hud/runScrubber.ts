@@ -17,8 +17,11 @@ export interface RunScrubberState {
   readonly liveMode?: boolean;
   readonly storageLabel?: string;
   readonly autoSaveEvery?: number;
+  readonly autoSaveMode?: 'steps' | 'seconds';
   readonly statusMessage?: string;
   readonly statusError?: boolean;
+  readonly authMode?: 'disabled' | 'signed-out' | 'signed-in';
+  readonly authUserLabel?: string;
 }
 
 export interface RunScrubberActions {
@@ -29,6 +32,8 @@ export interface RunScrubberActions {
   onImportJson(): void;
   onAutoSaveChange?(every: number): void;
   onImportFile?(file: File): void;
+  onSignIn?(): void;
+  onSignOut?(): void;
 }
 
 /**
@@ -46,8 +51,11 @@ export class RunScrubber {
   private readonly actionRow: HTMLElement;
   private readonly autoSaveSelect: HTMLSelectElement | null;
   private readonly importInput: HTMLInputElement | null;
+  private authRowEl: HTMLElement | null = null;
   private statusEl: HTMLElement | null = null;
   private readonly modeBadge: HTMLElement;
+  private lastRunOptionsKey = '';
+  private lastAutoSaveMode: 'steps' | 'seconds' = 'steps';
   private state: RunScrubberState = {
     runs: [],
     activeRunId: null,
@@ -101,17 +109,7 @@ export class RunScrubber {
       this.autoSaveSelect = document.createElement('select');
       this.autoSaveSelect.className = 'widget-select';
       this.autoSaveSelect.dataset.scrubberAutosave = 'true';
-      for (const [val, text] of [
-        ['0', 'OFF'],
-        ['25', 'EVERY 25 STEPS'],
-        ['50', 'EVERY 50 STEPS'],
-        ['100', 'EVERY 100 STEPS'],
-      ] as const) {
-        const opt = document.createElement('option');
-        opt.value = val;
-        opt.textContent = text;
-        this.autoSaveSelect.appendChild(opt);
-      }
+      populateAutoSaveOptions(this.autoSaveSelect, 'steps');
       autoRow.append(autoLbl, this.autoSaveSelect);
       children.push(autoRow);
     } else {
@@ -161,23 +159,41 @@ export class RunScrubber {
     this.modeBadge.textContent = isLive ? 'LIVE' : 'REPLAY';
     this.modeBadge.classList.toggle('is-replay', !isLive);
 
-    this.runSelect.replaceChildren();
-    if (nextState.runs.length === 0) {
-      const emptyOpt = document.createElement('option');
-      emptyOpt.value = '';
-      emptyOpt.textContent = '(no saved runs)';
-      this.runSelect.appendChild(emptyOpt);
-      this.runSelect.disabled = true;
-    } else {
-      this.runSelect.disabled = false;
-      for (const run of nextState.runs) {
-        const opt = document.createElement('option');
-        opt.value = run.id;
-        opt.textContent = run.stepCount !== undefined ? `${run.name} (${run.stepCount})` : run.name;
-        this.runSelect.appendChild(opt);
+    const needsPlaceholder = nextState.runs.length > 0 && !nextState.activeRunId;
+    const optionsKey =
+      `${needsPlaceholder ? 'P|' : ''}` +
+      nextState.runs.map((r) => `${r.id}:${r.name}:${r.stepCount ?? ''}`).join('|');
+
+    if (optionsKey !== this.lastRunOptionsKey) {
+      this.lastRunOptionsKey = optionsKey;
+      this.runSelect.replaceChildren();
+      if (nextState.runs.length === 0) {
+        const emptyOpt = document.createElement('option');
+        emptyOpt.value = '';
+        emptyOpt.textContent = '(no saved runs)';
+        this.runSelect.appendChild(emptyOpt);
+        this.runSelect.disabled = true;
+      } else {
+        this.runSelect.disabled = false;
+        if (needsPlaceholder) {
+          const placeholderOpt = document.createElement('option');
+          placeholderOpt.value = '';
+          placeholderOpt.textContent = `— select run (${nextState.runs.length}) —`;
+          this.runSelect.appendChild(placeholderOpt);
+        }
+        for (const run of nextState.runs) {
+          const opt = document.createElement('option');
+          opt.value = run.id;
+          opt.textContent = run.stepCount !== undefined ? `${run.name} (${run.stepCount})` : run.name;
+          this.runSelect.appendChild(opt);
+        }
       }
-      if (nextState.activeRunId) {
-        this.runSelect.value = nextState.activeRunId;
+    }
+
+    if (nextState.runs.length > 0) {
+      const targetVal = nextState.activeRunId ?? '';
+      if (this.runSelect.value !== targetVal) {
+        this.runSelect.value = targetVal;
       }
     }
 
@@ -199,8 +215,36 @@ export class RunScrubber {
       this.readout.textContent = `CKPT ${clampedIdx + 1}/${total} · STEP ${String(cp.step).padStart(4, '0')} · LOSS ${cp.loss.toFixed(4)}`;
     }
 
-    if (this.autoSaveSelect && nextState.autoSaveEvery !== undefined) {
-      this.autoSaveSelect.value = String(nextState.autoSaveEvery);
+    if (this.autoSaveSelect) {
+      const nextMode = nextState.autoSaveMode ?? 'steps';
+      if (nextMode !== this.lastAutoSaveMode) {
+        this.lastAutoSaveMode = nextMode;
+        populateAutoSaveOptions(this.autoSaveSelect, nextMode);
+      }
+      if (nextState.autoSaveEvery !== undefined) {
+        this.autoSaveSelect.value = String(nextState.autoSaveEvery);
+      }
+    }
+
+    if (nextState.authMode && nextState.authMode !== 'disabled') {
+      if (!this.authRowEl) {
+        this.authRowEl = document.createElement('div');
+        this.authRowEl.className = 'widget-actions scrubber-auth';
+        this.authRowEl.dataset.scrubberAuth = 'true';
+        this.root.insertBefore(this.authRowEl, this.statusEl);
+      }
+      this.authRowEl.replaceChildren();
+      if (nextState.authMode === 'signed-in') {
+        const userSpan = document.createElement('span');
+        userSpan.className = 'scrubber-auth-user';
+        userSpan.textContent = nextState.authUserLabel ?? 'ACCOUNT';
+        this.authRowEl.append(userSpan, makeActionButton('SIGN OUT', 'signout'));
+      } else {
+        this.authRowEl.append(makeActionButton('SIGN IN TO SYNC', 'signin'));
+      }
+    } else if (this.authRowEl) {
+      this.authRowEl.remove();
+      this.authRowEl = null;
     }
 
     if (nextState.storageLabel !== undefined || nextState.statusMessage !== undefined) {
@@ -228,6 +272,7 @@ export class RunScrubber {
     this.root.removeEventListener('drop', this.onDrop);
     this.slider.removeEventListener('input', this.onSliderInput);
     this.root.removeEventListener('click', this.onClick);
+    this.authRowEl = null;
     this.statusEl = null;
     this.root.replaceChildren();
     this.root.classList.remove('panel', 'run-scrubber', 'is-drag-over');
@@ -295,6 +340,10 @@ export class RunScrubber {
       this.actions.onSaveCheckpoint();
     } else if (action === 'export') {
       this.actions.onExportJson();
+    } else if (action === 'signin') {
+      this.actions.onSignIn?.();
+    } else if (action === 'signout') {
+      this.actions.onSignOut?.();
     } else if (action === 'import') {
       if (this.importInput) {
         this.importInput.click();
@@ -303,6 +352,36 @@ export class RunScrubber {
       }
     }
   };
+}
+
+const STEP_AUTOSAVE_OPTIONS: readonly (readonly [string, string])[] = [
+  ['0', 'OFF'],
+  ['25', 'EVERY 25 STEPS'],
+  ['50', 'EVERY 50 STEPS'],
+  ['100', 'EVERY 100 STEPS'],
+];
+
+const CLOUD_AUTOSAVE_OPTIONS: readonly (readonly [string, string])[] = [
+  ['0', 'OFF'],
+  ['30', 'EVERY 30S'],
+  ['60', 'EVERY 1M'],
+  ['300', 'EVERY 5M'],
+  ['900', 'EVERY 15M'],
+  ['1800', 'EVERY 30M'],
+];
+
+function populateAutoSaveOptions(
+  select: HTMLSelectElement,
+  mode: 'steps' | 'seconds',
+): void {
+  const options = mode === 'seconds' ? CLOUD_AUTOSAVE_OPTIONS : STEP_AUTOSAVE_OPTIONS;
+  select.replaceChildren();
+  for (const [val, text] of options) {
+    const opt = document.createElement('option');
+    opt.value = val;
+    opt.textContent = text;
+    select.appendChild(opt);
+  }
 }
 
 function makeActionButton(label: string, action: string): HTMLButtonElement {

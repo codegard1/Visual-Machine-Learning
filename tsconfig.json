@@ -22,5 +22,12 @@
     "noFallthroughCasesInSwitch": true
   },
   "include": ["src"],
-  "exclude": ["src/storage/sqliteRepository.ts", "src/storage/storage.test.ts", "src/server"]
+  "exclude": [
+    "src/storage/sqliteRepository.ts",
+    "src/storage/mongoRepository.ts",
+    "src/storage/mongoRepository.test.ts",
+    "src/storage/storage.test.ts",
+    "src/server",
+    "netlify"
+  ]
 }

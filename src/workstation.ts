@@ -1,3 +1,4 @@
+import { NetlifyIdentityClient, type IdentityClient, type IdentityUserInfo } from './auth/identityClient';
 import {
   AlgorithmPicker,
   ComparisonPanel,
@@ -41,7 +42,13 @@ import {
   type ViewPreset,
   type VisualizationSceneHandle,
 } from './scene';
-import { createMemoryRuntimeStorage, probeStorageBackend } from './storage';
+import {
+  createApiRuntimeStorage,
+  createMemoryRuntimeStorage,
+  probeStorageHealth,
+  StorageApiClient,
+  type RuntimeStorage,
+} from './storage';
 import type {
   HyperparameterValue,
   NetworkInspectionTarget,
@@ -89,6 +96,8 @@ const TOGGLE_KEYS: Record<string, BooleanViewOption> = {
 };
 const HISTORY_LIMIT = 400;
 const CONVERGED_HOLD_DURATION_SEC = 2.5;
+/** Hyperparameters that may be adjusted live on a resumed/saved run without invalidating prior weights. */
+const LIVE_TUNABLE_HYPERPARAMS: ReadonlySet<string> = new Set(['learningRate']);
 
 /**
  * Unified Multi-Algorithm Workstation composition root.
@@ -123,6 +132,8 @@ export class WorkstationController {
   private readonly comparison: ComparisonPanel;
   private readonly sparkline: Sparkline;
   private readonly persistence: PersistenceController;
+  private identityClient: IdentityClient | null = null;
+  private unsubscribeIdentity: (() => void) | null = null;
   private readonly inspector: EmbeddingInspector;
   private readonly tanhInspector: TanhInspector;
   private readonly softmaxInspector: SoftmaxInspector;
@@ -359,6 +370,12 @@ export class WorkstationController {
         this.selectedCkptA = idxA;
         this.selectedCkptB = idxB;
         this.renderComparison();
+        void Promise.all([
+          idxA !== null ? this.persistence.hydrateCheckpointAtIndex(idxA) : Promise.resolve(null),
+          idxB !== null ? this.persistence.hydrateCheckpointAtIndex(idxB) : Promise.resolve(null),
+        ]).then(() => {
+          if (!this.disposed) this.renderComparison();
+        });
       },
     });
 
@@ -375,6 +392,7 @@ export class WorkstationController {
           this.selectAlgorithm(id, { preservePersistence: true });
         }
       },
+      applyRunConfig: (config) => this.applyRunConfig(config),
     };
     Object.defineProperty(persistable, 'currentStep', {
       get: () => this.simulation.currentEngine.step,
@@ -382,12 +400,19 @@ export class WorkstationController {
 
     this.persistence = new PersistenceController({
       storage: createMemoryRuntimeStorage(),
-      storagePromise: probeStorageBackend(),
+      storagePromise: this.bootstrapCloudStorage(),
       simulation: persistable,
       root: scrubberRoot,
       autoSaveEvery: 50,
       onCheckpointApplied: () => this.scene.clearTransient(),
-      onCheckpointsChanged: () => this.renderComparison(),
+      onCheckpointsChanged: () => {
+        this.renderComparison();
+        this.syncHyperparamForm();
+      },
+      onSignIn: () => this.identityClient?.openLogin(),
+      onSignOut: () => {
+        void this.identityClient?.logout();
+      },
     });
 
     this.inspector = new EmbeddingInspector(inspectorRoot, {
@@ -552,6 +577,10 @@ export class WorkstationController {
     this.root.removeEventListener('drop', this.onDrop);
 
     this.simulation.pause();
+    this.unsubscribeIdentity?.();
+    this.unsubscribeIdentity = null;
+    this.identityClient?.dispose();
+    this.identityClient = null;
     this.inspector.dispose();
     this.tanhInspector.dispose();
     this.softmaxInspector.dispose();
@@ -691,6 +720,12 @@ export class WorkstationController {
   }
 
   private handleHyperparamChange(key: string, value: HyperparameterValue): void {
+    const hasActiveSavedRun = this.persistence?.getStateSummary().activeRunId !== null;
+    if (hasActiveSavedRun && !LIVE_TUNABLE_HYPERPARAMS.has(key)) {
+      this.syncHyperparamForm();
+      return;
+    }
+
     const prevStep = this.simulation.currentEngine.step;
     this.simulation.setHyperparameter(key, value);
     const engine = this.simulation.currentEngine;
@@ -712,7 +747,6 @@ export class WorkstationController {
       const nextScene = this.activeEntry.createScene(engine);
       this.activeScene = nextScene;
       this.scene.mountScene(nextScene);
-      this.persistence.notifyReset();
     }
     if (structuralReset) {
       this.lossHistory.length = 0;
@@ -723,6 +757,7 @@ export class WorkstationController {
       this.selectedCkptB = null;
       this.convergedHoldSec = 0;
       this.scene.clearTransient();
+      this.persistence.notifyReset();
     }
     this.syncHyperparamForm();
     if (!this.simulation.isRunning || structuralReset || modifierChange) {
@@ -733,6 +768,45 @@ export class WorkstationController {
     }
   }
 
+  private applyRunConfig(config: Readonly<Record<string, unknown>>): void {
+    const engine = this.simulation?.currentEngine;
+    if (!engine) return;
+    const specs =
+      engine instanceof BaselineOptimizerBridge
+        ? engine.topology().hyperparameters
+        : this.activeEntry.descriptor.hyperparameters;
+    // Apply `corpus` first so vocabulary/tensor dimensions match before restoring weights.
+    const orderedSpecs = [...specs].sort((a, b) =>
+      a.key === 'corpus' ? -1 : b.key === 'corpus' ? 1 : 0,
+    );
+    let corpusChanged = false;
+    for (const spec of orderedSpecs) {
+      const raw = config[spec.key];
+      if (raw === undefined) continue;
+      if (spec.kind === 'number' && typeof raw === 'number' && Number.isFinite(raw)) {
+        if (raw >= spec.min && raw <= spec.max) {
+          this.simulation.setHyperparameter(spec.key, raw);
+        }
+      } else if (spec.kind === 'select' && typeof raw === 'string') {
+        if (!spec.options.some((opt) => opt.value === raw)) continue;
+        const prevCorpus = engine instanceof Trainer ? engine.corpusId : null;
+        this.simulation.setHyperparameter(spec.key, raw);
+        if (spec.key === 'corpus' && engine instanceof Trainer && engine.corpusId !== prevCorpus) {
+          corpusChanged = true;
+        }
+      } else if (spec.kind === 'boolean' && typeof raw === 'boolean') {
+        this.simulation.setHyperparameter(spec.key, raw);
+      }
+    }
+    if (corpusChanged && engine instanceof Trainer) {
+      this.setInspectionTarget(null);
+      const nextScene = this.activeEntry.createScene(engine);
+      this.activeScene = nextScene;
+      this.scene.mountScene(nextScene);
+    }
+    this.syncHyperparamForm(engine);
+  }
+
   private syncHyperparamForm(
     engine: AlgorithmEngine<unknown, unknown> | null = this.activeEngine ?? this.simulation?.currentEngine ?? null,
   ): void {
@@ -741,9 +815,15 @@ export class WorkstationController {
       engine instanceof BaselineOptimizerBridge
         ? engine.topology().hyperparameters
         : this.activeEntry.descriptor.hyperparameters;
+    const hasActiveSavedRun = this.persistence?.getStateSummary().activeRunId !== null;
+    const lockedKeys = hasActiveSavedRun
+      ? new Set(specs.filter((s) => !LIVE_TUNABLE_HYPERPARAMS.has(s.key)).map((s) => s.key))
+      : undefined;
     this.hyperparams.render({
       specs,
       values: engine.getHyperparameters(),
+      lockedKeys,
+      lockNote: lockedKeys && lockedKeys.size > 0 ? 'LOCKED · RESET FOR NEW RUN' : undefined,
     });
   }
 
@@ -915,11 +995,11 @@ export class WorkstationController {
       enabled: this.enabledSeries.has(s.id),
     }));
 
-    const ckpts = this.persistence?.getCheckpoints() ?? [];
+    const ckptSummaries = this.persistence?.getCheckpointSummaries() ?? [];
     const ckptA =
-      this.selectedCkptA !== null && ckpts[this.selectedCkptA] ? ckpts[this.selectedCkptA] : null;
+      this.selectedCkptA !== null ? this.persistence?.getHydratedCheckpoint(this.selectedCkptA) ?? null : null;
     const ckptB =
-      this.selectedCkptB !== null && ckpts[this.selectedCkptB] ? ckpts[this.selectedCkptB] : null;
+      this.selectedCkptB !== null ? this.persistence?.getHydratedCheckpoint(this.selectedCkptB) ?? null : null;
 
     const baseline: ComparisonEndpoint | null = ckptA
       ? { label: `CKPT ${ckptA.step}`, step: ckptA.step, loss: ckptA.loss, weights: ckptA.weights }
@@ -947,10 +1027,60 @@ export class WorkstationController {
       series,
       baseline,
       current,
-      checkpoints: ckpts.map((c, index) => ({ index, step: c.step, loss: c.loss })),
+      checkpoints: ckptSummaries.map((c, index) => ({ index, step: c.step, loss: c.loss })),
       selectedCheckpointA: this.selectedCkptA,
       selectedCheckpointB: this.selectedCkptB,
     });
+  }
+
+  private async bootstrapCloudStorage(): Promise<RuntimeStorage> {
+    const health = await probeStorageHealth();
+    if (!health?.ok) {
+      return createMemoryRuntimeStorage();
+    }
+    const backendLabel = health.backend ? health.backend.toUpperCase() : 'SQLITE';
+    if (!health.authRequired) {
+      return createApiRuntimeStorage(new StorageApiClient('/api'), '/api', {
+        backendLabel,
+        authRequired: false,
+      });
+    }
+
+    const identity = new NetlifyIdentityClient();
+    this.identityClient = identity;
+    const makeStorageForUser = (user: IdentityUserInfo | null): RuntimeStorage =>
+      user
+        ? createApiRuntimeStorage(
+            new StorageApiClient({
+              baseUrl: '/api',
+              getAuthToken: () => identity.getAccessToken(),
+            }),
+            '/api',
+            { backendLabel, authRequired: true },
+          )
+        : createMemoryRuntimeStorage(undefined, { backendLabel: 'LOCAL', authRequired: true });
+
+    const initialUser = await identity.init();
+    if (this.disposed) {
+      identity.dispose();
+      return createMemoryRuntimeStorage();
+    }
+
+    this.unsubscribeIdentity = identity.onAuthChange((user) => {
+      if (this.disposed) return;
+      const nextStorage = makeStorageForUser(user);
+      void this.persistence.resetForAccountSwitch(
+        nextStorage,
+        user ? 'signed-in' : 'signed-out',
+        user?.displayName,
+      );
+    });
+
+    this.persistence.setAuthState(
+      initialUser ? 'signed-in' : 'signed-out',
+      initialUser?.displayName,
+    );
+    return makeStorageForUser(initialUser);
   }
 
   private updateBaselineLinkBanner(engine: AlgorithmEngine<unknown, unknown>): void {
@@ -998,14 +1128,18 @@ export class WorkstationController {
     const engine = this.simulation.currentEngine;
     const desc = this.activeEntry.descriptor;
     const vocabSize = engine instanceof Trainer ? engine.vocab.size : 0;
-    const config =
-      engine instanceof Trainer
-        ? { ...engine.config, algorithmId: desc.id }
-        : { ...this.simulation.getHyperparameters(), algorithmId: desc.id };
+    let config: Record<string, unknown>;
+    if (engine instanceof Trainer) {
+      // Omit raw corpus text from engine.config so only the compact corpus ID from getHyperparameters() is stored.
+      const { corpus: _rawCorpusText, ...trainerConfig } = engine.config;
+      config = { ...trainerConfig, ...this.simulation.getHyperparameters(), algorithmId: desc.id };
+    } else {
+      config = { ...this.simulation.getHyperparameters(), algorithmId: desc.id };
+    }
     return {
       algorithmId: desc.id,
       namePrefix: desc.id,
-      corpusName: engine instanceof Trainer ? 'default' : desc.category,
+      corpusName: engine instanceof Trainer ? engine.corpusId : desc.category,
       vocabSize,
       config,
     };

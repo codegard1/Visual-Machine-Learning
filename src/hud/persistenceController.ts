@@ -1,7 +1,11 @@
 import type { AlgorithmWeights, TrainingLoop } from '../model';
 import {
+  ApiClientError,
+  computeWeightByteLength,
   parseExportedRunPayload,
+  serializeCheckpoint,
   type CheckpointRecord,
+  type CheckpointSummaryRecord,
   type ExportedRunPayload,
   type RuntimeStorage,
   type TrainingRunConfig,
@@ -9,6 +13,10 @@ import {
 } from '../storage';
 import type { TokenProbability, TrainingSnapshot } from '../telemetry/types';
 import { RunScrubber } from './runScrubber';
+
+const MAX_CACHED_CHECKPOINTS = 25;
+const MIN_CLOUD_AUTOSAVE_SEC = 30;
+const DEFAULT_CLOUD_AUTOSAVE_SEC = 30;
 
 export interface PersistableRunMetadata {
   readonly algorithmId: string;
@@ -43,6 +51,8 @@ export interface PersistableSimulation {
     lossHistory?: readonly number[],
   ): void;
   selectAlgorithm?(algorithmId: string): void;
+  /** Restores saved run hyperparameters (e.g. corpus, optimizer, activation) before loading weights. */
+  applyRunConfig?(config: TrainingRunConfig): void;
 }
 
 export interface PersistenceControllerOptions {
@@ -55,9 +65,11 @@ export interface PersistenceControllerOptions {
   readonly autoSaveEvery?: number;
   readonly onCheckpointApplied?: () => void;
   readonly onCheckpointsChanged?: (
-    checkpoints: readonly CheckpointRecord[],
+    checkpoints: readonly CheckpointSummaryRecord[],
     activeIndex: number,
   ) => void;
+  readonly onSignIn?: () => void;
+  readonly onSignOut?: () => void;
   readonly downloadUrl?: (url: string, filename: string) => void;
   readonly downloadBlob?: (json: string, filename: string) => void;
 }
@@ -120,7 +132,7 @@ export class PersistenceController {
   private readonly scrubber: RunScrubber;
   private readonly onCheckpointApplied?: () => void;
   private readonly onCheckpointsChanged?: (
-    checkpoints: readonly CheckpointRecord[],
+    checkpoints: readonly CheckpointSummaryRecord[],
     activeIndex: number,
   ) => void;
   private readonly downloadUrl: (url: string, filename: string) => void;
@@ -128,13 +140,19 @@ export class PersistenceController {
 
   private runs: TrainingRunRecord[] = [];
   private activeRunId: string | null = null;
-  private checkpoints: CheckpointRecord[] = [];
+  private checkpointSummaries: CheckpointSummaryRecord[] = [];
+  private readonly checkpointCache = new Map<string, CheckpointRecord>();
   private activeIndex = 0;
   private liveMode = true;
   private autoSaveEvery: number;
+  private autoSaveSeconds = DEFAULT_CLOUD_AUTOSAVE_SEC;
   private lastAutoSavedStep = 0;
+  private lastCloudAutoSaveAt = Date.now();
   private saveInFlight: Promise<CheckpointRecord | null> | null = null;
   private sessionId = 0;
+  private scrubRequestId = 0;
+  private authMode: 'disabled' | 'signed-out' | 'signed-in' = 'disabled';
+  private authUserLabel: string | undefined = undefined;
   private statusMessage = 'READY';
   private statusError = false;
   private disposed = false;
@@ -179,6 +197,8 @@ export class PersistenceController {
       onImportFile: (file) => {
         void this.importJsonFile(file);
       },
+      onSignIn: options.onSignIn,
+      onSignOut: options.onSignOut,
     });
 
     this.render();
@@ -217,13 +237,69 @@ export class PersistenceController {
     }
   }
 
+  /** Updates HUD auth display state (for Netlify Identity sign-in/sign-out). */
+  setAuthState(mode: 'disabled' | 'signed-out' | 'signed-in', userLabel?: string): void {
+    if (this.disposed) return;
+    this.authMode = mode;
+    this.authUserLabel = userLabel;
+    this.render();
+  }
+
+  /**
+   * Hard-resets all in-memory run/checkpoint caches and switches storage on account
+   * sign-in or sign-out so zero data leaks between accounts or sessions.
+   */
+  async resetForAccountSwitch(
+    nextStorage: RuntimeStorage,
+    authMode: 'disabled' | 'signed-out' | 'signed-in',
+    userLabel?: string,
+  ): Promise<void> {
+    if (this.disposed) return;
+    this.sessionId++;
+    this.scrubRequestId++;
+    this.storageGeneration++;
+    this.readyStorage = null;
+    this.saveInFlight = null;
+    this.runs = [];
+    this.activeRunId = null;
+    this.checkpointSummaries = [];
+    this.checkpointCache.clear();
+    this.activeIndex = 0;
+    this.lastAutoSavedStep = this.simulation.currentStep;
+    this.lastCloudAutoSaveAt = Date.now();
+    this.liveMode = true;
+    this.storage = nextStorage;
+    this.authMode = authMode;
+    this.authUserLabel = userLabel;
+    await this.init();
+  }
+
   onLiveSnapshot(snapshot: Pick<TrainingSnapshot, 'step'>): void {
     if (
       this.disposed ||
       !this.liveMode ||
-      this.autoSaveEvery <= 0 ||
       snapshot.step <= 0 ||
-      this.saveInFlight !== null ||
+      this.saveInFlight !== null
+    ) {
+      return;
+    }
+
+    if (this.isTimeBasedAutoSave()) {
+      if (this.autoSaveSeconds <= 0 || snapshot.step <= this.lastAutoSavedStep) {
+        return;
+      }
+      const now = Date.now();
+      if (now - this.lastCloudAutoSaveAt < this.autoSaveSeconds * 1000) {
+        return;
+      }
+      this.lastCloudAutoSaveAt = now;
+      this.lastAutoSavedStep = snapshot.step;
+      void this.saveCurrentCheckpoint(this.captureSaveState());
+      return;
+    }
+
+    if (
+      this.autoSaveEvery <= 0 ||
       snapshot.step - this.lastAutoSavedStep < this.autoSaveEvery
     ) {
       return;
@@ -250,14 +326,15 @@ export class PersistenceController {
   async selectRun(runId: string): Promise<void> {
     this.simulation.pause();
     this.sessionId++;
+    this.scrubRequestId++;
     this.saveInFlight = null;
     const session = this.sessionId;
     try {
       const storage = await this.getReadyStorage();
       if (this.disposed || session !== this.sessionId) return;
-      const [runRecord, loaded] = await Promise.all([
+      const [runRecord, summaries] = await Promise.all([
         storage.getRun(runId),
-        storage.listCheckpoints(runId),
+        storage.listCheckpointSummaries(runId),
       ]);
       if (this.disposed || session !== this.sessionId) return;
 
@@ -265,19 +342,26 @@ export class PersistenceController {
       if (typeof algId === 'string') {
         this.simulation.selectAlgorithm?.(algId);
       }
+      if (runRecord?.config) {
+        this.simulation.applyRunConfig?.(runRecord.config);
+      }
       this.activeRunId = runId;
-      this.checkpoints = loaded;
+      this.checkpointSummaries = summaries;
+      this.checkpointCache.clear();
       this.liveMode = false;
 
-      if (loaded.length === 0) {
+      if (summaries.length === 0) {
         this.activeIndex = 0;
         this.setStatus('RUN HAS 0 CHECKPOINTS', false);
         return;
       }
 
-      const targetIndex = loaded.length - 1;
-      this.applyCheckpointAtIndex(targetIndex);
-      this.setStatus(`LOADED STEP ${loaded[targetIndex].step}`, false);
+      const targetIndex = summaries.length - 1;
+      this.activeIndex = targetIndex;
+      const hydrated = await this.hydrateCheckpointAtIndex(targetIndex);
+      if (this.disposed || session !== this.sessionId || !hydrated) return;
+      this.applyHydratedCheckpoint(targetIndex, hydrated);
+      this.setStatus(`LOADED STEP ${hydrated.step}`, false);
     } catch (err) {
       if (!this.disposed && session === this.sessionId) {
         this.setStatus(errorMessage(err), true);
@@ -286,18 +370,57 @@ export class PersistenceController {
   }
 
   scrubToIndex(index: number): void {
-    if (this.checkpoints.length === 0) return;
+    if (this.checkpointSummaries.length === 0) return;
     this.simulation.pause();
-    const clamped = Math.max(0, Math.min(this.checkpoints.length - 1, Math.trunc(index)));
+    const clamped = Math.max(0, Math.min(this.checkpointSummaries.length - 1, Math.trunc(index)));
     this.liveMode = false;
-    this.applyCheckpointAtIndex(clamped);
-    this.setStatus(`REPLAY STEP ${this.checkpoints[clamped].step}`, false);
+    this.activeIndex = clamped;
+
+    const summary = this.checkpointSummaries[clamped];
+    const cached = this.checkpointCache.get(summary.id);
+    if (cached) {
+      this.scrubRequestId++;
+      this.applyHydratedCheckpoint(clamped, cached);
+      this.setStatus(`REPLAY STEP ${cached.step}`, false);
+      return;
+    }
+
+    const reqId = ++this.scrubRequestId;
+    const session = this.sessionId;
+    this.setStatus(`LOADING STEP ${summary.step}...`, false);
+    void this.hydrateCheckpointAtIndex(clamped)
+      .then((hydrated) => {
+        if (this.disposed || session !== this.sessionId || reqId !== this.scrubRequestId || !hydrated) {
+          return;
+        }
+        this.applyHydratedCheckpoint(clamped, hydrated);
+        this.setStatus(`REPLAY STEP ${hydrated.step}`, false);
+      })
+      .catch((err) => {
+        if (!this.disposed && session === this.sessionId && reqId === this.scrubRequestId) {
+          this.setStatus(errorMessage(err), true);
+        }
+      });
+  }
+
+  /** Lazily fetches and caches a single checkpoint's full weights by timeline index. */
+  async hydrateCheckpointAtIndex(index: number): Promise<CheckpointRecord | null> {
+    const summary = this.checkpointSummaries[index];
+    if (!summary) return null;
+    const cached = this.checkpointCache.get(summary.id);
+    if (cached) return cached;
+
+    const storage = await this.getReadyStorage();
+    const loaded = await storage.getCheckpoint(summary.runId, summary.id);
+    if (!loaded) return null;
+    this.cacheCheckpoint(loaded);
+    return loaded;
   }
 
   async exportActiveRun(): Promise<ExportedRunPayload | null> {
     const session = this.sessionId;
     try {
-      if (this.checkpoints.length === 0) {
+      if (this.checkpointSummaries.length === 0) {
         const saved = await this.saveCurrentCheckpoint();
         if (!saved || this.disposed || session !== this.sessionId) return null;
       }
@@ -315,7 +438,18 @@ export class PersistenceController {
         return null;
       }
 
-      const payload = await storage.exportRun(runId);
+      let payload: ExportedRunPayload;
+      try {
+        payload = await storage.exportRun(runId);
+      } catch (err) {
+        // Fallback: assemble export client-side in small batches if run exceeds single-response cap (413)
+        if (err instanceof ApiClientError && err.status === 413) {
+          this.setStatus('ASSEMBLING LARGE EXPORT...', false);
+          payload = await this.assembleExportClientSide(storage, runId);
+        } else {
+          throw err;
+        }
+      }
       if (this.disposed || session !== this.sessionId) return null;
       this.downloadBlob(JSON.stringify(payload, null, 2), filename);
       this.setStatus(`EXPORTED ${filename}`, false);
@@ -378,29 +512,50 @@ export class PersistenceController {
     if (!this.liveMode) {
       this.liveMode = true;
       this.lastAutoSavedStep = this.simulation.currentStep;
+      this.lastCloudAutoSaveAt = Date.now();
       this.setStatus('RESUMED LIVE', false);
     }
   }
 
   notifyReset(): void {
     this.sessionId++;
+    this.scrubRequestId++;
     this.saveInFlight = null;
     this.activeRunId = null;
-    this.checkpoints = [];
+    this.checkpointSummaries = [];
+    this.checkpointCache.clear();
     this.activeIndex = 0;
     this.lastAutoSavedStep = 0;
+    this.lastCloudAutoSaveAt = Date.now();
     this.liveMode = true;
     this.setStatus('NEW SESSION', false);
   }
 
   setAutoSaveEvery(every: number): void {
-    this.autoSaveEvery = Number.isFinite(every) && every >= 0 ? Math.trunc(every) : 0;
+    const normalized = Number.isFinite(every) && every >= 0 ? Math.trunc(every) : 0;
+    if (this.isTimeBasedAutoSave()) {
+      this.autoSaveSeconds =
+        normalized <= 0 ? 0 : Math.max(MIN_CLOUD_AUTOSAVE_SEC, normalized);
+      this.lastCloudAutoSaveAt = Date.now();
+    } else {
+      this.autoSaveEvery = normalized;
+    }
     this.lastAutoSavedStep = this.simulation.currentStep;
     this.render();
   }
 
-  getCheckpoints(): readonly CheckpointRecord[] {
-    return this.checkpoints;
+  getCheckpointSummaries(): readonly CheckpointSummaryRecord[] {
+    return this.checkpointSummaries;
+  }
+
+  getHydratedCheckpoint(index: number): CheckpointRecord | null {
+    const summary = this.checkpointSummaries[index];
+    if (!summary) return null;
+    return this.checkpointCache.get(summary.id) ?? null;
+  }
+
+  getCheckpoints(): readonly CheckpointSummaryRecord[] {
+    return this.checkpointSummaries;
   }
 
   getActiveIndex(): number {
@@ -418,7 +573,7 @@ export class PersistenceController {
     return {
       backend: this.storage.backend,
       activeRunId: this.activeRunId,
-      checkpointCount: this.checkpoints.length,
+      checkpointCount: this.checkpointSummaries.length,
       activeIndex: this.activeIndex,
       liveMode: this.liveMode,
       autoSaveEvery: this.autoSaveEvery,
@@ -503,25 +658,33 @@ export class PersistenceController {
 
   protected render(): void {
     if (this.disposed) return;
-    const storageLabel = this.storage.backend === 'api' ? 'SQLITE' : 'MEM';
+    const storageLabel =
+      this.storage.backendLabel ?? (this.storage.backend === 'api' ? 'SQLITE' : 'MEM');
+    const timeBased = this.isTimeBasedAutoSave();
     this.scrubber.render({
       runs: this.runs.map((r) => ({ id: r.id, name: r.name })),
       activeRunId: this.activeRunId,
-      checkpoints: this.checkpoints.map((c) => ({ step: c.step, loss: c.loss })),
+      checkpoints: this.checkpointSummaries.map((c) => ({ step: c.step, loss: c.loss })),
       activeIndex: this.activeIndex,
       liveMode: this.liveMode,
       storageLabel,
-      autoSaveEvery: this.autoSaveEvery,
+      autoSaveMode: timeBased ? 'seconds' : 'steps',
+      autoSaveEvery: timeBased ? this.autoSaveSeconds : this.autoSaveEvery,
       statusMessage: this.statusMessage,
       statusError: this.statusError,
+      authMode: this.authMode,
+      authUserLabel: this.authUserLabel,
     });
-    this.onCheckpointsChanged?.(this.checkpoints, this.activeIndex);
+    this.onCheckpointsChanged?.(this.checkpointSummaries, this.activeIndex);
   }
 
-  protected applyCheckpointAtIndex(index: number): void {
-    const cp = this.checkpoints[index];
+  private isTimeBasedAutoSave(): boolean {
+    return this.storage.backend === 'api' && Boolean(this.storage.authRequired);
+  }
+
+  protected applyHydratedCheckpoint(index: number, cp: CheckpointRecord): void {
     this.activeIndex = index;
-    const historyPrefix = this.checkpoints.slice(0, index).map((c) => c.loss);
+    const historyPrefix = this.checkpointSummaries.slice(0, index).map((c) => c.loss);
     this.simulation.restoreCheckpoint(
       {
         step: cp.step,
@@ -533,6 +696,46 @@ export class PersistenceController {
       historyPrefix,
     );
     this.onCheckpointApplied?.();
+  }
+
+  private cacheCheckpoint(cp: CheckpointRecord): void {
+    if (this.checkpointCache.has(cp.id)) {
+      this.checkpointCache.delete(cp.id);
+    }
+    this.checkpointCache.set(cp.id, cp);
+    while (this.checkpointCache.size > MAX_CACHED_CHECKPOINTS) {
+      const oldestKey = this.checkpointCache.keys().next().value;
+      if (oldestKey !== undefined) {
+        this.checkpointCache.delete(oldestKey);
+      } else {
+        break;
+      }
+    }
+  }
+
+  private async assembleExportClientSide(
+    storage: RuntimeStorage,
+    runId: string,
+  ): Promise<ExportedRunPayload> {
+    const run = await storage.getRun(runId);
+    if (!run) {
+      throw new Error(`Training run "${runId}" not found`);
+    }
+    const summaries = await storage.listCheckpointSummaries(runId);
+    const checkpoints = [];
+    for (const summary of summaries) {
+      const cp = this.checkpointCache.get(summary.id) ?? (await storage.getCheckpoint(runId, summary.id));
+      if (cp) {
+        checkpoints.push(serializeCheckpoint(cp));
+      }
+    }
+    return {
+      schemaVersion: 1,
+      exportedAt: new Date().toISOString(),
+      run,
+      checkpoints,
+      savedPredictions: [],
+    };
   }
 
   private async doSaveCheckpoint(
@@ -556,10 +759,22 @@ export class PersistenceController {
       });
 
       if (this.disposed || session !== this.sessionId) return null;
-      const sorted = [...this.checkpoints, saved].sort(
+      this.cacheCheckpoint(saved);
+      const summary: CheckpointSummaryRecord = {
+        id: saved.id,
+        runId: saved.runId,
+        step: saved.step,
+        loss: saved.loss,
+        learningRate: saved.learningRate,
+        context: saved.context,
+        topPredictions: saved.topPredictions,
+        weightByteLength: computeWeightByteLength(saved.weights),
+        createdAt: saved.createdAt,
+      };
+      const sorted = [...this.checkpointSummaries, summary].sort(
         (a, b) => a.step - b.step || a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id),
       );
-      this.checkpoints = sorted;
+      this.checkpointSummaries = sorted;
       const nextIndex = sorted.findIndex((c) => c.id === saved.id);
       this.activeIndex = nextIndex >= 0 ? nextIndex : sorted.length - 1;
       this.lastAutoSavedStep = saved.step;

@@ -297,4 +297,203 @@ describe('PersistenceController (#23)', () => {
     controller.dispose();
     resetCtrl.dispose();
   });
+
+  it('lazy-loads checkpoint weights on selectRun/scrubToIndex and wipes state on account switch', async () => {
+    const repo = new InMemoryStorageRepository();
+    const store = new TelemetryStore(20);
+    const loop = new TrainingLoop(store, { seed: 33 }, 1);
+    const run = repo.createRun({
+      id: 'lazy-run',
+      name: 'Lazy Run',
+      corpusName: 'default',
+      vocabSize: loop.currentTrainer.vocab.size,
+      config: { algorithmId: 'char-mlp' },
+    });
+
+    loop.stepOnce();
+    const w1 = loop.getWeights();
+    const cp1 = repo.saveCheckpoint({
+      id: 'lazy-cp-1',
+      runId: run.id,
+      step: 1,
+      loss: 2.5,
+      learningRate: 0.1,
+      context: 'a',
+      topPredictions: [],
+      weights: w1,
+    });
+
+    loop.stepOnce();
+    loop.stepOnce();
+    const w3 = loop.getWeights();
+    const cp2 = repo.saveCheckpoint({
+      id: 'lazy-cp-2',
+      runId: run.id,
+      step: 3,
+      loss: 1.9,
+      learningRate: 0.1,
+      context: 'b',
+      topPredictions: [],
+      weights: w3,
+    });
+
+    const base = createMemoryRuntimeStorage(repo, { backendLabel: 'ATLAS', authRequired: true });
+    const getCheckpointSpy = vi.fn(base.getCheckpoint);
+    const listCheckpointsSpy = vi.fn(base.listCheckpoints);
+    const listSummariesSpy = vi.fn(base.listCheckpointSummaries);
+
+    const root = document.createElement('section');
+    document.body.appendChild(root);
+    const controller = new PersistenceController({
+      storage: {
+        ...base,
+        backend: 'api',
+        getCheckpoint: getCheckpointSpy,
+        listCheckpoints: listCheckpointsSpy,
+        listCheckpointSummaries: listSummariesSpy,
+      },
+      loop,
+      root,
+      autoSaveEvery: 0,
+    });
+
+    await controller.init();
+    await controller.selectRun(run.id);
+
+    // Must use lightweight summaries and fetch ONLY the latest checkpoint weights
+    expect(listSummariesSpy).toHaveBeenCalledWith(run.id);
+    expect(listCheckpointsSpy).not.toHaveBeenCalled();
+    expect(getCheckpointSpy).toHaveBeenCalledTimes(1);
+    expect(getCheckpointSpy).toHaveBeenCalledWith(run.id, cp2.id);
+    expect(areFloat32ArraysBitEqual(loop.getWeights().W1, w3.W1)).toBe(true);
+
+    // Scrubbing to index 0 lazily fetches cp1
+    controller.scrubToIndex(0);
+    await new Promise((r) => setTimeout(r, 10));
+    expect(getCheckpointSpy).toHaveBeenCalledTimes(2);
+    expect(getCheckpointSpy).toHaveBeenCalledWith(run.id, cp1.id);
+    expect(areFloat32ArraysBitEqual(loop.getWeights().W1, w1.W1)).toBe(true);
+
+    // Signing out wipes all cached runs & checkpoints immediately
+    await controller.resetForAccountSwitch(
+      createMemoryRuntimeStorage(undefined, { backendLabel: 'LOCAL', authRequired: true }),
+      'signed-out',
+    );
+    expect(controller.getStateSummary().activeRunId).toBeNull();
+    expect(controller.getStateSummary().checkpointCount).toBe(0);
+    expect(controller.getHydratedCheckpoint(0)).toBeNull();
+
+    controller.dispose();
+  });
+
+  it('uses time-based auto-save cadence (30s–30m) in authenticated cloud mode', async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date('2026-12-07T17:00:00Z'));
+      const repo = new InMemoryStorageRepository();
+      const base = createMemoryRuntimeStorage(repo, { backendLabel: 'ATLAS', authRequired: true });
+      const saveSpy = vi.fn(base.saveCheckpoint);
+      const store = new TelemetryStore(20);
+      const loop = new TrainingLoop(store, { seed: 44 }, 1);
+      const root = document.createElement('section');
+      document.body.appendChild(root);
+
+      const controller = new PersistenceController({
+        storage: { ...base, backend: 'api', saveCheckpoint: saveSpy },
+        loop,
+        root,
+      });
+
+      const autoSelect = root.querySelector<HTMLSelectElement>('[data-scrubber-autosave]');
+      const optionValues = Array.from(autoSelect?.options ?? []).map((o) => o.value);
+      expect(optionValues).toEqual(['0', '30', '60', '300', '900', '1800']);
+      expect(autoSelect?.value).toBe('30');
+
+      // Advance many steps within 10s — should NOT trigger cloud auto-save yet
+      loop.stepOnce();
+      vi.advanceTimersByTime(10_000);
+      controller.onLiveSnapshot({ step: 100 });
+      expect(saveSpy).not.toHaveBeenCalled();
+
+      // Advance past 30s — should trigger cloud auto-save
+      vi.advanceTimersByTime(21_000);
+      controller.onLiveSnapshot({ step: 101 });
+      await vi.runAllTimersAsync();
+      expect(saveSpy).toHaveBeenCalledTimes(1);
+
+      // Switching to 5m (300s) prevents saving after 60s
+      controller.setAutoSaveEvery(300);
+      expect(autoSelect?.value).toBe('300');
+      vi.advanceTimersByTime(60_000);
+      controller.onLiveSnapshot({ step: 200 });
+      expect(saveSpy).toHaveBeenCalledTimes(1);
+
+      controller.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('restores saved run config before restoring checkpoint weights on selectRun', async () => {
+    const repo = new InMemoryStorageRepository();
+    const run = repo.createRun({
+      id: 'cfg-run',
+      name: 'Names Corpus Run',
+      corpusName: 'names',
+      vocabSize: 27,
+      config: { algorithmId: 'char-mlp', corpus: 'names', optimizer: 'adam', learningRate: 0.05 },
+    });
+    repo.saveCheckpoint({
+      id: 'cfg-cp-1',
+      runId: run.id,
+      step: 10,
+      loss: 2.0,
+      learningRate: 0.05,
+      context: 'ab',
+      topPredictions: [],
+      weights: { W1: new Float32Array([1, 2]) },
+    });
+
+    const callOrder: string[] = [];
+    const applyRunConfig = vi.fn((cfg) => {
+      callOrder.push(`config:${String(cfg.corpus)}`);
+    });
+    const restoreCheckpoint = vi.fn(() => {
+      callOrder.push('restore');
+    });
+
+    const root = document.createElement('section');
+    document.body.appendChild(root);
+    const controller = new PersistenceController({
+      storage: createMemoryRuntimeStorage(repo),
+      simulation: {
+        currentStep: 0,
+        pause: vi.fn(),
+        getRunMetadata: () => ({
+          algorithmId: 'char-mlp',
+          namePrefix: 'char-mlp',
+          corpusName: 'cad-manual',
+          vocabSize: 27,
+          config: { algorithmId: 'char-mlp' },
+        }),
+        captureCheckpoint: () => ({
+          step: 0,
+          loss: 3,
+          learningRate: 0.1,
+          context: '',
+          topPredictions: [],
+          weights: { W1: new Float32Array([0, 0]) },
+        }),
+        restoreCheckpoint,
+        applyRunConfig,
+      },
+      root,
+    });
+
+    await controller.selectRun(run.id);
+    expect(applyRunConfig).toHaveBeenCalledWith(run.config);
+    expect(callOrder).toEqual(['config:names', 'restore']);
+
+    controller.dispose();
+  });
 });

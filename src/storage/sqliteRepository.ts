@@ -21,6 +21,7 @@ import {
 } from './serialization.ts';
 import type {
   CheckpointRecord,
+  CheckpointSummaryRecord,
   CreateCheckpointInput,
   CreateSavedPredictionInput,
   CreateTrainingRunInput,
@@ -52,6 +53,18 @@ interface CheckpointRow {
   readonly context: string;
   readonly top_predictions_json: string;
   readonly weights_blob: Buffer;
+  readonly created_at: string;
+}
+
+interface CheckpointSummaryRow {
+  readonly id: string;
+  readonly run_id: string;
+  readonly step: number;
+  readonly loss: number;
+  readonly learning_rate: number;
+  readonly context: string;
+  readonly top_predictions_json: string;
+  readonly weight_byte_length: number;
   readonly created_at: string;
 }
 
@@ -126,6 +139,7 @@ export class SqliteStorageRepository implements StorageRepository {
   private readonly getCheckpointStmt: Statement<[string], CheckpointRow>;
   private readonly getCheckpointByStepStmt: Statement<[string, number], CheckpointRow>;
   private readonly listCheckpointsStmt: Statement<[string], CheckpointRow>;
+  private readonly listCheckpointSummariesStmt: Statement<[string], CheckpointSummaryRow>;
   private readonly deleteCheckpointStmt: Statement<[string]>;
 
   private readonly insertPredictionStmt: Statement<
@@ -188,6 +202,13 @@ export class SqliteStorageRepository implements StorageRepository {
     );
     this.listCheckpointsStmt = this.db.prepare(
       `SELECT id, run_id, step, loss, learning_rate, context, top_predictions_json, weights_blob, created_at
+       FROM checkpoints
+       WHERE run_id = ?
+       ORDER BY step ASC, created_at ASC, id ASC`,
+    );
+    this.listCheckpointSummariesStmt = this.db.prepare(
+      `SELECT id, run_id, step, loss, learning_rate, context, top_predictions_json,
+              LENGTH(weights_blob) AS weight_byte_length, created_at
        FROM checkpoints
        WHERE run_id = ?
        ORDER BY step ASC, created_at ASC, id ASC`,
@@ -436,6 +457,10 @@ export class SqliteStorageRepository implements StorageRepository {
     return this.listCheckpointsStmt.all(runId).map(mapCheckpointRow);
   }
 
+  listCheckpointSummaries(runId: string): CheckpointSummaryRecord[] {
+    return this.listCheckpointSummariesStmt.all(runId).map(mapCheckpointSummaryRow);
+  }
+
   savePrediction(input: CreateSavedPredictionInput): SavedPredictionRecord {
     const runId = requireNonEmptyString(input.runId, 'runId');
     if (!this.getRunStmt.get(runId)) {
@@ -513,6 +538,20 @@ function mapCheckpointRow(row: CheckpointRow): CheckpointRecord {
     context: row.context,
     topPredictions: JSON.parse(row.top_predictions_json) as TokenProbability[],
     weights: decodeWeightsFromBinary(bytes),
+    createdAt: row.created_at,
+  };
+}
+
+function mapCheckpointSummaryRow(row: CheckpointSummaryRow): CheckpointSummaryRecord {
+  return {
+    id: row.id,
+    runId: row.run_id,
+    step: row.step,
+    loss: row.loss,
+    learningRate: row.learning_rate,
+    context: row.context,
+    topPredictions: JSON.parse(row.top_predictions_json) as TokenProbability[],
+    weightByteLength: row.weight_byte_length,
     createdAt: row.created_at,
   };
 }
