@@ -76,6 +76,13 @@ describe('Baseline-linking bridge', () => {
       view.update(0.016);
       assertFiniteGeometry(view.root);
 
+      // Checkpoint save/restore rewinds BaselineProbeBridge in lockstep with inner engine
+      const savedLinked = linked.getWeights();
+      linked.trainStep();
+      expect(bridge.getStatus().step).toBe(20);
+      linked.loadWeights(savedLinked);
+      expect(bridge.getStatus().step).toBe(16);
+
       inner.clearExternalCloud();
       expect(inner.snapshot().pointLabels).toBeUndefined();
 
@@ -115,6 +122,16 @@ describe('Baseline-linking bridge', () => {
     restored.loadWeights(saved);
     expect(restored.step).toBe(6);
     expect(restored.getWeights()).toEqual(saved);
+
+    // Continued stepping after checkpoint restore matches the original run deterministically
+    const origLoss7 = bridge.trainStep();
+    const restoredLoss7 = restored.trainStep();
+    expect(restoredLoss7).toBeCloseTo(origLoss7, 6);
+    expect(restored.getWeights()).toEqual(bridge.getWeights());
+
+    // Unsupported synthetic surface hyperparameter is omitted from topology and rejected
+    expect(bridge.topology().hyperparameters.map((h) => h.key)).toEqual(['learningRate']);
+    expect(() => bridge.setHyperparameter('surface', 'rosenbrock')).toThrow();
 
     view.dispose();
     tracker.assertAllDisposed();

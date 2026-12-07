@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { PALETTE } from './palette';
+import { FONT_STACK, PALETTE } from './palette';
 import { createTextSprite } from './textSprite';
 
 const COL_X = -9.55;
@@ -240,37 +240,37 @@ export class CorpusStreamColumn {
     ctx.clearRect(0, 0, CANVAS_W, CANVAS_H);
 
     // Translucent dark CRT backing
-    ctx.fillStyle = 'rgba(5, 11, 8, 0.88)';
+    ctx.fillStyle = paletteRgba(PALETTE.background, 0.9);
     ctx.fillRect(0, 0, CANVAS_W, CANVAS_H);
 
     // Subtle inner hairline border
-    ctx.strokeStyle = 'rgba(22, 92, 58, 0.85)';
+    ctx.strokeStyle = paletteRgba(PALETTE.gridMajor, 0.85);
     ctx.lineWidth = 2;
     ctx.strokeRect(4, 4, CANVAS_W - 8, CANVAS_H - 8);
 
     // Header band
-    ctx.fillStyle = 'rgba(57, 255, 156, 0.08)';
+    ctx.fillStyle = paletteRgba(PALETTE.phosphor, 0.08);
     ctx.fillRect(6, 6, CANVAS_W - 12, HEADER_H_PX - 6);
-    ctx.strokeStyle = 'rgba(57, 255, 156, 0.35)';
+    ctx.strokeStyle = paletteRgba(PALETTE.phosphor, 0.35);
     ctx.beginPath();
     ctx.moveTo(8, HEADER_H_PX);
     ctx.lineTo(CANVAS_W - 8, HEADER_H_PX);
     ctx.stroke();
 
-    ctx.font = 'bold 20px "IBM Plex Mono", "JetBrains Mono", ui-monospace, monospace';
+    ctx.font = `bold 20px ${FONT_STACK}`;
     ctx.textAlign = 'left';
     ctx.textBaseline = 'middle';
-    ctx.fillStyle = '#3ce6ff';
+    ctx.fillStyle = paletteHex(PALETTE.cyan);
     ctx.fillText(this.corpusLabel, 18, HEADER_H_PX / 2 + 2);
 
     const len = this.corpusText.length;
     ctx.textAlign = 'right';
-    ctx.fillStyle = '#1b8a57';
+    ctx.fillStyle = paletteHex(PALETTE.frame);
     ctx.fillText(`${len} CH`, CANVAS_W - 18, HEADER_H_PX / 2 + 2);
 
     // Subtle center reading-band highlight strip
     const bandY = BODY_TOP_PX + CENTER_ROW_OFFSET * ROW_H_PX;
-    ctx.fillStyle = 'rgba(60, 230, 255, 0.05)';
+    ctx.fillStyle = paletteRgba(PALETTE.cyan, 0.05);
     ctx.fillRect(8, bandY - 2, CANVAS_W - 16, ROW_H_PX + 4);
 
     if (len > 0) {
@@ -288,7 +288,7 @@ export class CorpusStreamColumn {
       ctx.rect(8, BODY_TOP_PX - 2, CANVAS_W - 16, BODY_H_PX + 4);
       ctx.clip();
 
-      ctx.font = 'bold 25px "IBM Plex Mono", "JetBrains Mono", ui-monospace, monospace';
+      ctx.font = `bold 25px ${FONT_STACK}`;
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
 
@@ -300,7 +300,7 @@ export class CorpusStreamColumn {
         const fade = Math.max(0.22, 1 - distFromCenter / (CENTER_ROW_OFFSET + 2.2));
 
         // Faint drafting guide rule
-        ctx.strokeStyle = `rgba(22, 92, 58, ${(0.28 * fade).toFixed(2)})`;
+        ctx.strokeStyle = paletteRgba(PALETTE.gridMajor, 0.28 * fade);
         ctx.lineWidth = 1;
         ctx.beginPath();
         ctx.moveTo(PAD_X_PX - 6, rowY + ROW_H_PX * 0.5);
@@ -317,14 +317,14 @@ export class CorpusStreamColumn {
           const isTarget = charIdx === this.targetPos;
 
           if (isCtx) {
-            ctx.fillStyle = 'rgba(255, 179, 71, 0.24)';
+            ctx.fillStyle = paletteRgba(PALETTE.amber, 0.24);
             ctx.fillRect(
               PAD_X_PX + col * CELL_W_PX + 1,
               rowY - ROW_H_PX * 0.44,
               CELL_W_PX - 2,
               ROW_H_PX * 0.88,
             );
-            ctx.strokeStyle = '#ffb347';
+            ctx.strokeStyle = paletteHex(PALETTE.amber);
             ctx.lineWidth = 2;
             ctx.strokeRect(
               PAD_X_PX + col * CELL_W_PX + 1,
@@ -332,17 +332,17 @@ export class CorpusStreamColumn {
               CELL_W_PX - 2,
               ROW_H_PX * 0.88,
             );
-            ctx.fillStyle = '#fff3d6';
+            ctx.fillStyle = paletteHex(PALETTE.amber);
             ctx.fillText(rawCh === ' ' ? '␣' : rawCh, cellX, rowY + 1);
           } else if (isTarget) {
-            ctx.fillStyle = 'rgba(60, 230, 255, 0.14)';
+            ctx.fillStyle = paletteRgba(PALETTE.cyan, 0.14);
             ctx.fillRect(
               PAD_X_PX + col * CELL_W_PX + 1,
               rowY - ROW_H_PX * 0.44,
               CELL_W_PX - 2,
               ROW_H_PX * 0.88,
             );
-            ctx.strokeStyle = '#3ce6ff';
+            ctx.strokeStyle = paletteHex(PALETTE.cyan);
             ctx.lineWidth = 1.5;
             ctx.strokeRect(
               PAD_X_PX + col * CELL_W_PX + 1,
@@ -350,10 +350,10 @@ export class CorpusStreamColumn {
               CELL_W_PX - 2,
               ROW_H_PX * 0.88,
             );
-            ctx.fillStyle = '#3ce6ff';
+            ctx.fillStyle = paletteHex(PALETTE.cyan);
             ctx.fillText(rawCh === ' ' ? '␣' : rawCh, cellX, rowY + 1);
           } else {
-            ctx.fillStyle = `rgba(57, 255, 156, ${(0.88 * fade).toFixed(2)})`;
+            ctx.fillStyle = paletteRgba(PALETTE.phosphor, 0.88 * fade);
             ctx.fillText(rawCh, cellX, rowY + 1);
           }
         }
@@ -363,23 +363,23 @@ export class CorpusStreamColumn {
 
     // Footer status bar
     const footerTop = CANVAS_H - FOOTER_H_PX;
-    ctx.strokeStyle = 'rgba(57, 255, 156, 0.35)';
+    ctx.strokeStyle = paletteRgba(PALETTE.phosphor, 0.35);
     ctx.lineWidth = 1.5;
     ctx.beginPath();
     ctx.moveTo(8, footerTop);
     ctx.lineTo(CANVAS_W - 8, footerTop);
     ctx.stroke();
 
-    ctx.font = 'bold 18px "IBM Plex Mono", "JetBrains Mono", ui-monospace, monospace';
+    ctx.font = `bold 18px ${FONT_STACK}`;
     ctx.textAlign = 'left';
     ctx.textBaseline = 'middle';
-    ctx.fillStyle = '#ffb347';
+    ctx.fillStyle = paletteHex(PALETTE.amber);
     const posStr = String(this.targetPos).padStart(5, '0');
     const lenStr = String(len).padStart(5, '0');
     ctx.fillText(`WIN ${posStr}/${lenStr}`, 18, footerTop + FOOTER_H_PX / 2);
 
     ctx.textAlign = 'right';
-    ctx.fillStyle = '#3ce6ff';
+    ctx.fillStyle = paletteHex(PALETTE.cyan);
     ctx.fillText(`CTX ${this.contextSize}→TGT`, CANVAS_W - 18, footerTop + FOOTER_H_PX / 2);
 
     this.texture.needsUpdate = true;
@@ -503,4 +503,18 @@ function writeSeg(
   col[o + 4] = color.g * i1;
   col[o + 5] = color.b * i1;
   return vertCursor + 2;
+}
+
+const tmpSrgb = { r: 0, g: 0, b: 0 };
+
+function paletteHex(color: THREE.Color): string {
+  return `#${color.getHexString()}`;
+}
+
+function paletteRgba(color: THREE.Color, alpha: number): string {
+  color.getRGB(tmpSrgb, THREE.SRGBColorSpace);
+  const r = Math.round(tmpSrgb.r * 255);
+  const g = Math.round(tmpSrgb.g * 255);
+  const b = Math.round(tmpSrgb.b * 255);
+  return `rgba(${r}, ${g}, ${b}, ${alpha.toFixed(2)})`;
 }
