@@ -784,8 +784,11 @@ export class WorkstationController {
       const raw = config[spec.key];
       if (raw === undefined) continue;
       if (spec.kind === 'number' && typeof raw === 'number' && Number.isFinite(raw)) {
-        this.simulation.setHyperparameter(spec.key, raw);
+        if (raw >= spec.min && raw <= spec.max) {
+          this.simulation.setHyperparameter(spec.key, raw);
+        }
       } else if (spec.kind === 'select' && typeof raw === 'string') {
+        if (!spec.options.some((opt) => opt.value === raw)) continue;
         const prevCorpus = engine instanceof Trainer ? engine.corpusId : null;
         this.simulation.setHyperparameter(spec.key, raw);
         if (spec.key === 'corpus' && engine instanceof Trainer && engine.corpusId !== prevCorpus) {
@@ -1125,10 +1128,14 @@ export class WorkstationController {
     const engine = this.simulation.currentEngine;
     const desc = this.activeEntry.descriptor;
     const vocabSize = engine instanceof Trainer ? engine.vocab.size : 0;
-    const config =
-      engine instanceof Trainer
-        ? { ...engine.config, ...this.simulation.getHyperparameters(), algorithmId: desc.id }
-        : { ...this.simulation.getHyperparameters(), algorithmId: desc.id };
+    let config: Record<string, unknown>;
+    if (engine instanceof Trainer) {
+      // Omit raw corpus text from engine.config so only the compact corpus ID from getHyperparameters() is stored.
+      const { corpus: _rawCorpusText, ...trainerConfig } = engine.config;
+      config = { ...trainerConfig, ...this.simulation.getHyperparameters(), algorithmId: desc.id };
+    } else {
+      config = { ...this.simulation.getHyperparameters(), algorithmId: desc.id };
+    }
     return {
       algorithmId: desc.id,
       namePrefix: desc.id,
