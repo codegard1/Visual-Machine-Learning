@@ -51,6 +51,8 @@ export interface PersistableSimulation {
     lossHistory?: readonly number[],
   ): void;
   selectAlgorithm?(algorithmId: string): void;
+  /** Restores saved run hyperparameters (e.g. corpus, optimizer, activation) before loading weights. */
+  applyRunConfig?(config: TrainingRunConfig): void;
 }
 
 export interface PersistenceControllerOptions {
@@ -339,6 +341,9 @@ export class PersistenceController {
       const algId = runRecord?.config?.algorithmId;
       if (typeof algId === 'string') {
         this.simulation.selectAlgorithm?.(algId);
+      }
+      if (runRecord?.config) {
+        this.simulation.applyRunConfig?.(runRecord.config);
       }
       this.activeRunId = runId;
       this.checkpointSummaries = summaries;

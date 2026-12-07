@@ -96,6 +96,8 @@ const TOGGLE_KEYS: Record<string, BooleanViewOption> = {
 };
 const HISTORY_LIMIT = 400;
 const CONVERGED_HOLD_DURATION_SEC = 2.5;
+/** Hyperparameters that may be adjusted live on a resumed/saved run without invalidating prior weights. */
+const LIVE_TUNABLE_HYPERPARAMS: ReadonlySet<string> = new Set(['learningRate']);
 
 /**
  * Unified Multi-Algorithm Workstation composition root.
@@ -390,6 +392,7 @@ export class WorkstationController {
           this.selectAlgorithm(id, { preservePersistence: true });
         }
       },
+      applyRunConfig: (config) => this.applyRunConfig(config),
     };
     Object.defineProperty(persistable, 'currentStep', {
       get: () => this.simulation.currentEngine.step,
@@ -402,7 +405,10 @@ export class WorkstationController {
       root: scrubberRoot,
       autoSaveEvery: 50,
       onCheckpointApplied: () => this.scene.clearTransient(),
-      onCheckpointsChanged: () => this.renderComparison(),
+      onCheckpointsChanged: () => {
+        this.renderComparison();
+        this.syncHyperparamForm();
+      },
       onSignIn: () => this.identityClient?.openLogin(),
       onSignOut: () => {
         void this.identityClient?.logout();
@@ -714,6 +720,12 @@ export class WorkstationController {
   }
 
   private handleHyperparamChange(key: string, value: HyperparameterValue): void {
+    const hasActiveSavedRun = this.persistence?.getStateSummary().activeRunId !== null;
+    if (hasActiveSavedRun && !LIVE_TUNABLE_HYPERPARAMS.has(key)) {
+      this.syncHyperparamForm();
+      return;
+    }
+
     const prevStep = this.simulation.currentEngine.step;
     this.simulation.setHyperparameter(key, value);
     const engine = this.simulation.currentEngine;
@@ -735,7 +747,6 @@ export class WorkstationController {
       const nextScene = this.activeEntry.createScene(engine);
       this.activeScene = nextScene;
       this.scene.mountScene(nextScene);
-      this.persistence.notifyReset();
     }
     if (structuralReset) {
       this.lossHistory.length = 0;
@@ -746,6 +757,7 @@ export class WorkstationController {
       this.selectedCkptB = null;
       this.convergedHoldSec = 0;
       this.scene.clearTransient();
+      this.persistence.notifyReset();
     }
     this.syncHyperparamForm();
     if (!this.simulation.isRunning || structuralReset || modifierChange) {
@@ -756,6 +768,42 @@ export class WorkstationController {
     }
   }
 
+  private applyRunConfig(config: Readonly<Record<string, unknown>>): void {
+    const engine = this.simulation?.currentEngine;
+    if (!engine) return;
+    const specs =
+      engine instanceof BaselineOptimizerBridge
+        ? engine.topology().hyperparameters
+        : this.activeEntry.descriptor.hyperparameters;
+    // Apply `corpus` first so vocabulary/tensor dimensions match before restoring weights.
+    const orderedSpecs = [...specs].sort((a, b) =>
+      a.key === 'corpus' ? -1 : b.key === 'corpus' ? 1 : 0,
+    );
+    let corpusChanged = false;
+    for (const spec of orderedSpecs) {
+      const raw = config[spec.key];
+      if (raw === undefined) continue;
+      if (spec.kind === 'number' && typeof raw === 'number' && Number.isFinite(raw)) {
+        this.simulation.setHyperparameter(spec.key, raw);
+      } else if (spec.kind === 'select' && typeof raw === 'string') {
+        const prevCorpus = engine instanceof Trainer ? engine.corpusId : null;
+        this.simulation.setHyperparameter(spec.key, raw);
+        if (spec.key === 'corpus' && engine instanceof Trainer && engine.corpusId !== prevCorpus) {
+          corpusChanged = true;
+        }
+      } else if (spec.kind === 'boolean' && typeof raw === 'boolean') {
+        this.simulation.setHyperparameter(spec.key, raw);
+      }
+    }
+    if (corpusChanged && engine instanceof Trainer) {
+      this.setInspectionTarget(null);
+      const nextScene = this.activeEntry.createScene(engine);
+      this.activeScene = nextScene;
+      this.scene.mountScene(nextScene);
+    }
+    this.syncHyperparamForm(engine);
+  }
+
   private syncHyperparamForm(
     engine: AlgorithmEngine<unknown, unknown> | null = this.activeEngine ?? this.simulation?.currentEngine ?? null,
   ): void {
@@ -764,9 +812,15 @@ export class WorkstationController {
       engine instanceof BaselineOptimizerBridge
         ? engine.topology().hyperparameters
         : this.activeEntry.descriptor.hyperparameters;
+    const hasActiveSavedRun = this.persistence?.getStateSummary().activeRunId !== null;
+    const lockedKeys = hasActiveSavedRun
+      ? new Set(specs.filter((s) => !LIVE_TUNABLE_HYPERPARAMS.has(s.key)).map((s) => s.key))
+      : undefined;
     this.hyperparams.render({
       specs,
       values: engine.getHyperparameters(),
+      lockedKeys,
+      lockNote: lockedKeys && lockedKeys.size > 0 ? 'LOCKED · RESET FOR NEW RUN' : undefined,
     });
   }
 
@@ -1073,12 +1127,12 @@ export class WorkstationController {
     const vocabSize = engine instanceof Trainer ? engine.vocab.size : 0;
     const config =
       engine instanceof Trainer
-        ? { ...engine.config, algorithmId: desc.id }
+        ? { ...engine.config, ...this.simulation.getHyperparameters(), algorithmId: desc.id }
         : { ...this.simulation.getHyperparameters(), algorithmId: desc.id };
     return {
       algorithmId: desc.id,
       namePrefix: desc.id,
-      corpusName: engine instanceof Trainer ? 'default' : desc.category,
+      corpusName: engine instanceof Trainer ? engine.corpusId : desc.category,
       vocabSize,
       config,
     };

@@ -702,6 +702,20 @@ pre {
   grid-template-columns: 72px 1fr 4.2em;
 }
 
+.hyperparam-lock-note {
+  margin-bottom: 6px;
+  font-size: 9px;
+  letter-spacing: 0.08em;
+  color: var(--amber);
+}
+
+.hyperparam-form input:disabled,
+.hyperparam-form select:disabled,
+.hyperparam-form button:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
 /* Live HUD Run Scrubber & JSON Replay (Epic 4 / #23, #24) */
 .hud > .run-scrubber {
   right: 16px;

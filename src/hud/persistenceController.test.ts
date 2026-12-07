@@ -433,4 +433,67 @@ describe('PersistenceController (#23)', () => {
       vi.useRealTimers();
     }
   });
+
+  it('restores saved run config before restoring checkpoint weights on selectRun', async () => {
+    const repo = new InMemoryStorageRepository();
+    const run = repo.createRun({
+      id: 'cfg-run',
+      name: 'Names Corpus Run',
+      corpusName: 'names',
+      vocabSize: 27,
+      config: { algorithmId: 'char-mlp', corpus: 'names', optimizer: 'adam', learningRate: 0.05 },
+    });
+    repo.saveCheckpoint({
+      id: 'cfg-cp-1',
+      runId: run.id,
+      step: 10,
+      loss: 2.0,
+      learningRate: 0.05,
+      context: 'ab',
+      topPredictions: [],
+      weights: { W1: new Float32Array([1, 2]) },
+    });
+
+    const callOrder: string[] = [];
+    const applyRunConfig = vi.fn((cfg) => {
+      callOrder.push(`config:${String(cfg.corpus)}`);
+    });
+    const restoreCheckpoint = vi.fn(() => {
+      callOrder.push('restore');
+    });
+
+    const root = document.createElement('section');
+    document.body.appendChild(root);
+    const controller = new PersistenceController({
+      storage: createMemoryRuntimeStorage(repo),
+      simulation: {
+        currentStep: 0,
+        pause: vi.fn(),
+        getRunMetadata: () => ({
+          algorithmId: 'char-mlp',
+          namePrefix: 'char-mlp',
+          corpusName: 'cad-manual',
+          vocabSize: 27,
+          config: { algorithmId: 'char-mlp' },
+        }),
+        captureCheckpoint: () => ({
+          step: 0,
+          loss: 3,
+          learningRate: 0.1,
+          context: '',
+          topPredictions: [],
+          weights: { W1: new Float32Array([0, 0]) },
+        }),
+        restoreCheckpoint,
+        applyRunConfig,
+      },
+      root,
+    });
+
+    await controller.selectRun(run.id);
+    expect(applyRunConfig).toHaveBeenCalledWith(run.config);
+    expect(callOrder).toEqual(['config:names', 'restore']);
+
+    controller.dispose();
+  });
 });

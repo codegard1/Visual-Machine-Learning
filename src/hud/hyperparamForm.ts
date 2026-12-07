@@ -3,6 +3,10 @@ import type { HyperparameterSpec, HyperparameterValue } from '../telemetry/types
 export interface HyperparamFormState {
   readonly specs: readonly HyperparameterSpec[];
   readonly values: Readonly<Record<string, HyperparameterValue>>;
+  /** Parameter keys locked during an active saved run (e.g. structural/dataset params). */
+  readonly lockedKeys?: ReadonlySet<string>;
+  /** Optional status note displayed when one or more parameters are locked. */
+  readonly lockNote?: string;
 }
 
 export interface HyperparamFormActions {
@@ -38,7 +42,9 @@ export class HyperparamForm {
   private readonly root: HTMLElement;
   private readonly actions: HyperparamFormActions;
   private readonly bodyEl: HTMLElement;
+  private readonly lockNoteEl: HTMLElement;
   private readonly bindings = new Map<string, FieldBinding>();
+  private lockedKeys: ReadonlySet<string> = new Set();
   private schemaSignature = '';
 
   constructor(root: HTMLElement, actions: HyperparamFormActions) {
@@ -48,9 +54,13 @@ export class HyperparamForm {
 
     const title = document.createElement('h2');
     title.textContent = 'PARAMS // HYPERPARAMETERS';
+    this.lockNoteEl = document.createElement('div');
+    this.lockNoteEl.className = 'hyperparam-lock-note';
+    this.lockNoteEl.dataset.hyperparamLockNote = 'true';
+    this.lockNoteEl.hidden = true;
     this.bodyEl = document.createElement('div');
     this.bodyEl.className = 'hyperparam-fields';
-    root.replaceChildren(title, this.bodyEl);
+    root.replaceChildren(title, this.lockNoteEl, this.bodyEl);
 
     root.addEventListener('input', this.onInput);
     root.addEventListener('change', this.onChange);
@@ -64,22 +74,31 @@ export class HyperparamForm {
       this.rebuildFields(state.specs);
     }
 
+    this.lockedKeys = state.lockedKeys ?? new Set();
+    const hasLocked = this.lockedKeys.size > 0;
+    this.lockNoteEl.hidden = !hasLocked;
+    this.lockNoteEl.textContent = hasLocked ? (state.lockNote ?? 'LOCKED · RESET FOR NEW RUN') : '';
+
     for (const spec of state.specs) {
       const binding = this.bindings.get(spec.key);
       if (!binding) continue;
       const val = state.values[spec.key] ?? spec.defaultValue;
+      const isLocked = this.lockedKeys.has(spec.key);
 
       if (binding.kind === 'number' && typeof val === 'number') {
         const encoded = binding.spec.logScale ? Math.log10(Math.max(1e-9, val)) : val;
         if (document.activeElement !== binding.input) {
           binding.input.value = String(encoded);
         }
+        binding.input.disabled = isLocked;
         binding.output.textContent = formatNumber(val);
       } else if (binding.kind === 'select' && typeof val === 'string') {
         binding.select.value = val;
+        binding.select.disabled = isLocked;
       } else if (binding.kind === 'boolean' && typeof val === 'boolean') {
         binding.button.classList.toggle('active', val);
         binding.button.textContent = val ? 'ON' : 'OFF';
+        binding.button.disabled = isLocked;
       }
     }
   }
@@ -161,9 +180,9 @@ export class HyperparamForm {
 
   private readonly onInput = (e: Event): void => {
     const input = e.target;
-    if (!(input instanceof HTMLInputElement)) return;
+    if (!(input instanceof HTMLInputElement) || input.disabled) return;
     const key = input.dataset.paramKey;
-    if (!key) return;
+    if (!key || this.lockedKeys.has(key)) return;
     const binding = this.bindings.get(key);
     if (!binding || binding.kind !== 'number') return;
 
@@ -175,9 +194,9 @@ export class HyperparamForm {
 
   private readonly onChange = (e: Event): void => {
     const select = e.target;
-    if (!(select instanceof HTMLSelectElement)) return;
+    if (!(select instanceof HTMLSelectElement) || select.disabled) return;
     const key = select.dataset.paramKey;
-    if (!key) return;
+    if (!key || this.lockedKeys.has(key)) return;
     const binding = this.bindings.get(key);
     if (!binding || binding.kind !== 'select') return;
     this.actions.onChange(key, select.value);
@@ -185,10 +204,10 @@ export class HyperparamForm {
 
   private readonly onClick = (e: MouseEvent): void => {
     const btn = (e.target as Element | null)?.closest<HTMLButtonElement>('button[data-param-toggle]');
-    if (!btn) return;
+    if (!btn || btn.disabled) return;
     btn.blur();
     const key = btn.dataset.paramToggle;
-    if (!key) return;
+    if (!key || this.lockedKeys.has(key)) return;
     const binding = this.bindings.get(key);
     if (!binding || binding.kind !== 'boolean') return;
     const next = !btn.classList.contains('active');
