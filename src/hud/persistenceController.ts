@@ -15,7 +15,8 @@ import type { TokenProbability, TrainingSnapshot } from '../telemetry/types';
 import { RunScrubber } from './runScrubber';
 
 const MAX_CACHED_CHECKPOINTS = 25;
-const MIN_CLOUD_AUTOSAVE_MS = 30_000;
+const MIN_CLOUD_AUTOSAVE_SEC = 30;
+const DEFAULT_CLOUD_AUTOSAVE_SEC = 30;
 
 export interface PersistableRunMetadata {
   readonly algorithmId: string;
@@ -142,8 +143,9 @@ export class PersistenceController {
   private activeIndex = 0;
   private liveMode = true;
   private autoSaveEvery: number;
+  private autoSaveSeconds = DEFAULT_CLOUD_AUTOSAVE_SEC;
   private lastAutoSavedStep = 0;
-  private lastCloudAutoSaveAt = 0;
+  private lastCloudAutoSaveAt = Date.now();
   private saveInFlight: Promise<CheckpointRecord | null> | null = null;
   private sessionId = 0;
   private scrubRequestId = 0;
@@ -261,8 +263,8 @@ export class PersistenceController {
     this.checkpointSummaries = [];
     this.checkpointCache.clear();
     this.activeIndex = 0;
-    this.lastAutoSavedStep = 0;
-    this.lastCloudAutoSaveAt = 0;
+    this.lastAutoSavedStep = this.simulation.currentStep;
+    this.lastCloudAutoSaveAt = Date.now();
     this.liveMode = true;
     this.storage = nextStorage;
     this.authMode = authMode;
@@ -274,20 +276,31 @@ export class PersistenceController {
     if (
       this.disposed ||
       !this.liveMode ||
-      this.autoSaveEvery <= 0 ||
       snapshot.step <= 0 ||
-      this.saveInFlight !== null ||
-      snapshot.step - this.lastAutoSavedStep < this.autoSaveEvery
+      this.saveInFlight !== null
     ) {
       return;
     }
-    // Enforce wall-clock cooldown for authenticated cloud storage to protect free-tier write quotas
-    if (this.storage.backend === 'api' && this.storage.authRequired) {
+
+    if (this.isTimeBasedAutoSave()) {
+      if (this.autoSaveSeconds <= 0 || snapshot.step <= this.lastAutoSavedStep) {
+        return;
+      }
       const now = Date.now();
-      if (now - this.lastCloudAutoSaveAt < MIN_CLOUD_AUTOSAVE_MS) {
+      if (now - this.lastCloudAutoSaveAt < this.autoSaveSeconds * 1000) {
         return;
       }
       this.lastCloudAutoSaveAt = now;
+      this.lastAutoSavedStep = snapshot.step;
+      void this.saveCurrentCheckpoint(this.captureSaveState());
+      return;
+    }
+
+    if (
+      this.autoSaveEvery <= 0 ||
+      snapshot.step - this.lastAutoSavedStep < this.autoSaveEvery
+    ) {
+      return;
     }
     this.lastAutoSavedStep = snapshot.step;
     void this.saveCurrentCheckpoint(this.captureSaveState());
@@ -494,6 +507,7 @@ export class PersistenceController {
     if (!this.liveMode) {
       this.liveMode = true;
       this.lastAutoSavedStep = this.simulation.currentStep;
+      this.lastCloudAutoSaveAt = Date.now();
       this.setStatus('RESUMED LIVE', false);
     }
   }
@@ -507,12 +521,20 @@ export class PersistenceController {
     this.checkpointCache.clear();
     this.activeIndex = 0;
     this.lastAutoSavedStep = 0;
+    this.lastCloudAutoSaveAt = Date.now();
     this.liveMode = true;
     this.setStatus('NEW SESSION', false);
   }
 
   setAutoSaveEvery(every: number): void {
-    this.autoSaveEvery = Number.isFinite(every) && every >= 0 ? Math.trunc(every) : 0;
+    const normalized = Number.isFinite(every) && every >= 0 ? Math.trunc(every) : 0;
+    if (this.isTimeBasedAutoSave()) {
+      this.autoSaveSeconds =
+        normalized <= 0 ? 0 : Math.max(MIN_CLOUD_AUTOSAVE_SEC, normalized);
+      this.lastCloudAutoSaveAt = Date.now();
+    } else {
+      this.autoSaveEvery = normalized;
+    }
     this.lastAutoSavedStep = this.simulation.currentStep;
     this.render();
   }
@@ -633,6 +655,7 @@ export class PersistenceController {
     if (this.disposed) return;
     const storageLabel =
       this.storage.backendLabel ?? (this.storage.backend === 'api' ? 'SQLITE' : 'MEM');
+    const timeBased = this.isTimeBasedAutoSave();
     this.scrubber.render({
       runs: this.runs.map((r) => ({ id: r.id, name: r.name })),
       activeRunId: this.activeRunId,
@@ -640,13 +663,18 @@ export class PersistenceController {
       activeIndex: this.activeIndex,
       liveMode: this.liveMode,
       storageLabel,
-      autoSaveEvery: this.autoSaveEvery,
+      autoSaveMode: timeBased ? 'seconds' : 'steps',
+      autoSaveEvery: timeBased ? this.autoSaveSeconds : this.autoSaveEvery,
       statusMessage: this.statusMessage,
       statusError: this.statusError,
       authMode: this.authMode,
       authUserLabel: this.authUserLabel,
     });
     this.onCheckpointsChanged?.(this.checkpointSummaries, this.activeIndex);
+  }
+
+  private isTimeBasedAutoSave(): boolean {
+    return this.storage.backend === 'api' && Boolean(this.storage.authRequired);
   }
 
   protected applyHydratedCheckpoint(index: number, cp: CheckpointRecord): void {

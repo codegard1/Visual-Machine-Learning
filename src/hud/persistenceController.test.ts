@@ -385,4 +385,52 @@ describe('PersistenceController (#23)', () => {
 
     controller.dispose();
   });
+
+  it('uses time-based auto-save cadence (30s–30m) in authenticated cloud mode', async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date('2026-12-07T17:00:00Z'));
+      const repo = new InMemoryStorageRepository();
+      const base = createMemoryRuntimeStorage(repo, { backendLabel: 'ATLAS', authRequired: true });
+      const saveSpy = vi.fn(base.saveCheckpoint);
+      const store = new TelemetryStore(20);
+      const loop = new TrainingLoop(store, { seed: 44 }, 1);
+      const root = document.createElement('section');
+      document.body.appendChild(root);
+
+      const controller = new PersistenceController({
+        storage: { ...base, backend: 'api', saveCheckpoint: saveSpy },
+        loop,
+        root,
+      });
+
+      const autoSelect = root.querySelector<HTMLSelectElement>('[data-scrubber-autosave]');
+      const optionValues = Array.from(autoSelect?.options ?? []).map((o) => o.value);
+      expect(optionValues).toEqual(['0', '30', '60', '300', '900', '1800']);
+      expect(autoSelect?.value).toBe('30');
+
+      // Advance many steps within 10s — should NOT trigger cloud auto-save yet
+      loop.stepOnce();
+      vi.advanceTimersByTime(10_000);
+      controller.onLiveSnapshot({ step: 100 });
+      expect(saveSpy).not.toHaveBeenCalled();
+
+      // Advance past 30s — should trigger cloud auto-save
+      vi.advanceTimersByTime(21_000);
+      controller.onLiveSnapshot({ step: 101 });
+      await vi.runAllTimersAsync();
+      expect(saveSpy).toHaveBeenCalledTimes(1);
+
+      // Switching to 5m (300s) prevents saving after 60s
+      controller.setAutoSaveEvery(300);
+      expect(autoSelect?.value).toBe('300');
+      vi.advanceTimersByTime(60_000);
+      controller.onLiveSnapshot({ step: 200 });
+      expect(saveSpy).toHaveBeenCalledTimes(1);
+
+      controller.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

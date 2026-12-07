@@ -17,6 +17,7 @@ export interface RunScrubberState {
   readonly liveMode?: boolean;
   readonly storageLabel?: string;
   readonly autoSaveEvery?: number;
+  readonly autoSaveMode?: 'steps' | 'seconds';
   readonly statusMessage?: string;
   readonly statusError?: boolean;
   readonly authMode?: 'disabled' | 'signed-out' | 'signed-in';
@@ -54,6 +55,7 @@ export class RunScrubber {
   private statusEl: HTMLElement | null = null;
   private readonly modeBadge: HTMLElement;
   private lastRunOptionsKey = '';
+  private lastAutoSaveMode: 'steps' | 'seconds' = 'steps';
   private state: RunScrubberState = {
     runs: [],
     activeRunId: null,
@@ -107,17 +109,7 @@ export class RunScrubber {
       this.autoSaveSelect = document.createElement('select');
       this.autoSaveSelect.className = 'widget-select';
       this.autoSaveSelect.dataset.scrubberAutosave = 'true';
-      for (const [val, text] of [
-        ['0', 'OFF'],
-        ['25', 'EVERY 25 STEPS'],
-        ['50', 'EVERY 50 STEPS'],
-        ['100', 'EVERY 100 STEPS'],
-      ] as const) {
-        const opt = document.createElement('option');
-        opt.value = val;
-        opt.textContent = text;
-        this.autoSaveSelect.appendChild(opt);
-      }
+      populateAutoSaveOptions(this.autoSaveSelect, 'steps');
       autoRow.append(autoLbl, this.autoSaveSelect);
       children.push(autoRow);
     } else {
@@ -223,8 +215,15 @@ export class RunScrubber {
       this.readout.textContent = `CKPT ${clampedIdx + 1}/${total} · STEP ${String(cp.step).padStart(4, '0')} · LOSS ${cp.loss.toFixed(4)}`;
     }
 
-    if (this.autoSaveSelect && nextState.autoSaveEvery !== undefined) {
-      this.autoSaveSelect.value = String(nextState.autoSaveEvery);
+    if (this.autoSaveSelect) {
+      const nextMode = nextState.autoSaveMode ?? 'steps';
+      if (nextMode !== this.lastAutoSaveMode) {
+        this.lastAutoSaveMode = nextMode;
+        populateAutoSaveOptions(this.autoSaveSelect, nextMode);
+      }
+      if (nextState.autoSaveEvery !== undefined) {
+        this.autoSaveSelect.value = String(nextState.autoSaveEvery);
+      }
     }
 
     if (nextState.authMode && nextState.authMode !== 'disabled') {
@@ -353,6 +352,36 @@ export class RunScrubber {
       }
     }
   };
+}
+
+const STEP_AUTOSAVE_OPTIONS: readonly (readonly [string, string])[] = [
+  ['0', 'OFF'],
+  ['25', 'EVERY 25 STEPS'],
+  ['50', 'EVERY 50 STEPS'],
+  ['100', 'EVERY 100 STEPS'],
+];
+
+const CLOUD_AUTOSAVE_OPTIONS: readonly (readonly [string, string])[] = [
+  ['0', 'OFF'],
+  ['30', 'EVERY 30S'],
+  ['60', 'EVERY 1M'],
+  ['300', 'EVERY 5M'],
+  ['900', 'EVERY 15M'],
+  ['1800', 'EVERY 30M'],
+];
+
+function populateAutoSaveOptions(
+  select: HTMLSelectElement,
+  mode: 'steps' | 'seconds',
+): void {
+  const options = mode === 'seconds' ? CLOUD_AUTOSAVE_OPTIONS : STEP_AUTOSAVE_OPTIONS;
+  select.replaceChildren();
+  for (const [val, text] of options) {
+    const opt = document.createElement('option');
+    opt.value = val;
+    opt.textContent = text;
+    select.appendChild(opt);
+  }
 }
 
 function makeActionButton(label: string, action: string): HTMLButtonElement {
