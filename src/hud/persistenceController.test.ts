@@ -297,4 +297,92 @@ describe('PersistenceController (#23)', () => {
     controller.dispose();
     resetCtrl.dispose();
   });
+
+  it('lazy-loads checkpoint weights on selectRun/scrubToIndex and wipes state on account switch', async () => {
+    const repo = new InMemoryStorageRepository();
+    const store = new TelemetryStore(20);
+    const loop = new TrainingLoop(store, { seed: 33 }, 1);
+    const run = repo.createRun({
+      id: 'lazy-run',
+      name: 'Lazy Run',
+      corpusName: 'default',
+      vocabSize: loop.currentTrainer.vocab.size,
+      config: { algorithmId: 'char-mlp' },
+    });
+
+    loop.stepOnce();
+    const w1 = loop.getWeights();
+    const cp1 = repo.saveCheckpoint({
+      id: 'lazy-cp-1',
+      runId: run.id,
+      step: 1,
+      loss: 2.5,
+      learningRate: 0.1,
+      context: 'a',
+      topPredictions: [],
+      weights: w1,
+    });
+
+    loop.stepOnce();
+    loop.stepOnce();
+    const w3 = loop.getWeights();
+    const cp2 = repo.saveCheckpoint({
+      id: 'lazy-cp-2',
+      runId: run.id,
+      step: 3,
+      loss: 1.9,
+      learningRate: 0.1,
+      context: 'b',
+      topPredictions: [],
+      weights: w3,
+    });
+
+    const base = createMemoryRuntimeStorage(repo, { backendLabel: 'ATLAS', authRequired: true });
+    const getCheckpointSpy = vi.fn(base.getCheckpoint);
+    const listCheckpointsSpy = vi.fn(base.listCheckpoints);
+    const listSummariesSpy = vi.fn(base.listCheckpointSummaries);
+
+    const root = document.createElement('section');
+    document.body.appendChild(root);
+    const controller = new PersistenceController({
+      storage: {
+        ...base,
+        backend: 'api',
+        getCheckpoint: getCheckpointSpy,
+        listCheckpoints: listCheckpointsSpy,
+        listCheckpointSummaries: listSummariesSpy,
+      },
+      loop,
+      root,
+      autoSaveEvery: 0,
+    });
+
+    await controller.init();
+    await controller.selectRun(run.id);
+
+    // Must use lightweight summaries and fetch ONLY the latest checkpoint weights
+    expect(listSummariesSpy).toHaveBeenCalledWith(run.id);
+    expect(listCheckpointsSpy).not.toHaveBeenCalled();
+    expect(getCheckpointSpy).toHaveBeenCalledTimes(1);
+    expect(getCheckpointSpy).toHaveBeenCalledWith(run.id, cp2.id);
+    expect(areFloat32ArraysBitEqual(loop.getWeights().W1, w3.W1)).toBe(true);
+
+    // Scrubbing to index 0 lazily fetches cp1
+    controller.scrubToIndex(0);
+    await new Promise((r) => setTimeout(r, 10));
+    expect(getCheckpointSpy).toHaveBeenCalledTimes(2);
+    expect(getCheckpointSpy).toHaveBeenCalledWith(run.id, cp1.id);
+    expect(areFloat32ArraysBitEqual(loop.getWeights().W1, w1.W1)).toBe(true);
+
+    // Signing out wipes all cached runs & checkpoints immediately
+    await controller.resetForAccountSwitch(
+      createMemoryRuntimeStorage(undefined, { backendLabel: 'LOCAL', authRequired: true }),
+      'signed-out',
+    );
+    expect(controller.getStateSummary().activeRunId).toBeNull();
+    expect(controller.getStateSummary().checkpointCount).toBe(0);
+    expect(controller.getHydratedCheckpoint(0)).toBeNull();
+
+    controller.dispose();
+  });
 });

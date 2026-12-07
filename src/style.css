@@ -731,6 +731,21 @@ pre {
   cursor: default;
 }
 
+.scrubber-auth {
+  margin-top: 6px;
+  align-items: center;
+}
+
+.scrubber-auth-user {
+  flex: 1;
+  font-size: 10px;
+  letter-spacing: 0.06em;
+  color: var(--amber);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .scrubber-status {
   margin-top: 6px;
   font-size: 10px;

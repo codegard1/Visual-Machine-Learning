@@ -1,6 +1,7 @@
 import {
   cloneJson,
   cloneWeightMap,
+  computeWeightByteLength,
   deserializeCheckpoint,
   generateId,
   parseExportedRunPayload,
@@ -16,6 +17,7 @@ import {
 } from './serialization';
 import type {
   CheckpointRecord,
+  CheckpointSummaryRecord,
   CreateCheckpointInput,
   CreateSavedPredictionInput,
   CreateTrainingRunInput,
@@ -120,6 +122,13 @@ export class InMemoryStorageRepository implements StorageRepository {
       .filter((cp) => cp.runId === runId)
       .sort((a, b) => a.step - b.step || a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id))
       .map(cloneCheckpoint);
+  }
+
+  listCheckpointSummaries(runId: string): CheckpointSummaryRecord[] {
+    return Array.from(this.checkpoints.values())
+      .filter((cp) => cp.runId === runId)
+      .sort((a, b) => a.step - b.step || a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id))
+      .map(toCheckpointSummary);
   }
 
   savePrediction(input: CreateSavedPredictionInput): SavedPredictionRecord {
@@ -251,5 +260,19 @@ function cloneCheckpoint(cp: CheckpointRecord): CheckpointRecord {
     ...cp,
     topPredictions: cloneJson(cp.topPredictions),
     weights: cloneWeightMap(cp.weights),
+  };
+}
+
+function toCheckpointSummary(cp: CheckpointRecord): CheckpointSummaryRecord {
+  return {
+    id: cp.id,
+    runId: cp.runId,
+    step: cp.step,
+    loss: cp.loss,
+    learningRate: cp.learningRate,
+    context: cp.context,
+    topPredictions: cloneJson(cp.topPredictions),
+    weightByteLength: computeWeightByteLength(cp.weights),
+    createdAt: cp.createdAt,
   };
 }

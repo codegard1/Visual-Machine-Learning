@@ -31,6 +31,26 @@ export type SerializedWeightTensor =
       readonly data: readonly number[];
     };
 
+/** Persisted training checkpoint metadata without weight tensors (for lazy loading). */
+export interface CheckpointSummaryRecord {
+  readonly id: string;
+  readonly runId: string;
+  readonly step: number;
+  readonly loss: number;
+  readonly learningRate: number;
+  readonly context: string;
+  readonly topPredictions: readonly TokenProbability[];
+  readonly weightByteLength: number;
+  readonly createdAt: string;
+}
+
+/** Health response returned by `GET /api/health`. */
+export interface StorageHealthInfo {
+  readonly ok: boolean;
+  readonly backend?: string;
+  readonly authRequired?: boolean;
+}
+
 /** Persisted training checkpoint at a given step, including exact float32 weights. */
 export interface CheckpointRecord {
   readonly id: string;
@@ -129,6 +149,7 @@ export interface StorageRepository {
   getCheckpoint(checkpointId: string): CheckpointRecord | null;
   getCheckpointByStep(runId: string, step: number): CheckpointRecord | null;
   listCheckpoints(runId: string): CheckpointRecord[];
+  listCheckpointSummaries(runId: string): CheckpointSummaryRecord[];
 
   savePrediction(input: CreateSavedPredictionInput): SavedPredictionRecord;
   listPredictions(runId: string): SavedPredictionRecord[];
@@ -138,4 +159,33 @@ export interface StorageRepository {
   importRunFromJson(payload: ExportedRunPayload | string, options?: ImportRunOptions): TrainingRunRecord;
 
   close(): void;
+}
+
+/**
+ * Asynchronous persistence contract implemented by cloud backends such as
+ * `MongoStorageRepository` (MongoDB Atlas via Netlify Functions).
+ */
+export interface AsyncStorageRepository {
+  createRun(input: CreateTrainingRunInput): Promise<TrainingRunRecord>;
+  getRun(runId: string): Promise<TrainingRunRecord | null>;
+  listRuns(): Promise<TrainingRunRecord[]>;
+  deleteRun(runId: string): Promise<boolean>;
+
+  saveCheckpoint(input: CreateCheckpointInput): Promise<CheckpointRecord>;
+  getCheckpoint(runId: string, checkpointId: string): Promise<CheckpointRecord | null>;
+  getCheckpointByStep(runId: string, step: number): Promise<CheckpointRecord | null>;
+  listCheckpoints(runId: string): Promise<CheckpointRecord[]>;
+  listCheckpointSummaries(runId: string): Promise<CheckpointSummaryRecord[]>;
+
+  savePrediction(input: CreateSavedPredictionInput): Promise<SavedPredictionRecord>;
+  listPredictions(runId: string): Promise<SavedPredictionRecord[]>;
+  deletePrediction(predictionId: string): Promise<boolean>;
+
+  exportRunToJson(runId: string): Promise<ExportedRunPayload>;
+  importRunFromJson(
+    payload: ExportedRunPayload | string,
+    options?: ImportRunOptions,
+  ): Promise<TrainingRunRecord>;
+
+  close(): Promise<void>;
 }

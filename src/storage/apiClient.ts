@@ -1,6 +1,7 @@
 import { deserializeCheckpoint, serializeWeights } from './serialization';
 import type {
   CheckpointRecord,
+  CheckpointSummaryRecord,
   CreateCheckpointInput,
   CreateSavedPredictionInput,
   CreateTrainingRunInput,
@@ -10,6 +11,11 @@ import type {
   SerializedCheckpointRecord,
   TrainingRunRecord,
 } from './types';
+
+export interface StorageApiClientOptions {
+  readonly baseUrl?: string;
+  readonly getAuthToken?: () => Promise<string | null> | string | null;
+}
 
 export class ApiClientError extends Error {
   readonly status: number;
@@ -22,14 +28,21 @@ export class ApiClientError extends Error {
 }
 
 /**
- * Browser-safe HTTP client for the Vite dev storage API (`/api/*`).
- * Never imports Node or `better-sqlite3`.
+ * Browser-safe HTTP client for the storage API (`/api/*`, backed by either
+ * the Vite dev SQLite middleware or Netlify Functions + MongoDB Atlas).
+ * Never imports Node, `better-sqlite3`, or `mongodb`.
  */
 export class StorageApiClient {
   private readonly baseUrl: string;
+  private readonly getAuthToken?: () => Promise<string | null> | string | null;
 
-  constructor(baseUrl = '/api') {
-    this.baseUrl = baseUrl.replace(/\/+$/, '');
+  constructor(baseUrlOrOptions: string | StorageApiClientOptions = '/api') {
+    if (typeof baseUrlOrOptions === 'string') {
+      this.baseUrl = baseUrlOrOptions.replace(/\/+$/, '');
+    } else {
+      this.baseUrl = (baseUrlOrOptions.baseUrl ?? '/api').replace(/\/+$/, '');
+      this.getAuthToken = baseUrlOrOptions.getAuthToken;
+    }
   }
 
   async listRuns(): Promise<TrainingRunRecord[]> {
@@ -58,6 +71,22 @@ export class StorageApiClient {
       `/runs/${encodeURIComponent(runId)}/checkpoints`,
     );
     return data.checkpoints.map(deserializeCheckpoint);
+  }
+
+  async listCheckpointSummaries(runId: string): Promise<CheckpointSummaryRecord[]> {
+    const data = await this.request<{ checkpoints: CheckpointSummaryRecord[] }>(
+      'GET',
+      `/runs/${encodeURIComponent(runId)}/checkpoints?summary=1`,
+    );
+    return data.checkpoints;
+  }
+
+  async getCheckpoint(runId: string, checkpointId: string): Promise<CheckpointRecord> {
+    const data = await this.request<{ checkpoint: SerializedCheckpointRecord }>(
+      'GET',
+      `/runs/${encodeURIComponent(runId)}/checkpoints/${encodeURIComponent(checkpointId)}`,
+    );
+    return deserializeCheckpoint(data.checkpoint);
   }
 
   async saveCheckpoint(input: CreateCheckpointInput): Promise<CheckpointRecord> {
@@ -100,9 +129,19 @@ export class StorageApiClient {
   }
 
   private async request<T>(method: string, path: string, body?: unknown): Promise<T> {
+    const headers: Record<string, string> = {};
+    if (body !== undefined) {
+      headers['Content-Type'] = 'application/json';
+    }
+    if (this.getAuthToken) {
+      const token = await this.getAuthToken();
+      if (token) {
+        headers['Authorization'] = `Bearer ${token}`;
+      }
+    }
     const response = await fetch(`${this.baseUrl}${path}`, {
       method,
-      headers: body !== undefined ? { 'Content-Type': 'application/json' } : undefined,
+      headers: Object.keys(headers).length > 0 ? headers : undefined,
       body: body !== undefined ? JSON.stringify(body) : undefined,
     });
     const text = await response.text();

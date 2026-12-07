@@ -170,6 +170,23 @@ async function handleApiRequest(
     throw new MethodNotAllowedError(method, ['GET', 'DELETE']);
   }
 
+  const checkpointItemMatch = /^\/api\/runs\/([^/]+)\/checkpoints\/([^/]+)$/.exec(pathname);
+  if (checkpointItemMatch) {
+    assertMethod(method, ['GET']);
+    const runId = decodePathParam(checkpointItemMatch[1]);
+    const checkpointId = decodePathParam(checkpointItemMatch[2]);
+    const repo = getRepo();
+    if (!repo.getRun(runId)) {
+      throw new StorageNotFoundError(`Training run "${runId}" not found`);
+    }
+    const checkpoint = repo.getCheckpoint(checkpointId);
+    if (!checkpoint || checkpoint.runId !== runId) {
+      throw new StorageNotFoundError(`Checkpoint "${checkpointId}" not found`);
+    }
+    sendJson(res, 200, { checkpoint: serializeCheckpoint(checkpoint) });
+    return;
+  }
+
   const checkpointsMatch = /^\/api\/runs\/([^/]+)\/checkpoints$/.exec(pathname);
   if (checkpointsMatch) {
     const runId = decodePathParam(checkpointsMatch[1]);
@@ -177,6 +194,11 @@ async function handleApiRequest(
       const repo = getRepo();
       if (!repo.getRun(runId)) {
         throw new StorageNotFoundError(`Training run "${runId}" not found`);
+      }
+      if (url.searchParams.get('summary') === '1') {
+        const checkpoints = repo.listCheckpointSummaries(runId);
+        sendJson(res, 200, { checkpoints });
+        return;
       }
       const checkpoints = repo.listCheckpoints(runId).map(serializeCheckpoint);
       sendJson(res, 200, { checkpoints });

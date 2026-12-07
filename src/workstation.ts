@@ -1,3 +1,4 @@
+import { NetlifyIdentityClient, type IdentityClient, type IdentityUserInfo } from './auth/identityClient';
 import {
   AlgorithmPicker,
   ComparisonPanel,
@@ -41,7 +42,13 @@ import {
   type ViewPreset,
   type VisualizationSceneHandle,
 } from './scene';
-import { createMemoryRuntimeStorage, probeStorageBackend } from './storage';
+import {
+  createApiRuntimeStorage,
+  createMemoryRuntimeStorage,
+  probeStorageHealth,
+  StorageApiClient,
+  type RuntimeStorage,
+} from './storage';
 import type {
   HyperparameterValue,
   NetworkInspectionTarget,
@@ -123,6 +130,8 @@ export class WorkstationController {
   private readonly comparison: ComparisonPanel;
   private readonly sparkline: Sparkline;
   private readonly persistence: PersistenceController;
+  private identityClient: IdentityClient | null = null;
+  private unsubscribeIdentity: (() => void) | null = null;
   private readonly inspector: EmbeddingInspector;
   private readonly tanhInspector: TanhInspector;
   private readonly softmaxInspector: SoftmaxInspector;
@@ -359,6 +368,12 @@ export class WorkstationController {
         this.selectedCkptA = idxA;
         this.selectedCkptB = idxB;
         this.renderComparison();
+        void Promise.all([
+          idxA !== null ? this.persistence.hydrateCheckpointAtIndex(idxA) : Promise.resolve(null),
+          idxB !== null ? this.persistence.hydrateCheckpointAtIndex(idxB) : Promise.resolve(null),
+        ]).then(() => {
+          if (!this.disposed) this.renderComparison();
+        });
       },
     });
 
@@ -382,12 +397,16 @@ export class WorkstationController {
 
     this.persistence = new PersistenceController({
       storage: createMemoryRuntimeStorage(),
-      storagePromise: probeStorageBackend(),
+      storagePromise: this.bootstrapCloudStorage(),
       simulation: persistable,
       root: scrubberRoot,
       autoSaveEvery: 50,
       onCheckpointApplied: () => this.scene.clearTransient(),
       onCheckpointsChanged: () => this.renderComparison(),
+      onSignIn: () => this.identityClient?.openLogin(),
+      onSignOut: () => {
+        void this.identityClient?.logout();
+      },
     });
 
     this.inspector = new EmbeddingInspector(inspectorRoot, {
@@ -552,6 +571,10 @@ export class WorkstationController {
     this.root.removeEventListener('drop', this.onDrop);
 
     this.simulation.pause();
+    this.unsubscribeIdentity?.();
+    this.unsubscribeIdentity = null;
+    this.identityClient?.dispose();
+    this.identityClient = null;
     this.inspector.dispose();
     this.tanhInspector.dispose();
     this.softmaxInspector.dispose();
@@ -911,11 +934,11 @@ export class WorkstationController {
       enabled: this.enabledSeries.has(s.id),
     }));
 
-    const ckpts = this.persistence?.getCheckpoints() ?? [];
+    const ckptSummaries = this.persistence?.getCheckpointSummaries() ?? [];
     const ckptA =
-      this.selectedCkptA !== null && ckpts[this.selectedCkptA] ? ckpts[this.selectedCkptA] : null;
+      this.selectedCkptA !== null ? this.persistence?.getHydratedCheckpoint(this.selectedCkptA) ?? null : null;
     const ckptB =
-      this.selectedCkptB !== null && ckpts[this.selectedCkptB] ? ckpts[this.selectedCkptB] : null;
+      this.selectedCkptB !== null ? this.persistence?.getHydratedCheckpoint(this.selectedCkptB) ?? null : null;
 
     const baseline: ComparisonEndpoint | null = ckptA
       ? { label: `CKPT ${ckptA.step}`, step: ckptA.step, loss: ckptA.loss, weights: ckptA.weights }
@@ -943,10 +966,60 @@ export class WorkstationController {
       series,
       baseline,
       current,
-      checkpoints: ckpts.map((c, index) => ({ index, step: c.step, loss: c.loss })),
+      checkpoints: ckptSummaries.map((c, index) => ({ index, step: c.step, loss: c.loss })),
       selectedCheckpointA: this.selectedCkptA,
       selectedCheckpointB: this.selectedCkptB,
     });
+  }
+
+  private async bootstrapCloudStorage(): Promise<RuntimeStorage> {
+    const health = await probeStorageHealth();
+    if (!health?.ok) {
+      return createMemoryRuntimeStorage();
+    }
+    const backendLabel = health.backend ? health.backend.toUpperCase() : 'SQLITE';
+    if (!health.authRequired) {
+      return createApiRuntimeStorage(new StorageApiClient('/api'), '/api', {
+        backendLabel,
+        authRequired: false,
+      });
+    }
+
+    const identity = new NetlifyIdentityClient();
+    this.identityClient = identity;
+    const makeStorageForUser = (user: IdentityUserInfo | null): RuntimeStorage =>
+      user
+        ? createApiRuntimeStorage(
+            new StorageApiClient({
+              baseUrl: '/api',
+              getAuthToken: () => identity.getAccessToken(),
+            }),
+            '/api',
+            { backendLabel, authRequired: true },
+          )
+        : createMemoryRuntimeStorage(undefined, { backendLabel: 'LOCAL', authRequired: true });
+
+    const initialUser = await identity.init();
+    if (this.disposed) {
+      identity.dispose();
+      return createMemoryRuntimeStorage();
+    }
+
+    this.unsubscribeIdentity = identity.onAuthChange((user) => {
+      if (this.disposed) return;
+      const nextStorage = makeStorageForUser(user);
+      void this.persistence.resetForAccountSwitch(
+        nextStorage,
+        user ? 'signed-in' : 'signed-out',
+        user?.displayName,
+      );
+    });
+
+    this.persistence.setAuthState(
+      initialUser ? 'signed-in' : 'signed-out',
+      initialUser?.displayName,
+    );
+    return makeStorageForUser(initialUser);
   }
 
   private updateBaselineLinkBanner(engine: AlgorithmEngine<unknown, unknown>): void {

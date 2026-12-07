@@ -19,6 +19,8 @@ export interface RunScrubberState {
   readonly autoSaveEvery?: number;
   readonly statusMessage?: string;
   readonly statusError?: boolean;
+  readonly authMode?: 'disabled' | 'signed-out' | 'signed-in';
+  readonly authUserLabel?: string;
 }
 
 export interface RunScrubberActions {
@@ -29,6 +31,8 @@ export interface RunScrubberActions {
   onImportJson(): void;
   onAutoSaveChange?(every: number): void;
   onImportFile?(file: File): void;
+  onSignIn?(): void;
+  onSignOut?(): void;
 }
 
 /**
@@ -46,6 +50,7 @@ export class RunScrubber {
   private readonly actionRow: HTMLElement;
   private readonly autoSaveSelect: HTMLSelectElement | null;
   private readonly importInput: HTMLInputElement | null;
+  private authRowEl: HTMLElement | null = null;
   private statusEl: HTMLElement | null = null;
   private readonly modeBadge: HTMLElement;
   private state: RunScrubberState = {
@@ -203,6 +208,27 @@ export class RunScrubber {
       this.autoSaveSelect.value = String(nextState.autoSaveEvery);
     }
 
+    if (nextState.authMode && nextState.authMode !== 'disabled') {
+      if (!this.authRowEl) {
+        this.authRowEl = document.createElement('div');
+        this.authRowEl.className = 'widget-actions scrubber-auth';
+        this.authRowEl.dataset.scrubberAuth = 'true';
+        this.root.insertBefore(this.authRowEl, this.statusEl);
+      }
+      this.authRowEl.replaceChildren();
+      if (nextState.authMode === 'signed-in') {
+        const userSpan = document.createElement('span');
+        userSpan.className = 'scrubber-auth-user';
+        userSpan.textContent = nextState.authUserLabel ?? 'ACCOUNT';
+        this.authRowEl.append(userSpan, makeActionButton('SIGN OUT', 'signout'));
+      } else {
+        this.authRowEl.append(makeActionButton('SIGN IN TO SYNC', 'signin'));
+      }
+    } else if (this.authRowEl) {
+      this.authRowEl.remove();
+      this.authRowEl = null;
+    }
+
     if (nextState.storageLabel !== undefined || nextState.statusMessage !== undefined) {
       if (!this.statusEl) {
         this.statusEl = document.createElement('div');
@@ -228,6 +254,7 @@ export class RunScrubber {
     this.root.removeEventListener('drop', this.onDrop);
     this.slider.removeEventListener('input', this.onSliderInput);
     this.root.removeEventListener('click', this.onClick);
+    this.authRowEl = null;
     this.statusEl = null;
     this.root.replaceChildren();
     this.root.classList.remove('panel', 'run-scrubber', 'is-drag-over');
@@ -295,6 +322,10 @@ export class RunScrubber {
       this.actions.onSaveCheckpoint();
     } else if (action === 'export') {
       this.actions.onExportJson();
+    } else if (action === 'signin') {
+      this.actions.onSignIn?.();
+    } else if (action === 'signout') {
+      this.actions.onSignOut?.();
     } else if (action === 'import') {
       if (this.importInput) {
         this.importInput.click();
