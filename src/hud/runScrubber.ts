@@ -53,6 +53,7 @@ export class RunScrubber {
   private authRowEl: HTMLElement | null = null;
   private statusEl: HTMLElement | null = null;
   private readonly modeBadge: HTMLElement;
+  private lastRunOptionsKey = '';
   private state: RunScrubberState = {
     runs: [],
     activeRunId: null,
@@ -166,23 +167,41 @@ export class RunScrubber {
     this.modeBadge.textContent = isLive ? 'LIVE' : 'REPLAY';
     this.modeBadge.classList.toggle('is-replay', !isLive);
 
-    this.runSelect.replaceChildren();
-    if (nextState.runs.length === 0) {
-      const emptyOpt = document.createElement('option');
-      emptyOpt.value = '';
-      emptyOpt.textContent = '(no saved runs)';
-      this.runSelect.appendChild(emptyOpt);
-      this.runSelect.disabled = true;
-    } else {
-      this.runSelect.disabled = false;
-      for (const run of nextState.runs) {
-        const opt = document.createElement('option');
-        opt.value = run.id;
-        opt.textContent = run.stepCount !== undefined ? `${run.name} (${run.stepCount})` : run.name;
-        this.runSelect.appendChild(opt);
+    const needsPlaceholder = nextState.runs.length > 0 && !nextState.activeRunId;
+    const optionsKey =
+      `${needsPlaceholder ? 'P|' : ''}` +
+      nextState.runs.map((r) => `${r.id}:${r.name}:${r.stepCount ?? ''}`).join('|');
+
+    if (optionsKey !== this.lastRunOptionsKey) {
+      this.lastRunOptionsKey = optionsKey;
+      this.runSelect.replaceChildren();
+      if (nextState.runs.length === 0) {
+        const emptyOpt = document.createElement('option');
+        emptyOpt.value = '';
+        emptyOpt.textContent = '(no saved runs)';
+        this.runSelect.appendChild(emptyOpt);
+        this.runSelect.disabled = true;
+      } else {
+        this.runSelect.disabled = false;
+        if (needsPlaceholder) {
+          const placeholderOpt = document.createElement('option');
+          placeholderOpt.value = '';
+          placeholderOpt.textContent = `— select run (${nextState.runs.length}) —`;
+          this.runSelect.appendChild(placeholderOpt);
+        }
+        for (const run of nextState.runs) {
+          const opt = document.createElement('option');
+          opt.value = run.id;
+          opt.textContent = run.stepCount !== undefined ? `${run.name} (${run.stepCount})` : run.name;
+          this.runSelect.appendChild(opt);
+        }
       }
-      if (nextState.activeRunId) {
-        this.runSelect.value = nextState.activeRunId;
+    }
+
+    if (nextState.runs.length > 0) {
+      const targetVal = nextState.activeRunId ?? '';
+      if (this.runSelect.value !== targetVal) {
+        this.runSelect.value = targetVal;
       }
     }
 

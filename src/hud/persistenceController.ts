@@ -15,7 +15,7 @@ import type { TokenProbability, TrainingSnapshot } from '../telemetry/types';
 import { RunScrubber } from './runScrubber';
 
 const MAX_CACHED_CHECKPOINTS = 25;
-const MIN_CLOUD_AUTOSAVE_MS = 5_000;
+const MIN_CLOUD_AUTOSAVE_MS = 30_000;
 
 export interface PersistableRunMetadata {
   readonly algorithmId: string;
