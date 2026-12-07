@@ -32,6 +32,31 @@ export interface RendererStats {
   readonly textures: number;
 }
 
+/** Spatial footprint of a single fixture slot along the linear CAD pipeline rail. */
+export interface FixtureFootprint {
+  readonly widthX: number;
+  readonly depthZ: number;
+  readonly heightY: number;
+  /** Optional expansion multiplier (e.g. 1.0–3.0) used for wider-berth reflow. */
+  readonly expansion?: number;
+}
+
+/** World-space bounding box of the active pipeline used by `DynamicCadGrid` and `CameraRig`. */
+export interface PipelineBounds {
+  readonly minX: number;
+  readonly maxX: number;
+  readonly minZ: number;
+  readonly maxZ: number;
+  readonly maxY: number;
+}
+
+/** Soft GPU budget guardrails for composite multi-fixture pipeline scenes. */
+export const GPU_BUDGET_LIMITS = {
+  MAX_DRAW_CALLS: 120,
+  MAX_GEOMETRIES: 220,
+  MAX_TEXTURES: 128,
+} as const;
+
 /** Lifecycle-only handle for mounting any `VisualizationScene` in `SceneController`. */
 export interface VisualizationSceneHandle {
   readonly kind: VisualizationKind;
@@ -39,6 +64,12 @@ export interface VisualizationSceneHandle {
   update(dt: number): void;
   clearTransient?(): void;
   setOption?<K extends keyof ViewOptions>(key: K, value: ViewOptions[K]): void;
+  /** Optional dynamic world bounds reported to `SceneController` for `DynamicCadGrid` & `CameraRig`. */
+  getBounds?(): PipelineBounds;
+  /** Optional footprint reported when mounted as a slot inside `CompositePipelineScene`. */
+  getFootprint?(): FixtureFootprint;
+  /** Optional expansion toggle/multiplier for fixtures that request wider berth along the rail. */
+  setExpanded?(expanded: boolean | number): void;
   /** Release GPU resources (geometries, materials, textures) and detach `root`; `SceneController` also ensures detachment on unmount. */
   dispose(): void;
 }

@@ -140,6 +140,14 @@ export class LossSurfaceView implements VisualizationScene<LossSurfacePayload> {
     }
   }
 
+  getFootprint() {
+    return { widthX: 10.5, depthZ: 10.5, heightY: 5.5 };
+  }
+
+  getBounds() {
+    return { minX: -5.25, maxX: 5.25, minZ: -5.25, maxZ: 5.25, maxY: 5.5 };
+  }
+
   dispose(): void {
     this.surfaceCache = null;
     this.headBrackets.length = 0;

@@ -124,9 +124,11 @@ describe('AlgorithmRegistry & leak-free switching (#26)', () => {
     const charDesc = registry.get('char-mlp').descriptor;
     expect(charDesc.hyperparameters.map((h) => h.key)).toEqual([
       'corpus',
+      'hiddenLayers',
       'optimizer',
       'activation',
       'lrPolicy',
+      'probe',
       'learningRate',
     ]);
     expect(BASELINE_LINKABLE_ALGORITHMS.has('char-mlp')).toBe(true);

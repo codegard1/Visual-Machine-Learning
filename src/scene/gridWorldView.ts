@@ -275,6 +275,14 @@ export class GridWorldView implements VisualizationScene<GridWorldPayload> {
     }
   }
 
+  getFootprint() {
+    return { widthX: 10.0, depthZ: 10.0, heightY: 5.0 };
+  }
+
+  getBounds() {
+    return { minX: -5.0, maxX: 5.0, minZ: -5.0, maxZ: 5.0, maxY: 5.0 };
+  }
+
   dispose(): void {
     this.agentBeacon = null;
     this.pathCoords = new Float32Array(0);

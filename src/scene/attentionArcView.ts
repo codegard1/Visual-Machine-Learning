@@ -209,6 +209,14 @@ export class AttentionArcView implements VisualizationScene<AttentionArcPayload>
     this.updatePulseBuffers();
   }
 
+  getFootprint() {
+    return { widthX: 11.0, depthZ: 8.5, heightY: 6.0 };
+  }
+
+  getBounds() {
+    return { minX: -5.5, maxX: 5.5, minZ: -4.25, maxZ: 4.25, maxY: 6.0 };
+  }
+
   dispose(): void {
     this.activeArcs = [];
     this.pulsePoints = null;

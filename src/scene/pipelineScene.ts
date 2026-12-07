@@ -1,0 +1,315 @@
+import * as THREE from 'three';
+import { disposeObject } from './dispose';
+import { NetworkView } from './networkView';
+import { PALETTE } from './palette';
+import { computeLinearPipelineLayout, type PipelineLayoutSlotInput } from './pipelineLayout';
+import type { VisualizationKind } from '../telemetry/types';
+import type {
+  FixtureFootprint,
+  PipelineBounds,
+  ViewOptions,
+  VisualizationSceneHandle,
+} from './types';
+
+export type PipelineSlotId = 'core' | 'probe' | 'optimizer' | 'policy';
+
+const SLOT_ORDER: readonly PipelineSlotId[] = ['core', 'probe', 'optimizer', 'policy'];
+const DEFAULT_SIDE_SCALE = 0.62;
+
+interface MountedSlot {
+  readonly id: PipelineSlotId;
+  readonly mount: THREE.Group;
+  readonly fixture: VisualizationSceneHandle;
+  readonly baseScale: number;
+  expanded: boolean;
+  targetX: number;
+  currentX: number;
+  lastFootprintKey: string;
+}
+
+/**
+ * Composable linear 3D pipeline scene implementing `VisualizationSceneHandle`.
+ *
+ * Hosts a primary `core` fixture (`NetworkView` or Wave 3 architecture) plus optional
+ * lazily-mounted sidecar slots (`probe`, `optimizer`, `policy`) arranged linearly along
+ * the X axis (`Z = 0`) so each stage can be viewed in isolation from `FRONT` (`azimuth = 0°`).
+ *
+ * Automatically reflows adjacent slots (wider berth) whenever a fixture expands or
+ * changes footprint, and reports aggregate `PipelineBounds` to `DynamicCadGrid`.
+ */
+export class CompositePipelineScene implements VisualizationSceneHandle {
+  readonly kind: VisualizationKind;
+  readonly root = new THREE.Group();
+  private readonly slots = new Map<PipelineSlotId, MountedSlot>();
+  private readonly railLine: THREE.LineSegments;
+  private readonly railPosAttr: THREE.BufferAttribute;
+  private currentBounds: PipelineBounds = { minX: -8, maxX: 8, minZ: -5, maxZ: 5, maxY: 6 };
+
+  constructor(coreFixture: VisualizationSceneHandle) {
+    this.kind = coreFixture.kind;
+    this.root.name = 'composite-pipeline-scene';
+
+    const railGeom = new THREE.BufferGeometry();
+    this.railPosAttr = new THREE.BufferAttribute(new Float32Array(SLOT_ORDER.length * 6), 3);
+    this.railPosAttr.setUsage(THREE.DynamicDrawUsage);
+    railGeom.setAttribute('position', this.railPosAttr);
+    railGeom.setDrawRange(0, 0);
+    this.railLine = new THREE.LineSegments(
+      railGeom,
+      new THREE.LineBasicMaterial({ color: PALETTE.cyan, transparent: true, opacity: 0.55 }),
+    );
+    this.root.add(this.railLine);
+
+    this.mountSlot('core', coreFixture, 1.0);
+    this.reflow(true);
+  }
+
+  /** Returns the underlying `NetworkView` if the core slot is a `NetworkView`. */
+  getNetworkView(): NetworkView | null {
+    const core = this.slots.get('core')?.fixture;
+    return core instanceof NetworkView ? core : null;
+  }
+
+  /** Returns the fixture currently mounted in `slotId`, if any. */
+  getSlotFixture(slotId: PipelineSlotId): VisualizationSceneHandle | null {
+    return this.slots.get(slotId)?.fixture ?? null;
+  }
+
+  /** Returns the current world-space X center of a mounted slot (for camera focusing). */
+  getSlotCenterX(slotId: PipelineSlotId): number | null {
+    return this.slots.get(slotId)?.currentX ?? null;
+  }
+
+  /**
+   * Mounts or replaces a single slot fixture without tearing down other slots.
+   * Passing `null` unmounts and disposes the slot's GPU resources immediately.
+   */
+  mountSlot(
+    slotId: PipelineSlotId,
+    fixture: VisualizationSceneHandle | null,
+    baseScale = slotId === 'core' ? 1.0 : DEFAULT_SIDE_SCALE,
+  ): void {
+    const existing = this.slots.get(slotId);
+    if (existing) {
+      if (existing.fixture === fixture) return;
+      existing.fixture.dispose();
+      existing.mount.removeFromParent();
+      this.slots.delete(slotId);
+    }
+
+    if (fixture) {
+      const mount = new THREE.Group();
+      mount.name = `pipeline-slot-${slotId}`;
+      fixture.root.scale.setScalar(baseScale);
+      mount.add(fixture.root);
+      this.root.add(mount);
+      this.slots.set(slotId, {
+        id: slotId,
+        mount,
+        fixture,
+        baseScale,
+        expanded: false,
+        targetX: 0,
+        currentX: 0,
+        lastFootprintKey: '',
+      });
+    }
+
+    this.reflow(true);
+  }
+
+  /** Toggles wider-berth expansion on a mounted sidecar slot and smoothly reflows neighbors. */
+  setSlotExpanded(slotId: PipelineSlotId, expanded: boolean): void {
+    const slot = this.slots.get(slotId);
+    if (!slot || slot.expanded === expanded) return;
+    slot.expanded = expanded;
+    slot.fixture.setExpanded?.(expanded);
+    const scale = expanded ? Math.min(1.15, slot.baseScale * 1.45) : slot.baseScale;
+    slot.fixture.root.scale.setScalar(scale);
+    this.reflow(false);
+  }
+
+  setOption<K extends keyof ViewOptions>(key: K, value: ViewOptions[K]): void {
+    for (const slot of this.slots.values()) {
+      slot.fixture.setOption?.(key, value);
+    }
+    if (key === 'manifold' || key === 'manifoldSpread') {
+      this.reflow(false);
+    }
+  }
+
+  clearTransient(): void {
+    for (const slot of this.slots.values()) {
+      slot.fixture.clearTransient?.();
+    }
+  }
+
+  getBounds(): PipelineBounds {
+    return this.currentBounds;
+  }
+
+  update(dt: number): void {
+    let footprintsChanged = false;
+    for (const slot of this.slots.values()) {
+      slot.fixture.update(dt);
+      const fp = this.readSlotFootprint(slot);
+      const key = `${fp.widthX.toFixed(2)}:${fp.depthZ.toFixed(2)}:${fp.heightY.toFixed(2)}:${(fp.expansion ?? 1).toFixed(2)}`;
+      if (key !== slot.lastFootprintKey) {
+        slot.lastFootprintKey = key;
+        footprintsChanged = true;
+      }
+    }
+
+    if (footprintsChanged) {
+      this.reflow(false);
+    }
+
+    const k = 1 - Math.exp(-Math.max(0.001, dt) * 10);
+    let moved = false;
+    for (const slot of this.slots.values()) {
+      if (Math.abs(slot.targetX - slot.currentX) > 1e-4) {
+        slot.currentX += (slot.targetX - slot.currentX) * k;
+        if (Math.abs(slot.targetX - slot.currentX) < 1e-3) slot.currentX = slot.targetX;
+        slot.mount.position.x = slot.currentX;
+        moved = true;
+      }
+    }
+    if (moved || footprintsChanged) {
+      this.updateRailConnectors();
+    }
+  }
+
+  dispose(): void {
+    for (const slot of this.slots.values()) {
+      slot.fixture.dispose();
+      slot.mount.removeFromParent();
+    }
+    this.slots.clear();
+    disposeObject(this.railLine);
+    this.railLine.removeFromParent();
+    this.root.clear();
+  }
+
+  private readSlotFootprint(slot: MountedSlot): FixtureFootprint {
+    const raw = slot.fixture.getFootprint?.() ?? { widthX: 8, depthZ: 6, heightY: 5 };
+    const scale = slot.expanded ? Math.min(1.15, slot.baseScale * 1.45) : slot.baseScale;
+    return {
+      widthX: raw.widthX * scale,
+      depthZ: raw.depthZ * scale,
+      heightY: raw.heightY * scale,
+      expansion: raw.expansion,
+    };
+  }
+
+  private reflow(immediate: boolean): void {
+    const ordered: MountedSlot[] = [];
+    for (const id of SLOT_ORDER) {
+      const slot = this.slots.get(id);
+      if (slot) ordered.push(slot);
+    }
+    if (ordered.length === 0) return;
+
+    // Anchor the core slot at its natural center (X = 0) when only core is mounted;
+    // when sidecars are mounted, place them linearly to the right of core with clean berth.
+    const coreSlot = this.slots.get('core');
+    if (coreSlot && ordered.length === 1) {
+      coreSlot.targetX = 0;
+      if (immediate) {
+        coreSlot.currentX = 0;
+        coreSlot.mount.position.x = 0;
+      }
+      this.currentBounds = coreSlot.fixture.getBounds?.() ?? {
+        minX: -10,
+        maxX: 10,
+        minZ: -5,
+        maxZ: 5,
+        maxY: 6,
+      };
+      this.updateRailConnectors();
+      return;
+    }
+
+    const inputs: PipelineLayoutSlotInput[] = ordered.map((slot) => ({
+      id: slot.id,
+      footprint: this.readSlotFootprint(slot),
+      gapAfter: 2.8,
+    }));
+
+    const layout = computeLinearPipelineLayout(inputs, {
+      defaultGap: 2.8,
+      centerAroundZero: false,
+    });
+
+    // Shift layout so the core slot's left edge aligns cleanly with its natural bounds
+    const corePlacement = layout.byId.get('core');
+    const coreBounds = coreSlot?.fixture.getBounds?.();
+    const coreAnchorShift =
+      corePlacement && coreBounds
+        ? (coreBounds.minX + coreBounds.maxX) / 2 - corePlacement.centerX
+        : -(layout.bounds.minX + layout.bounds.maxX) / 2;
+
+    let minX = Infinity;
+    let maxX = -Infinity;
+    let minZ = Infinity;
+    let maxZ = -Infinity;
+    let maxY = 6;
+
+    for (const slot of ordered) {
+      const p = layout.byId.get(slot.id);
+      if (!p) continue;
+      const nextX = p.centerX + coreAnchorShift;
+      // Offset mount so the fixture's local center sits at `nextX`
+      const localBounds = slot.fixture.getBounds?.();
+      const localCenterX = localBounds ? (localBounds.minX + localBounds.maxX) / 2 : 0;
+      const mountTargetX = nextX - localCenterX * (slot.expanded ? Math.min(1.15, slot.baseScale * 1.45) : slot.baseScale);
+      slot.targetX = mountTargetX;
+      if (immediate) {
+        slot.currentX = mountTargetX;
+        slot.mount.position.x = mountTargetX;
+      }
+      minX = Math.min(minX, p.minX + coreAnchorShift);
+      maxX = Math.max(maxX, p.maxX + coreAnchorShift);
+      minZ = Math.min(minZ, -p.effectiveDepthZ / 2);
+      maxZ = Math.max(maxZ, p.effectiveDepthZ / 2);
+      maxY = Math.max(maxY, p.effectiveHeightY);
+    }
+
+    this.currentBounds = { minX, maxX, minZ, maxZ, maxY };
+    this.updateRailConnectors();
+  }
+
+  private updateRailConnectors(): void {
+    const ordered: MountedSlot[] = [];
+    for (const id of SLOT_ORDER) {
+      const slot = this.slots.get(id);
+      if (slot) ordered.push(slot);
+    }
+    if (ordered.length < 2) {
+      this.railLine.geometry.setDrawRange(0, 0);
+      return;
+    }
+
+    const arr = this.railPosAttr.array as Float32Array;
+    let seg = 0;
+    for (let i = 0; i < ordered.length - 1; i++) {
+      const a = ordered[i];
+      const b = ordered[i + 1];
+      const fpA = this.readSlotFootprint(a);
+      const fpB = this.readSlotFootprint(b);
+      const x1 = a.currentX + fpA.widthX * 0.45;
+      const x2 = b.currentX - fpB.widthX * 0.45;
+      if (x2 > x1) {
+        const o = seg * 6;
+        arr[o] = x1;
+        arr[o + 1] = 0.04;
+        arr[o + 2] = 0;
+        arr[o + 3] = x2;
+        arr[o + 4] = 0.04;
+        arr[o + 5] = 0;
+        seg++;
+      }
+    }
+    this.railPosAttr.needsUpdate = true;
+    this.railLine.geometry.setDrawRange(0, seg * 2);
+  }
+}

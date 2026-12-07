@@ -434,6 +434,14 @@ export class PointCloudView implements VisualizationScene<PointCloudPayload> {
     }
   }
 
+  getFootprint() {
+    return { widthX: 10.0, depthZ: 10.0, heightY: 5.5 };
+  }
+
+  getBounds() {
+    return { minX: -5.0, maxX: 5.0, minZ: -5.0, maxZ: 5.0, maxY: 5.5 };
+  }
+
   dispose(): void {
     this.highlightBrackets.length = 0;
     this.highlightIndices.length = 0;

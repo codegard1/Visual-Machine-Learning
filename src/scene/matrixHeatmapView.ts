@@ -91,6 +91,14 @@ export class MatrixHeatmapView implements VisualizationScene<MatrixHeatmapPayloa
     this.syncMatrices(k);
   }
 
+  getFootprint() {
+    return { widthX: 10.5, depthZ: 9.0, heightY: 5.5 };
+  }
+
+  getBounds() {
+    return { minX: -5.25, maxX: 5.25, minZ: -4.5, maxZ: 4.5, maxY: 5.5 };
+  }
+
   dispose(): void {
     this.mesh = null;
     this.tilePositions = new Float32Array(0);

@@ -1,5 +1,6 @@
 import {
   AttentionArcView,
+  CompositePipelineScene,
   GridWorldView,
   LossSurfaceView,
   MatrixHeatmapView,
@@ -83,6 +84,17 @@ export const CHAR_MLP_DESCRIPTOR: AlgorithmDescriptor = {
     },
     {
       kind: 'select',
+      key: 'hiddenLayers',
+      label: 'Hidden layers',
+      options: [
+        { value: '1', label: '1 Layer (Baseline)' },
+        { value: '2', label: '2 Layers' },
+        { value: '3', label: '3 Layers' },
+      ],
+      defaultValue: String(DEFAULT_TRAINER_CONFIG.hiddenLayers),
+    },
+    {
+      kind: 'select',
       key: 'optimizer',
       label: 'Optimizer',
       options: [
@@ -116,6 +128,21 @@ export const CHAR_MLP_DESCRIPTOR: AlgorithmDescriptor = {
       defaultValue: DEFAULT_TRAINER_CONFIG.lrPolicy,
     },
     {
+      kind: 'select',
+      key: 'probe',
+      label: 'Embed probe',
+      options: [
+        { value: 'none', label: 'None (Baseline)' },
+        { value: 'pca-svd', label: 'PCA / SVD' },
+        { value: 'kmeans-gmm', label: 'k-Means / GMM' },
+        { value: 'knn-dbscan', label: 'k-NN / DBSCAN' },
+        { value: 'logistic-softmax', label: 'Logistic / Softmax' },
+        { value: 'svm-kernels', label: 'SVM Kernels' },
+        { value: 'tree-forest', label: 'Tree / Forest' },
+      ],
+      defaultValue: 'none',
+    },
+    {
       kind: 'number',
       key: 'learningRate',
       label: 'Learning rate',
@@ -128,9 +155,11 @@ export const CHAR_MLP_DESCRIPTOR: AlgorithmDescriptor = {
   ],
   defaultHyperparams: {
     corpus: DEFAULT_TRAINER_CONFIG.corpusId,
+    hiddenLayers: String(DEFAULT_TRAINER_CONFIG.hiddenLayers),
     optimizer: DEFAULT_TRAINER_CONFIG.optimizer,
     activation: DEFAULT_TRAINER_CONFIG.activation,
     lrPolicy: DEFAULT_TRAINER_CONFIG.lrPolicy,
+    probe: 'none',
     learningRate: DEFAULT_TRAINER_CONFIG.learningRate,
   },
 };
@@ -220,6 +249,13 @@ function createBuiltInEntries(): readonly AlgorithmEntry[] {
     defaultStepIntervalSec: 2.0,
     createEngine: (seed, params) => {
       const corpus = strParam(params, 'corpus');
+      const hiddenLayersRaw = params?.hiddenLayers;
+      const hiddenLayers =
+        typeof hiddenLayersRaw === 'number'
+          ? hiddenLayersRaw
+          : typeof hiddenLayersRaw === 'string' && /^[123]$/.test(hiddenLayersRaw)
+            ? Number(hiddenLayersRaw)
+            : undefined;
       const learningRate = numParam(params, 'learningRate');
       const optimizer = strParam(params, 'optimizer');
       const activation = strParam(params, 'activation');
@@ -227,6 +263,7 @@ function createBuiltInEntries(): readonly AlgorithmEntry[] {
       return new Trainer({
         seed,
         ...(isCorpusId(corpus) ? { corpusId: corpus as CorpusId } : {}),
+        ...(hiddenLayers !== undefined ? { hiddenLayers } : {}),
         ...(learningRate !== undefined ? { learningRate } : {}),
         ...(optimizer === 'sgd' ||
         optimizer === 'momentum' ||
@@ -245,9 +282,13 @@ function createBuiltInEntries(): readonly AlgorithmEntry[] {
           : {}),
       });
     },
-    createScene: (engine) => new NetworkView(engine.topology()),
+    createScene: (engine) => new CompositePipelineScene(new NetworkView(engine.topology())),
     applySnapshot: (scene, snapshot) => {
-      if (scene instanceof NetworkView) scene.apply(snapshot);
+      if (scene instanceof CompositePipelineScene) {
+        scene.getNetworkView()?.apply(snapshot);
+      } else if (scene instanceof NetworkView) {
+        scene.apply(snapshot);
+      }
     },
     summarize: (snapshot) => ({
       step: snapshot.step,
