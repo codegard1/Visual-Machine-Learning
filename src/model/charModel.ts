@@ -1,5 +1,9 @@
 import { Rng } from './rng';
 
+export type CharActivation = 'tanh' | 'relu' | 'gelu' | 'linear';
+
+const SQRT_2_OVER_PI = Math.sqrt(2 / Math.PI);
+
 /** Hyper-parameters defining the shape of the character MLP. */
 export interface CharModelShape {
   /** Vocabulary size (V). */
@@ -42,6 +46,7 @@ export interface ForwardCache {
  */
 export class CharModel {
   readonly shape: CharModelShape;
+  activation: CharActivation;
   /** Embedding table, V x E. */
   readonly C: Float32Array;
   /** Input->hidden weights, (N*E) x H. */
@@ -51,8 +56,9 @@ export class CharModel {
   readonly W2: Float32Array;
   readonly b2: Float32Array;
 
-  constructor(shape: CharModelShape, rng: Rng) {
+  constructor(shape: CharModelShape, rng: Rng, activation: CharActivation = 'tanh') {
     this.shape = shape;
+    this.activation = activation;
     const { vocabSize: V, embedDim: E, hiddenSize: H } = shape;
     const D = this.inputDim;
     this.C = randn(V * E, 1, rng);
@@ -86,7 +92,7 @@ export class CharModel {
         let s = this.b1[j];
         for (let i = 0; i < D; i++) s += x[b * D + i] * this.W1[i * H + j];
         hPre[b * H + j] = s;
-        h[b * H + j] = Math.tanh(s);
+        h[b * H + j] = activate(s, this.activation);
       }
     }
     const logits = new Float32Array(batch * V);
@@ -142,7 +148,7 @@ export class CharModel {
     const { vocabSize: V, contextSize: N, embedDim: E, hiddenSize: H } = this.shape;
     const D = this.inputDim;
     const B = cache.batch;
-    const { x, h, probs } = cache;
+    const { x, hPre, h, probs } = cache;
 
     const dlogits = new Float32Array(B * V);
     for (let b = 0; b < B; b++) {
@@ -163,7 +169,7 @@ export class CharModel {
           dW2[j * V + k] += hj * g;
           dh += g * this.W2[j * V + k];
         }
-        dhpre[b * H + j] = dh * (1 - hj * hj);
+        dhpre[b * H + j] = dh * activateDeriv(hPre[b * H + j], hj, this.activation);
       }
     }
 
@@ -198,4 +204,27 @@ function randn(length: number, scale: number, rng: Rng): Float32Array {
 
 function sgd(param: Float32Array, grad: Float32Array, lr: number): void {
   for (let i = 0; i < param.length; i++) param[i] -= lr * grad[i];
+}
+
+function activate(z: number, kind: CharActivation): number {
+  if (kind === 'relu') return z > 0 ? z : 0;
+  if (kind === 'linear') return z;
+  if (kind === 'gelu') {
+    const u = SQRT_2_OVER_PI * (z + 0.044715 * z * z * z);
+    return 0.5 * z * (1 + Math.tanh(u));
+  }
+  return Math.tanh(z);
+}
+
+function activateDeriv(z: number, h: number, kind: CharActivation): number {
+  if (kind === 'relu') return z > 0 ? 1 : 0;
+  if (kind === 'linear') return 1;
+  if (kind === 'gelu') {
+    const z2 = z * z;
+    const u = SQRT_2_OVER_PI * (z + 0.044715 * z * z2);
+    const t = Math.tanh(u);
+    const du = SQRT_2_OVER_PI * (1 + 3 * 0.044715 * z2);
+    return 0.5 * (1 + t) + 0.5 * z * (1 - t * t) * du;
+  }
+  return 1 - h * h;
 }

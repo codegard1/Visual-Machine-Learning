@@ -102,6 +102,12 @@ export interface EmbeddingTelemetry {
   readonly snippetContextStart: number;
   /** Length of the active context substring within `snippet`. */
   readonly snippetContextLength: number;
+  /** Full active corpus text reference for the continuous scrolling corpus column fixture. */
+  readonly corpusText?: string;
+  /** Target character index within `corpusText` (context spans `[pos - contextSize, pos)`). */
+  readonly corpusPosition?: number;
+  /** Display label of the active corpus (e.g. `CAD-1 Manual`). */
+  readonly corpusLabel?: string;
 }
 
 export interface LayerMathTelemetry {
@@ -248,6 +254,10 @@ export interface OptimizerTrajectory {
   readonly points: Float32Array;
   readonly currentLoss: number;
   readonly gradNorm: number;
+  /** Last parameter step vector [dx, dz] in surface coordinates. */
+  readonly velocity?: readonly [number, number];
+  /** Current gradient vector [gx, gz] at the head position. */
+  readonly gradient?: readonly [number, number];
 }
 
 export interface LossSurfacePayload {
@@ -260,12 +270,31 @@ export interface LossSurfacePayload {
   /** Row-major (gridDepth x gridWidth) surface heights. */
   readonly heights: Float32Array;
   readonly trajectories: readonly OptimizerTrajectory[];
+  /** Optional height compression mode (defaults to 'linear'). */
+  readonly heightScale?: 'linear' | 'log';
 }
 
 export interface EllipsoidDescriptor {
   readonly center: readonly [number, number, number];
   readonly axes: readonly [number, number, number];
   readonly colorKey: PaletteColorKey;
+  /** Optional covariance orientation angle in radians on the XZ plane. */
+  readonly rotationY?: number;
+}
+
+export interface DecisionPlaneDescriptor {
+  readonly normal: readonly [number, number, number];
+  readonly offset: number;
+  readonly colorKey?: PaletteColorKey;
+}
+
+export interface DecisionGridDescriptor {
+  readonly width: number;
+  readonly depth: number;
+  readonly xRange: readonly [number, number];
+  readonly zRange: readonly [number, number];
+  readonly classes: Int32Array;
+  readonly confidences: Float32Array;
 }
 
 export interface PointCloudPayload {
@@ -282,8 +311,20 @@ export interface PointCloudPayload {
   readonly assignments?: Int32Array;
   /** Packed (x, y, z) principal direction vectors from origin. */
   readonly eigenvectors?: Float32Array;
+  /** Per-eigenvector display lengths, keeping `eigenvectors` unit-length. */
+  readonly eigenvectorLengths?: Float32Array;
+  /** Packed (x, y, z) orthogonal projection targets for each point. */
+  readonly projectionTargets?: Float32Array;
+  /** Per-point assignment confidence in [0, 1] for tether modulation. */
+  readonly assignmentConfidences?: Float32Array;
+  /** Packed (x, y, z) trajectory vertices for each cluster centroid. */
+  readonly centroidTrails?: readonly Float32Array[];
+  /** Optional short string labels per point (rendered when point count <= 40). */
+  readonly pointLabels?: readonly string[];
   readonly planeNormal?: readonly [number, number, number];
   readonly planeOffset?: number;
+  readonly decisionPlanes?: readonly DecisionPlaneDescriptor[];
+  readonly decisionGrid?: DecisionGridDescriptor;
   readonly ellipsoids?: readonly EllipsoidDescriptor[];
 }
 

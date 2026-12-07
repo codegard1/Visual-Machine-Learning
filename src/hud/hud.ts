@@ -21,14 +21,17 @@ export interface HudLimits {
   readonly maxStepsPerTick: number;
 }
 
+type BooleanViewOption = 'grid' | 'links' | 'pulses' | 'orbit' | 'bloom' | 'manifold';
+
 const VIEWS: readonly ViewPreset[] = ['iso', 'top', 'front', 'side', 'embed'];
-const TOGGLES: readonly (keyof ViewOptions)[] = ['grid', 'links', 'pulses', 'orbit', 'bloom'];
-const TOGGLE_KEYS: Record<string, keyof ViewOptions> = {
+const TOGGLES: readonly BooleanViewOption[] = ['grid', 'links', 'pulses', 'orbit', 'bloom', 'manifold'];
+const TOGGLE_KEYS: Record<string, BooleanViewOption> = {
   g: 'grid',
   l: 'links',
   p: 'pulses',
   o: 'orbit',
   b: 'bloom',
+  m: 'manifold',
 };
 
 // Static markup only: all dynamic values are written via `textContent`.
@@ -91,7 +94,7 @@ const TEMPLATE = /* html */ `
     <div class="row toggles">
       ${TOGGLES.map((t) => `<button type="button" data-toggle="${t}">${t.toUpperCase()}</button>`).join('')}
     </div>
-    <div class="keys">SPACE run/halt · . step · R reset · 1-5 view · G L P O B toggles · drag/wheel camera</div>
+    <div class="keys">SPACE run/halt · . step · R reset · 1-5 view · G L P O B M toggles · drag/wheel camera</div>
   </section>
 `;
 
@@ -250,7 +253,7 @@ export class Hud {
       b.classList.toggle('active', b.dataset.view === this.view);
     });
     this.root.querySelectorAll<HTMLButtonElement>('[data-toggle]').forEach((b) => {
-      const key = b.dataset.toggle as keyof ViewOptions;
+      const key = b.dataset.toggle as BooleanViewOption;
       b.classList.toggle('active', this.options[key]);
     });
   }
@@ -261,7 +264,7 @@ export class Hud {
     this.syncButtons();
   }
 
-  private toggleOption(key: keyof ViewOptions): void {
+  private toggleOption(key: BooleanViewOption): void {
     this.options[key] = !this.options[key];
     this.actions.setOption(key, this.options[key]);
     this.syncButtons();
@@ -288,7 +291,7 @@ export class Hud {
     else if (action === 'step') this.actions.step();
     else if (action === 'reset') this.actions.reset();
     else if (view && (VIEWS as readonly string[]).includes(view)) this.selectView(view as ViewPreset);
-    else if (toggle && (TOGGLES as readonly string[]).includes(toggle)) this.toggleOption(toggle as keyof ViewOptions);
+    else if (toggle && (TOGGLES as readonly string[]).includes(toggle)) this.toggleOption(toggle as BooleanViewOption);
   };
 
   private readonly onInput = (e: Event): void => {

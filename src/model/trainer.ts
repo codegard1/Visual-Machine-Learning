@@ -6,18 +6,32 @@ import type {
   WeightTelemetry,
 } from '../telemetry/types';
 import type { HyperparameterValue } from '../telemetry/types';
-import { CharModel } from './charModel';
-import { DEFAULT_CORPUS, Vocabulary } from './corpus';
+import { CharModel, type CharActivation } from './charModel';
+import {
+  DEFAULT_CORPUS,
+  DEFAULT_CORPUS_ID,
+  getCorpusEntry,
+  isCorpusId,
+  Vocabulary,
+  type CorpusId,
+} from './corpus';
 import type { AlgorithmEngine, AlgorithmWeights } from './engine';
 import { Rng } from './rng';
 
+export type TrainerOptimizerKind = 'sgd' | 'momentum' | 'rmsprop' | 'adam';
+export type TrainerLrPolicy = 'fixed' | 'bandit';
+
 export interface TrainerConfig {
+  readonly corpusId: CorpusId;
   readonly corpus: string;
   readonly contextSize: number;
   readonly embedDim: number;
   readonly hiddenSize: number;
   readonly batchSize: number;
   readonly learningRate: number;
+  readonly optimizer: TrainerOptimizerKind;
+  readonly activation: CharActivation;
+  readonly lrPolicy: TrainerLrPolicy;
   readonly seed: number;
   /** How many top softmax entries to report. */
   readonly topK: number;
@@ -36,12 +50,16 @@ export interface TrainerCheckpointState {
 }
 
 export const DEFAULT_TRAINER_CONFIG: TrainerConfig = {
+  corpusId: DEFAULT_CORPUS_ID,
   corpus: DEFAULT_CORPUS,
   contextSize: 3,
   embedDim: 6,
   hiddenSize: 24,
   batchSize: 32,
   learningRate: 0.2,
+  optimizer: 'sgd',
+  activation: 'tanh',
+  lrPolicy: 'fixed',
   seed: 1337,
   topK: 8,
   sampleEvery: 25,
@@ -49,47 +67,95 @@ export const DEFAULT_TRAINER_CONFIG: TrainerConfig = {
 };
 
 const LOSS_EMA = 0.05;
+const BANDIT_LR_MULTIPLIERS = [0.25, 0.6, 1.0, 2.0] as const;
+
+interface OptimizerTensorBuffers {
+  readonly vel: Float32Array;
+  readonly sq: Float32Array;
+  readonly m: Float32Array;
+  readonly v: Float32Array;
+}
 
 /**
- * Owns the model, the data pipeline and the optimizer. Each call to `step()`
- * performs exactly one minibatch SGD update; `snapshot()` packages the current
- * state as telemetry. The trainer is time-agnostic: scheduling lives in
- * `TrainingLoop`.
+ * Owns the model, the data pipeline and the optimizer. Each call to `trainStep()`
+ * performs one minibatch update; `snapshot()` packages the current state as
+ * telemetry. The trainer is time-agnostic: scheduling lives in `SimulationLoop`.
  */
 export class Trainer implements AlgorithmEngine<TrainingSnapshot, NetworkTopology> {
   readonly config: TrainerConfig;
-  readonly vocab: Vocabulary;
-  readonly model: CharModel;
+  vocab!: Vocabulary;
+  model!: CharModel;
+  corpusId: CorpusId;
   learningRate: number;
+  optimizer: TrainerOptimizerKind;
+  activation: CharActivation;
+  lrPolicy: TrainerLrPolicy;
 
-  private readonly data: Int32Array;
-  private readonly rng: Rng;
-  private readonly sampleRng: Rng;
+  private activeCorpus: string;
+  private corpusLabel: string;
+  private data!: Int32Array;
+  private rng!: Rng;
+  private sampleRng!: Rng;
   private stepCount = 0;
-  private lastLoss: number;
-  private smoothed: number;
+  private optStep = 0;
+  private lastLoss = 0;
+  private smoothed = 0;
+  private lastEffectiveLr: number;
   private sampleText = '';
-  /** Probe example (first item of the last batch). */
-  private probeContext: Int32Array;
+  /** Probe example (first item of the last batch, advancing smoothly along the corpus). */
+  private probeContext!: Int32Array;
   private probeTarget = 0;
-  private probePosition: number;
+  private probePosition = 0;
+  private streamCursor = 0;
   private lastTableBefore: Float32Array | null = null;
   private lastTableDelta: Float32Array | null = null;
   /** Token used to left-pad contexts at the start of the corpus. */
-  private readonly padToken: number;
+  private padToken = 0;
+
+  private optBuffers!: {
+    readonly C: OptimizerTensorBuffers;
+    readonly W1: OptimizerTensorBuffers;
+    readonly b1: OptimizerTensorBuffers;
+    readonly W2: OptimizerTensorBuffers;
+    readonly b2: OptimizerTensorBuffers;
+  };
+  private readonly banditPulls = new Int32Array(BANDIT_LR_MULTIPLIERS.length);
+  private readonly banditRewardSum = new Float64Array(BANDIT_LR_MULTIPLIERS.length);
+  private banditTotalPulls = 0;
+  private lastBanditArm = 2;
 
   constructor(config: Partial<TrainerConfig> = {}) {
-    this.config = { ...DEFAULT_TRAINER_CONFIG, ...config };
-    const { corpus, contextSize, seed } = this.config;
+    const corpusId = config.corpusId ?? DEFAULT_CORPUS_ID;
+    const catalogEntry = getCorpusEntry(corpusId);
+    const corpus = config.corpus ?? catalogEntry.text;
+    this.config = { ...DEFAULT_TRAINER_CONFIG, ...config, corpusId, corpus };
+    this.corpusId = corpusId;
+    this.activeCorpus = corpus;
+    this.corpusLabel = config.corpus ? 'Custom Corpus' : catalogEntry.label;
+    this.learningRate = this.config.learningRate;
+    this.lastEffectiveLr = this.learningRate;
+    this.optimizer = this.config.optimizer;
+    this.activation = this.config.activation;
+    this.lrPolicy = this.config.lrPolicy;
+    this.initCorpusAndModel(corpus);
+  }
+
+  private initCorpusAndModel(corpus: string): void {
+    const { contextSize, seed } = this.config;
     if (corpus.length <= contextSize) {
       throw new Error(`Corpus must be longer than contextSize (${contextSize})`);
     }
+    this.activeCorpus = corpus;
     this.vocab = new Vocabulary(corpus);
     this.padToken = Math.max(0, this.vocab.tokens.indexOf(' '));
     this.data = this.vocab.encode(corpus);
     this.rng = new Rng(seed);
     this.sampleRng = new Rng(seed ^ 0x9e3779b9);
-    this.learningRate = this.config.learningRate;
+    this.stepCount = 0;
+    this.optStep = 0;
+    this.lastTableBefore = null;
+    this.lastTableDelta = null;
+    this.resetBanditState();
     this.model = new CharModel(
       {
         vocabSize: this.vocab.size,
@@ -98,11 +164,21 @@ export class Trainer implements AlgorithmEngine<TrainingSnapshot, NetworkTopolog
         hiddenSize: this.config.hiddenSize,
       },
       this.rng,
+      this.activation,
     );
+    this.optBuffers = {
+      C: allocBuffers(this.model.C.length),
+      W1: allocBuffers(this.model.W1.length),
+      b1: allocBuffers(this.model.b1.length),
+      W2: allocBuffers(this.model.W2.length),
+      b2: allocBuffers(this.model.b2.length),
+    };
     this.probeContext = new Int32Array(contextSize);
     this.fillExample(contextSize, this.probeContext, 0);
     this.probeTarget = this.data[contextSize];
     this.probePosition = contextSize;
+    this.streamCursor =
+      contextSize + 1 < this.data.length ? contextSize + 1 : contextSize;
     // Uniform-guess baseline so the EMA starts somewhere sensible.
     this.lastLoss = Math.log(this.vocab.size);
     this.smoothed = this.lastLoss;
@@ -124,7 +200,7 @@ export class Trainer implements AlgorithmEngine<TrainingSnapshot, NetworkTopolog
       vocab: this.vocab.tokens,
       layers: [
         { id: 'embed', label: `EMBED ${N}x${E}`, size: N * E, kind: 'input', rows: N, cols: E },
-        { id: 'hidden', label: `TANH ${H}`, size: H, kind: 'hidden' },
+        { id: 'hidden', label: `${this.activation.toUpperCase()} ${H}`, size: H, kind: 'hidden' },
         { id: 'output', label: `SOFTMAX ${V}`, size: V, kind: 'output' },
       ],
       connections: [
@@ -141,17 +217,72 @@ export class Trainer implements AlgorithmEngine<TrainingSnapshot, NetworkTopolog
   }
 
   getHyperparameters(): Readonly<Record<string, HyperparameterValue>> {
-    return { learningRate: this.learningRate };
+    return {
+      corpus: this.corpusId,
+      learningRate: this.learningRate,
+      optimizer: this.optimizer,
+      activation: this.activation,
+      lrPolicy: this.lrPolicy,
+    };
   }
 
   setHyperparameter(key: string, value: HyperparameterValue): void {
-    if (key !== 'learningRate') {
-      throw new Error(`Unknown trainer hyperparameter "${key}"`);
+    if (key === 'corpus') {
+      if (!isCorpusId(value)) {
+        throw new Error(`Invalid trainer corpus "${String(value)}"`);
+      }
+      if (value !== this.corpusId) {
+        const entry = getCorpusEntry(value);
+        this.corpusId = entry.id;
+        this.corpusLabel = entry.label;
+        this.initCorpusAndModel(entry.text);
+      }
+      return;
     }
-    if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) {
-      throw new Error('learningRate must be a positive finite number');
+    if (key === 'learningRate') {
+      if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) {
+        throw new Error('learningRate must be a positive finite number');
+      }
+      this.learningRate = value;
+      this.lastEffectiveLr = value;
+      return;
     }
-    this.learningRate = value;
+    if (key === 'optimizer') {
+      if (value !== 'sgd' && value !== 'momentum' && value !== 'rmsprop' && value !== 'adam') {
+        throw new Error(`Invalid trainer optimizer "${String(value)}"`);
+      }
+      if (value !== this.optimizer) {
+        this.optimizer = value;
+        this.resetOptimizerBuffers();
+      }
+      return;
+    }
+    if (key === 'activation') {
+      if (value !== 'tanh' && value !== 'relu' && value !== 'gelu' && value !== 'linear') {
+        throw new Error(`Invalid trainer activation "${String(value)}"`);
+      }
+      if (value !== this.activation) {
+        this.activation = value;
+        this.model.activation = value;
+        const cache = this.model.forward(this.probeContext, 1);
+        const nextLoss = this.model.loss(cache, new Int32Array([this.probeTarget]));
+        this.lastLoss = nextLoss;
+        this.smoothed = nextLoss;
+        this.sampleText = this.generate(this.config.sampleLength);
+      }
+      return;
+    }
+    if (key === 'lrPolicy') {
+      if (value !== 'fixed' && value !== 'bandit') {
+        throw new Error(`Invalid trainer lrPolicy "${String(value)}"`);
+      }
+      if (value !== this.lrPolicy) {
+        this.lrPolicy = value;
+        this.resetBanditState();
+      }
+      return;
+    }
+    throw new Error(`Unknown trainer hyperparameter "${key}"`);
   }
 
   /**
@@ -204,6 +335,60 @@ export class Trainer implements AlgorithmEngine<TrainingSnapshot, NetworkTopolog
     for (const key of expectedKeys) destinations[key].set(weights[key]);
   }
 
+  /**
+   * Serializes internal step & optimizer moment buffers so multi-trainer bridges
+   * (e.g. `BaselineOptimizerBridge`) can resume deterministically from checkpoints.
+   */
+  getOptimizerState(): Record<string, Float32Array> {
+    const out: Record<string, Float32Array> = {
+      optMeta: new Float32Array([this.stepCount, this.optStep, this.lastLoss, this.smoothed]),
+    };
+    const paramNames = ['C', 'W1', 'b1', 'W2', 'b2'] as const;
+    if (this.optimizer === 'momentum') {
+      for (const p of paramNames) out[`vel.${p}`] = this.optBuffers[p].vel.slice();
+    } else if (this.optimizer === 'rmsprop') {
+      for (const p of paramNames) out[`sq.${p}`] = this.optBuffers[p].sq.slice();
+    } else if (this.optimizer === 'adam') {
+      for (const p of paramNames) {
+        out[`m.${p}`] = this.optBuffers[p].m.slice();
+        out[`v.${p}`] = this.optBuffers[p].v.slice();
+      }
+    }
+    return out;
+  }
+
+  /** Restores internal step & optimizer moment buffers captured by `getOptimizerState()`. */
+  loadOptimizerState(state: Readonly<Record<string, Float32Array>>): void {
+    const meta = state.optMeta;
+    if (!(meta instanceof Float32Array) || meta.length !== 4) {
+      throw new Error('Optimizer state "optMeta" must be a Float32Array of length 4');
+    }
+    this.resetOptimizerBuffers();
+    this.stepCount = Math.max(0, Math.round(meta[0]));
+    this.optStep = Math.max(0, Math.round(meta[1]));
+    this.lastLoss = meta[2];
+    this.smoothed = meta[3];
+
+    const paramNames = ['C', 'W1', 'b1', 'W2', 'b2'] as const;
+    const copyInto = (key: string, dst: Float32Array): void => {
+      const src = state[key];
+      if (!(src instanceof Float32Array) || src.length !== dst.length) {
+        throw new Error(`Optimizer state "${key}" must be a Float32Array of length ${dst.length}`);
+      }
+      dst.set(src);
+    };
+    if (this.optimizer === 'momentum') {
+      for (const p of paramNames) copyInto(`vel.${p}`, this.optBuffers[p].vel);
+    } else if (this.optimizer === 'rmsprop') {
+      for (const p of paramNames) copyInto(`sq.${p}`, this.optBuffers[p].sq);
+    } else if (this.optimizer === 'adam') {
+      for (const p of paramNames) {
+        copyInto(`m.${p}`, this.optBuffers[p].m);
+        copyInto(`v.${p}`, this.optBuffers[p].v);
+      }
+    }
+  }
+
   /** Atomically restores weights, step, loss, learning rate, and optional probe context. */
   restoreCheckpoint(checkpoint: TrainerCheckpointState): void {
     if (!Number.isInteger(checkpoint.step) || checkpoint.step < 0) {
@@ -221,8 +406,11 @@ export class Trainer implements AlgorithmEngine<TrainingSnapshot, NetworkTopolog
     this.lastLoss = checkpoint.loss;
     this.smoothed = checkpoint.loss;
     this.learningRate = checkpoint.learningRate;
+    this.lastEffectiveLr = checkpoint.learningRate;
     this.lastTableBefore = null;
     this.lastTableDelta = null;
+    this.resetOptimizerBuffers();
+    this.resetBanditState();
 
     if (
       typeof checkpoint.context === 'string' &&
@@ -230,8 +418,14 @@ export class Trainer implements AlgorithmEngine<TrainingSnapshot, NetworkTopolog
     ) {
       try {
         this.probeContext = this.vocab.encode(checkpoint.context);
-        const idx = this.config.corpus.indexOf(checkpoint.context);
+        const idx = this.activeCorpus.indexOf(checkpoint.context);
         this.probePosition = idx >= 0 ? idx + this.config.contextSize : -1;
+        if (this.probePosition >= 0) {
+          this.streamCursor =
+            this.probePosition + 1 < this.data.length
+              ? this.probePosition + 1
+              : this.config.contextSize;
+        }
       } catch {
         // Keep existing probeContext if external checkpoint context uses unfamiliar tokens.
       }
@@ -240,28 +434,79 @@ export class Trainer implements AlgorithmEngine<TrainingSnapshot, NetworkTopolog
     this.sampleText = this.generate(this.config.sampleLength);
   }
 
-  /** Runs one minibatch SGD update and returns its loss. */
-  trainStep(): number {
+  /** Draws one deterministic minibatch: probe item (b=0) streams sequentially; b=1..B-1 are IID random. */
+  sampleBatch(): { contexts: Int32Array; targets: Int32Array; probePosition: number } {
     const { contextSize: N, batchSize: B } = this.config;
     const contexts = new Int32Array(B * N);
     const targets = new Int32Array(B);
+    let probePosition = 0;
     for (let b = 0; b < B; b++) {
-      const t = this.rng.int(this.data.length);
-      if (b === 0) this.probePosition = t;
+      let t: number;
+      if (b === 0) {
+        t = this.streamCursor;
+        probePosition = t;
+        this.streamCursor =
+          this.streamCursor + 1 < this.data.length ? this.streamCursor + 1 : N;
+      } else {
+        t = this.rng.int(this.data.length);
+      }
       this.fillExample(t, contexts, b * N);
       targets[b] = this.data[t];
     }
+    return { contexts, targets, probePosition };
+  }
+
+  /** Runs one minibatch update and returns its loss. */
+  trainStep(): number {
+    const { contexts, targets, probePosition } = this.sampleBatch();
+    return this.trainStepOnBatch(contexts, targets, this.config.batchSize, probePosition);
+  }
+
+  /** Executes one update step on an explicit minibatch (enables lockstep multi-trainer races). */
+  trainStepOnBatch(
+    contexts: Int32Array,
+    targets: Int32Array,
+    batch: number,
+    probePosition = -1,
+  ): number {
+    const N = this.config.contextSize;
+    this.probePosition = probePosition;
     this.probeContext = contexts.slice(0, N);
     this.probeTarget = targets[0];
 
+    let armIndex = 2;
+    let effectiveLr = this.learningRate;
+    if (this.lrPolicy === 'bandit') {
+      armIndex = this.selectBanditArm();
+      effectiveLr = this.learningRate * BANDIT_LR_MULTIPLIERS[armIndex];
+    }
+
     const tableBefore = this.model.C.slice();
-    const loss = this.model.trainStep(contexts, targets, B, this.learningRate);
+    let loss: number;
+    if (this.optimizer === 'sgd') {
+      loss = this.model.trainStep(contexts, targets, batch, effectiveLr);
+    } else {
+      const cache = this.model.forward(contexts, batch);
+      loss = this.model.loss(cache, targets);
+      const grads = this.model.gradients(cache, contexts, targets);
+      this.applyOptimizerUpdate(grads, effectiveLr);
+    }
+
+    if (this.lrPolicy === 'bandit') {
+      const reward = Math.max(-1, Math.min(1, this.smoothed - loss));
+      this.banditPulls[armIndex]++;
+      this.banditRewardSum[armIndex] += reward;
+      this.banditTotalPulls++;
+      this.lastBanditArm = armIndex;
+    }
+
     const tableDelta = new Float32Array(tableBefore.length);
     for (let i = 0; i < tableBefore.length; i++) {
       tableDelta[i] = this.model.C[i] - tableBefore[i];
     }
     this.lastTableBefore = tableBefore;
     this.lastTableDelta = tableDelta;
+    this.lastEffectiveLr = effectiveLr;
     this.lastLoss = loss;
     this.smoothed = this.stepCount === 0 ? loss : this.smoothed + LOSS_EMA * (loss - this.smoothed);
     this.stepCount++;
@@ -269,6 +514,10 @@ export class Trainer implements AlgorithmEngine<TrainingSnapshot, NetworkTopolog
       this.sampleText = this.generate(this.config.sampleLength);
     }
     return loss;
+  }
+
+  get activeBanditMultiplier(): number {
+    return this.lrPolicy === 'bandit' ? BANDIT_LR_MULTIPLIERS[this.lastBanditArm] : 1;
   }
 
   /** Packages the current model state as telemetry (allocates copies). */
@@ -315,7 +564,7 @@ export class Trainer implements AlgorithmEngine<TrainingSnapshot, NetworkTopolog
       step: this.stepCount,
       loss: this.lastLoss,
       smoothedLoss: this.smoothed,
-      learningRate: this.learningRate,
+      learningRate: this.lastEffectiveLr,
       batchSize: this.config.batchSize,
       layers,
       weights,
@@ -340,6 +589,9 @@ export class Trainer implements AlgorithmEngine<TrainingSnapshot, NetworkTopolog
         snippet,
         snippetContextStart,
         snippetContextLength,
+        corpusText: this.activeCorpus,
+        corpusPosition: this.probePosition,
+        corpusLabel: this.corpusLabel,
       },
       layerMath: {
         hiddenPreAct: cache.hPre,
@@ -367,7 +619,8 @@ export class Trainer implements AlgorithmEngine<TrainingSnapshot, NetworkTopolog
     }
     const beforeLen = 7;
     const afterLen = 7;
-    const { corpus, contextSize } = this.config;
+    const corpus = this.activeCorpus;
+    const { contextSize } = this.config;
     const ctxStart = Math.max(0, this.probePosition - contextSize);
     const ctxEnd = this.probePosition;
     const beforeStart = Math.max(0, ctxStart - beforeLen);
@@ -442,6 +695,99 @@ export class Trainer implements AlgorithmEngine<TrainingSnapshot, NetworkTopolog
       dst[offset + n] = src >= 0 ? this.data[src] : this.padToken;
     }
   }
+
+  private resetOptimizerBuffers(): void {
+    this.optStep = 0;
+    for (const buf of Object.values(this.optBuffers)) {
+      buf.vel.fill(0);
+      buf.sq.fill(0);
+      buf.m.fill(0);
+      buf.v.fill(0);
+    }
+  }
+
+  private resetBanditState(): void {
+    this.banditPulls.fill(0);
+    this.banditRewardSum.fill(0);
+    this.banditTotalPulls = 0;
+    this.lastBanditArm = 2;
+  }
+
+  private selectBanditArm(): number {
+    for (let a = 0; a < BANDIT_LR_MULTIPLIERS.length; a++) {
+      if (this.banditPulls[a] === 0) return a;
+    }
+    let bestArm = 0;
+    let bestUcb = -Infinity;
+    const logTotal = Math.log(this.banditTotalPulls + 1);
+    for (let a = 0; a < BANDIT_LR_MULTIPLIERS.length; a++) {
+      const pulls = this.banditPulls[a];
+      const mean = this.banditRewardSum[a] / pulls;
+      const ucb = mean + 0.35 * Math.sqrt(logTotal / pulls);
+      if (ucb > bestUcb) {
+        bestUcb = ucb;
+        bestArm = a;
+      }
+    }
+    return bestArm;
+  }
+
+  private applyOptimizerUpdate(
+    grads: ReturnType<CharModel['gradients']>,
+    lr: number,
+  ): void {
+    const pairs: readonly [Float32Array, Float32Array, OptimizerTensorBuffers][] = [
+      [this.model.C, grads.dC, this.optBuffers.C],
+      [this.model.W1, grads.dW1, this.optBuffers.W1],
+      [this.model.b1, grads.db1, this.optBuffers.b1],
+      [this.model.W2, grads.dW2, this.optBuffers.W2],
+      [this.model.b2, grads.db2, this.optBuffers.b2],
+    ];
+    if (this.optimizer === 'momentum') {
+      for (const [param, grad, buf] of pairs) {
+        for (let i = 0; i < param.length; i++) {
+          buf.vel[i] = 0.9 * buf.vel[i] + grad[i];
+          param[i] -= lr * buf.vel[i];
+        }
+      }
+      return;
+    }
+    if (this.optimizer === 'rmsprop') {
+      const adaptLr = lr * 0.08;
+      for (const [param, grad, buf] of pairs) {
+        for (let i = 0; i < param.length; i++) {
+          const g = grad[i];
+          buf.sq[i] = 0.99 * buf.sq[i] + 0.01 * g * g;
+          param[i] -= (adaptLr * g) / (Math.sqrt(buf.sq[i]) + 1e-8);
+        }
+      }
+      return;
+    }
+    // Adam
+    this.optStep++;
+    const adaptLr = lr * 0.1;
+    const b1Corr = 1 - 0.9 ** this.optStep;
+    const b2Corr = 1 - 0.999 ** this.optStep;
+    for (const [param, grad, buf] of pairs) {
+      for (let i = 0; i < param.length; i++) {
+        const g = grad[i];
+        buf.m[i] = 0.9 * buf.m[i] + 0.1 * g;
+        buf.v[i] = 0.999 * buf.v[i] + 0.001 * g * g;
+        const mHat = buf.m[i] / b1Corr;
+        const vHat = buf.v[i] / b2Corr;
+        param[i] -= (adaptLr * mHat) / (Math.sqrt(vHat) + 1e-8);
+      }
+    }
+  }
+}
+
+function allocBuffers(length: number): OptimizerTensorBuffers {
+  return {
+    vel: new Float32Array(length),
+    sq: new Float32Array(length),
+    m: new Float32Array(length),
+    v: new Float32Array(length),
+  };
 }
 
 function arraysEqual(a: Int32Array, b: Int32Array): boolean {

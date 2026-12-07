@@ -63,4 +63,38 @@ describe('ClusteringEngine', () => {
     expect(restored.getWeights()).toEqual(source.getWeights());
     expect(() => restored.setHyperparameter('regularization', 0)).toThrow();
   });
+
+  it('supports clustered origin init, oriented covariance ellipsoids, trails, confidences, and mode switches', () => {
+    const gmm = new ClusteringEngine({
+      seed: 19,
+      algorithm: 'gmm',
+      initMode: 'clustered',
+      sampleCount: 90,
+      clusterCount: 3,
+    });
+    const snap0 = gmm.snapshot();
+    expect(snap0.converged).toBe(false);
+    expect(snap0.assignmentConfidences).toHaveLength(90);
+    expect(snap0.centroidTrails).toHaveLength(3);
+    expect(snap0.centroidTrails![0]).toHaveLength(3);
+    // Clustered centroids start near origin (radius ~0.45)
+    for (let c = 0; c < 3; c++) {
+      expect(Math.hypot(snap0.centroids![c * 3], snap0.centroids![c * 3 + 2])).toBeLessThan(0.8);
+    }
+
+    for (let i = 0; i < 40; i++) gmm.trainStep();
+    const snapEnd = gmm.snapshot();
+    expect(snapEnd.converged).toBe(true);
+    expect(snapEnd.centroidTrails![0].length).toBeGreaterThan(3);
+    for (const ell of snapEnd.ellipsoids!) {
+      expect(typeof ell.rotationY).toBe('number');
+      expect(Number.isFinite(ell.rotationY!)).toBe(true);
+    }
+
+    gmm.setHyperparameter('initMode', 'kmeans++');
+    expect(gmm.step).toBe(0);
+    gmm.setHyperparameter('algorithm', 'kmeans');
+    expect(gmm.step).toBe(0);
+    expect(gmm.snapshot().ellipsoids).toBeUndefined();
+  });
 });

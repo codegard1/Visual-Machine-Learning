@@ -4,14 +4,16 @@ import type {
   HyperparameterValue,
   PointCloudPayload,
 } from '../../telemetry/types';
-import type { AlgorithmEngine, AlgorithmWeights } from '../engine';
+import type { AlgorithmEngine, AlgorithmWeights, BaselinePointCloudConsumer } from '../engine';
 import { Rng } from '../rng';
 
 export type ClusteringAlgorithm = 'kmeans' | 'gmm';
+export type ClusteringInitMode = 'clustered' | 'kmeans++';
 
 export interface ClusteringEngineConfig {
   readonly seed: number;
   readonly algorithm: ClusteringAlgorithm;
+  readonly initMode: ClusteringInitMode;
   readonly clusterCount: number;
   readonly sampleCount: number;
   readonly regularization: number;
@@ -20,6 +22,7 @@ export interface ClusteringEngineConfig {
 export const DEFAULT_CLUSTERING_CONFIG: ClusteringEngineConfig = {
   seed: 2718,
   algorithm: 'kmeans',
+  initMode: 'clustered',
   clusterCount: 3,
   sampleCount: 120,
   regularization: 1e-4,
@@ -31,6 +34,7 @@ export interface ClusteringSnapshot extends PointCloudPayload {
   readonly clusterSizes: Int32Array;
   readonly responsibilityEntropy: number;
   readonly responsibilities: Float32Array;
+  readonly converged: boolean;
 }
 
 export const CLUSTERING_DESCRIPTOR: AlgorithmDescriptor = {
@@ -39,9 +43,29 @@ export const CLUSTERING_DESCRIPTOR: AlgorithmDescriptor = {
   shortName: 'K-Means / GMM',
   wave: 1,
   category: 'clustering',
-  description: 'K-means++ with Lloyd updates or Gaussian EM with covariance ellipsoids.',
+  description: 'K-means++ / origin-bunched Lloyd updates or Gaussian EM with oriented covariance ellipsoids.',
   supportedViews: ['point-cloud'],
   hyperparameters: [
+    {
+      kind: 'select',
+      key: 'algorithm',
+      label: 'Algorithm',
+      options: [
+        { value: 'gmm', label: 'GMM (EM)' },
+        { value: 'kmeans', label: 'K-Means (Lloyd)' },
+      ],
+      defaultValue: 'gmm',
+    },
+    {
+      kind: 'select',
+      key: 'initMode',
+      label: 'Initialization',
+      options: [
+        { value: 'clustered', label: 'Clustered (Origin)' },
+        { value: 'kmeans++', label: 'K-Means++' },
+      ],
+      defaultValue: 'clustered',
+    },
     {
       kind: 'number',
       key: 'regularization',
@@ -53,24 +77,37 @@ export const CLUSTERING_DESCRIPTOR: AlgorithmDescriptor = {
       logScale: true,
     },
   ],
-  defaultHyperparams: { regularization: DEFAULT_CLUSTERING_CONFIG.regularization },
+  defaultHyperparams: {
+    algorithm: 'gmm',
+    initMode: 'clustered',
+    regularization: DEFAULT_CLUSTERING_CONFIG.regularization,
+  },
 };
 
+const TRAIL_POINT_LIMIT = 64;
+
 /**
- * Deterministic two-dimensional clustering engine. GMM mode uses the same
- * seeded blobs and full 2x2 covariance matrices, regularized on each M-step.
+ * Deterministic two-dimensional clustering engine. Generates anisotropic tilted
+ * blobs and tracks centroid trajectories, soft confidences, and oriented
+ * covariance ellipses as Lloyd or EM steps unfold.
  */
 export class ClusteringEngine
-  implements AlgorithmEngine<ClusteringSnapshot, AlgorithmDescriptor>
+  implements AlgorithmEngine<ClusteringSnapshot, AlgorithmDescriptor>, BaselinePointCloudConsumer
 {
   readonly #config: ClusteringEngineConfig;
-  readonly #points: Float32Array;
+  #sampleCount: number;
+  #points: Float32Array;
   readonly #centroids: Float32Array;
   readonly #covariances: Float32Array;
   readonly #mixtures: Float32Array;
-  readonly #assignments: Int32Array;
+  #assignments: Int32Array;
+  #externalTokenLabels: readonly string[] | undefined;
+  #algorithm: ClusteringAlgorithm;
+  #initMode: ClusteringInitMode;
   #regularization: number;
   #step = 0;
+  #lastMaxShift = Number.POSITIVE_INFINITY;
+  #centroidTrails: number[][] = [];
 
   constructor(config: Partial<ClusteringEngineConfig> = {}) {
     this.#config = { ...DEFAULT_CLUSTERING_CONFIG, ...config };
@@ -81,28 +118,71 @@ export class ClusteringEngine
     if (regularization <= 0 || !Number.isFinite(regularization)) {
       throw new Error('regularization must be positive and finite');
     }
+    this.#algorithm = this.#config.algorithm;
+    this.#initMode = this.#config.initMode;
     this.#regularization = regularization;
+    this.#sampleCount = sampleCount;
     this.#points = new Float32Array(sampleCount * 2);
     this.#centroids = new Float32Array(clusterCount * 2);
     this.#covariances = new Float32Array(clusterCount * 4);
     this.#mixtures = new Float32Array(clusterCount);
     this.#assignments = new Int32Array(sampleCount);
-    this.#mixtures.fill(1 / clusterCount);
 
     const rng = new Rng(this.#config.seed);
+    this.generateSyntheticPoints(rng);
+    this.resetInitialization(rng);
+  }
+
+  setExternalCloud(
+    positions3D: Float32Array,
+    labels: Int32Array,
+    tokenLabels?: readonly string[],
+  ): void {
+    if (labels.length < this.#config.clusterCount || positions3D.length < labels.length * 3) {
+      throw new Error(`External cloud requires at least ${this.#config.clusterCount} 3D points`);
+    }
+    this.#sampleCount = labels.length;
+    this.#points = new Float32Array(this.#sampleCount * 2);
+    for (let i = 0; i < this.#sampleCount; i++) {
+      this.#points[i * 2] = positions3D[i * 3];
+      this.#points[i * 2 + 1] = positions3D[i * 3 + 2];
+    }
+    this.#assignments = new Int32Array(this.#sampleCount);
+    this.#externalTokenLabels = tokenLabels ? [...tokenLabels] : undefined;
+  }
+
+  clearExternalCloud(): void {
+    this.#externalTokenLabels = undefined;
+    this.#sampleCount = this.#config.sampleCount;
+    this.#points = new Float32Array(this.#sampleCount * 2);
+    this.#assignments = new Int32Array(this.#sampleCount);
+    const rng = new Rng(this.#config.seed);
+    this.generateSyntheticPoints(rng);
+    this.resetInitialization(rng);
+  }
+
+  private generateSyntheticPoints(rng: Rng): void {
+    const clusterCount = this.#config.clusterCount;
     const centers = new Float32Array(clusterCount * 2);
+    const cosTilt = new Float32Array(clusterCount);
+    const sinTilt = new Float32Array(clusterCount);
     for (let cluster = 0; cluster < clusterCount; cluster++) {
       const angle = (2 * Math.PI * cluster) / clusterCount;
-      centers[cluster * 2] = 2.8 * Math.cos(angle);
-      centers[cluster * 2 + 1] = 2.8 * Math.sin(angle);
+      centers[cluster * 2] = 2.1 * Math.cos(angle);
+      centers[cluster * 2 + 1] = 2.1 * Math.sin(angle);
+      const tilt = angle + Math.PI / 3 + cluster * 0.55;
+      cosTilt[cluster] = Math.cos(tilt);
+      sinTilt[cluster] = Math.sin(tilt);
     }
-    for (let i = 0; i < sampleCount; i++) {
+    for (let i = 0; i < this.#sampleCount; i++) {
       const cluster = i % clusterCount;
-      this.#points[i * 2] = centers[cluster * 2] + rng.gaussian() * 0.48;
-      this.#points[i * 2 + 1] = centers[cluster * 2 + 1] + rng.gaussian() * 0.48;
+      const u = rng.gaussian() * 0.95;
+      const v = rng.gaussian() * 0.34;
+      const dx = u * cosTilt[cluster] - v * sinTilt[cluster];
+      const dz = u * sinTilt[cluster] + v * cosTilt[cluster];
+      this.#points[i * 2] = centers[cluster * 2] + dx;
+      this.#points[i * 2 + 1] = centers[cluster * 2 + 1] + dz;
     }
-    this.initializeKMeansPlusPlus(rng);
-    this.initializeCovariances();
   }
 
   get step(): number {
@@ -110,40 +190,57 @@ export class ClusteringEngine
   }
 
   trainStep(): number {
-    if (this.#config.algorithm === 'kmeans') this.lloydStep();
+    const prevCentroids = this.#centroids.slice();
+    const prevCovariances = this.#covariances.slice();
+
+    if (this.#algorithm === 'kmeans') this.lloydStep();
     else this.emStep();
+
+    let maxShift = 0;
+    for (let i = 0; i < this.#centroids.length; i++) {
+      maxShift = Math.max(maxShift, Math.abs(this.#centroids[i] - prevCentroids[i]));
+    }
+    if (this.#algorithm === 'gmm') {
+      for (let i = 0; i < this.#covariances.length; i++) {
+        maxShift = Math.max(maxShift, Math.abs(this.#covariances[i] - prevCovariances[i]));
+      }
+    }
+    this.#lastMaxShift = maxShift;
     this.#step++;
-    return this.#config.algorithm === 'kmeans' ? -this.inertia() : -this.meanLogLikelihood();
+    this.appendCentroidTrails();
+    return this.#algorithm === 'kmeans' ? -this.inertia() : -this.meanLogLikelihood();
   }
 
   snapshot(): ClusteringSnapshot {
     const responsibilities =
-      this.#config.algorithm === 'gmm'
+      this.#algorithm === 'gmm'
         ? this.expectation().responsibilities
         : this.kmeansResponsibilities();
     const clusterSizes = new Int32Array(this.#config.clusterCount);
+    const assignmentConfidences = new Float32Array(this.#sampleCount);
     let entropy = 0;
-    for (let i = 0; i < this.#config.sampleCount; i++) {
+    for (let i = 0; i < this.#sampleCount; i++) {
       let assignment = 0;
+      let maxResp = responsibilities[i * this.#config.clusterCount];
       for (let c = 1; c < this.#config.clusterCount; c++) {
-        if (
-          responsibilities[i * this.#config.clusterCount + c] >
-          responsibilities[i * this.#config.clusterCount + assignment]
-        ) {
+        const cand = responsibilities[i * this.#config.clusterCount + c];
+        if (cand > maxResp) {
           assignment = c;
+          maxResp = cand;
         }
       }
       this.#assignments[i] = assignment;
+      assignmentConfidences[i] = maxResp;
       clusterSizes[assignment]++;
       for (let c = 0; c < this.#config.clusterCount; c++) {
         const responsibility = responsibilities[i * this.#config.clusterCount + c];
         if (responsibility > 0) entropy -= responsibility * Math.log(responsibility);
       }
     }
-    entropy /= this.#config.sampleCount;
+    entropy /= this.#sampleCount;
 
-    const positions = new Float32Array(this.#config.sampleCount * 3);
-    for (let i = 0; i < this.#config.sampleCount; i++) {
+    const positions = new Float32Array(this.#sampleCount * 3);
+    for (let i = 0; i < this.#sampleCount; i++) {
       positions[i * 3] = this.#points[i * 2];
       positions[i * 3 + 1] = 0;
       positions[i * 3 + 2] = this.#points[i * 2 + 1];
@@ -154,22 +251,26 @@ export class ClusteringEngine
       centroids[c * 3 + 1] = 0;
       centroids[c * 3 + 2] = this.#centroids[c * 2 + 1];
     }
-    const ellipsoids = this.#config.algorithm === 'gmm' ? this.ellipsoids() : undefined;
+    const ellipsoids = this.#algorithm === 'gmm' ? this.ellipsoids() : undefined;
 
     return {
       kind: 'point-cloud',
       step: this.#step,
       positions,
       labels: this.#assignments.slice(),
+      ...(this.#externalTokenLabels ? { pointLabels: [...this.#externalTokenLabels] } : {}),
       centroids,
       assignments: this.#assignments.slice(),
+      assignmentConfidences,
+      centroidTrails: this.#centroidTrails.map((t) => new Float32Array(t)),
       ellipsoids,
       inertia: this.inertia(),
       logLikelihood:
-        this.#config.algorithm === 'gmm' ? this.meanLogLikelihood() : Number.NEGATIVE_INFINITY,
+        this.#algorithm === 'gmm' ? this.meanLogLikelihood() : Number.NEGATIVE_INFINITY,
       clusterSizes,
       responsibilityEntropy: entropy,
       responsibilities,
+      converged: this.#step > 0 && this.#lastMaxShift < 1e-3,
     };
   }
 
@@ -178,10 +279,34 @@ export class ClusteringEngine
   }
 
   getHyperparameters(): Readonly<Record<string, HyperparameterValue>> {
-    return { regularization: this.#regularization };
+    return {
+      algorithm: this.#algorithm,
+      initMode: this.#initMode,
+      regularization: this.#regularization,
+    };
   }
 
   setHyperparameter(key: string, value: HyperparameterValue): void {
+    if (key === 'algorithm') {
+      if (value !== 'kmeans' && value !== 'gmm') {
+        throw new Error(`Invalid clustering algorithm "${String(value)}"`);
+      }
+      if (value !== this.#algorithm) {
+        this.#algorithm = value;
+        this.resetInitialization(new Rng(this.#config.seed ^ 0x517cc1b7));
+      }
+      return;
+    }
+    if (key === 'initMode') {
+      if (value !== 'clustered' && value !== 'kmeans++') {
+        throw new Error(`Invalid clustering initMode "${String(value)}"`);
+      }
+      if (value !== this.#initMode) {
+        this.#initMode = value;
+        this.resetInitialization(new Rng(this.#config.seed ^ 0x517cc1b7));
+      }
+      return;
+    }
     if (
       key !== 'regularization' ||
       typeof value !== 'number' ||
@@ -227,15 +352,56 @@ export class ClusteringEngine
     this.#centroids.set(weights.centroids);
     this.#covariances.set(weights.covariances);
     this.#mixtures.set(weights.mixtures);
+    this.#lastMaxShift = Number.POSITIVE_INFINITY;
+    this.resetTrailsFromCurrent();
+  }
+
+  private resetInitialization(rng: Rng): void {
+    this.#step = 0;
+    this.#lastMaxShift = Number.POSITIVE_INFINITY;
+    this.#mixtures.fill(1 / this.#config.clusterCount);
+    if (this.#initMode === 'kmeans++') this.initializeKMeansPlusPlus(rng);
+    else this.initializeClustered(rng);
+    this.initializeCovariances();
+    this.resetTrailsFromCurrent();
+  }
+
+  private resetTrailsFromCurrent(): void {
+    this.#centroidTrails = Array.from({ length: this.#config.clusterCount }, (_, c) => [
+      this.#centroids[c * 2],
+      0,
+      this.#centroids[c * 2 + 1],
+    ]);
+  }
+
+  private appendCentroidTrails(): void {
+    for (let c = 0; c < this.#config.clusterCount; c++) {
+      const trail = this.#centroidTrails[c];
+      if (!trail) continue;
+      trail.push(this.#centroids[c * 2], 0, this.#centroids[c * 2 + 1]);
+      if (trail.length > TRAIL_POINT_LIMIT * 3) {
+        trail.splice(0, trail.length - TRAIL_POINT_LIMIT * 3);
+      }
+    }
+  }
+
+  private initializeClustered(rng: Rng): void {
+    const baseAngle = rng.next() * Math.PI * 2;
+    const radius = 0.45;
+    for (let c = 0; c < this.#config.clusterCount; c++) {
+      const angle = baseAngle + (2 * Math.PI * c) / this.#config.clusterCount + rng.gaussian() * 0.12;
+      this.#centroids[c * 2] = radius * Math.cos(angle);
+      this.#centroids[c * 2 + 1] = radius * Math.sin(angle);
+    }
   }
 
   private initializeKMeansPlusPlus(rng: Rng): void {
-    const first = rng.int(this.#config.sampleCount) * 2;
+    const first = rng.int(this.#sampleCount) * 2;
     this.#centroids.set(this.#points.subarray(first, first + 2), 0);
     for (let c = 1; c < this.#config.clusterCount; c++) {
-      const distances = new Float32Array(this.#config.sampleCount);
+      const distances = new Float32Array(this.#sampleCount);
       let total = 0;
-      for (let i = 0; i < this.#config.sampleCount; i++) {
+      for (let i = 0; i < this.#sampleCount; i++) {
         let nearest = Infinity;
         for (let prior = 0; prior < c; prior++) {
           nearest = Math.min(
@@ -257,12 +423,13 @@ export class ClusteringEngine
   }
 
   private initializeCovariances(): void {
+    const variance = this.#initMode === 'clustered' ? 2.2 : 1;
     for (let c = 0; c < this.#config.clusterCount; c++) {
       const offset = c * 4;
-      this.#covariances[offset] = 1 + this.#regularization;
+      this.#covariances[offset] = variance + this.#regularization;
       this.#covariances[offset + 1] = 0;
       this.#covariances[offset + 2] = 0;
-      this.#covariances[offset + 3] = 1 + this.#regularization;
+      this.#covariances[offset + 3] = variance + this.#regularization;
     }
   }
 
@@ -270,7 +437,7 @@ export class ClusteringEngine
     const responsibilities = this.kmeansResponsibilities();
     const sums = new Float32Array(this.#config.clusterCount * 2);
     const counts = new Int32Array(this.#config.clusterCount);
-    for (let i = 0; i < this.#config.sampleCount; i++) {
+    for (let i = 0; i < this.#sampleCount; i++) {
       const assignment = argmax(responsibilities, i * this.#config.clusterCount, this.#config.clusterCount);
       counts[assignment]++;
       sums[assignment * 2] += this.#points[i * 2];
@@ -285,9 +452,9 @@ export class ClusteringEngine
 
   private kmeansResponsibilities(): Float32Array {
     const responsibilities = new Float32Array(
-      this.#config.sampleCount * this.#config.clusterCount,
+      this.#sampleCount * this.#config.clusterCount,
     );
-    for (let i = 0; i < this.#config.sampleCount; i++) {
+    for (let i = 0; i < this.#sampleCount; i++) {
       let best = 0;
       let distance = Infinity;
       for (let c = 0; c < this.#config.clusterCount; c++) {
@@ -308,7 +475,7 @@ export class ClusteringEngine
     for (let c = 0; c < this.#config.clusterCount; c++) {
       let sumX = 0;
       let sumY = 0;
-      for (let i = 0; i < this.#config.sampleCount; i++) {
+      for (let i = 0; i < this.#sampleCount; i++) {
         const responsibility = responsibilities[i * this.#config.clusterCount + c];
         counts[c] += responsibility;
         sumX += responsibility * this.#points[i * 2];
@@ -317,12 +484,12 @@ export class ClusteringEngine
       counts[c] = Math.max(counts[c], Number.EPSILON);
       this.#centroids[c * 2] = sumX / counts[c];
       this.#centroids[c * 2 + 1] = sumY / counts[c];
-      this.#mixtures[c] = Math.max(counts[c] / this.#config.sampleCount, Number.EPSILON);
+      this.#mixtures[c] = Math.max(counts[c] / this.#sampleCount, Number.EPSILON);
 
       let xx = 0;
       let xy = 0;
       let yy = 0;
-      for (let i = 0; i < this.#config.sampleCount; i++) {
+      for (let i = 0; i < this.#sampleCount; i++) {
         const responsibility = responsibilities[i * this.#config.clusterCount + c];
         const dx = this.#points[i * 2] - this.#centroids[c * 2];
         const dy = this.#points[i * 2 + 1] - this.#centroids[c * 2 + 1];
@@ -345,10 +512,10 @@ export class ClusteringEngine
 
   private expectation(): { responsibilities: Float32Array; logLikelihood: number } {
     const responsibilities = new Float32Array(
-      this.#config.sampleCount * this.#config.clusterCount,
+      this.#sampleCount * this.#config.clusterCount,
     );
     let logLikelihood = 0;
-    for (let i = 0; i < this.#config.sampleCount; i++) {
+    for (let i = 0; i < this.#sampleCount; i++) {
       let max = -Infinity;
       for (let c = 0; c < this.#config.clusterCount; c++) {
         const log = Math.log(this.#mixtures[c]) + this.logGaussian(i, c);
@@ -386,7 +553,7 @@ export class ClusteringEngine
 
   private inertia(): number {
     let inertia = 0;
-    for (let i = 0; i < this.#config.sampleCount; i++) {
+    for (let i = 0; i < this.#sampleCount; i++) {
       let nearest = Infinity;
       for (let c = 0; c < this.#config.clusterCount; c++) {
         nearest = Math.min(
@@ -400,7 +567,7 @@ export class ClusteringEngine
   }
 
   private meanLogLikelihood(): number {
-    return this.expectation().logLikelihood / this.#config.sampleCount;
+    return this.expectation().logLikelihood / this.#sampleCount;
   }
 
   private ellipsoids(): EllipsoidDescriptor[] {
@@ -411,6 +578,7 @@ export class ClusteringEngine
       const xy = this.#covariances[offset + 1];
       const yy = this.#covariances[offset + 3];
       const discriminant = Math.sqrt((xx - yy) ** 2 + 4 * xy * xy);
+      const rotationY = 0.5 * Math.atan2(2 * xy, xx - yy);
       return {
         center: [
           this.#centroids[cluster * 2],
@@ -423,6 +591,7 @@ export class ClusteringEngine
           Math.sqrt(Math.max((xx + yy - discriminant) / 2, 0)) * 2,
         ],
         colorKey: colors[cluster % colors.length],
+        rotationY,
       };
     });
   }

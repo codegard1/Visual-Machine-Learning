@@ -63,4 +63,29 @@ describe('LogisticEngine', () => {
       expect(() => engine.setHyperparameter('threshold', bad)).toThrow(/threshold/);
     }
   });
+
+  it('starts from adversarial weights, emits decision planes and grids, and switches mode/dataset', () => {
+    const multi = new LogisticEngine({ seed: 5, sampleCount: 90, learningRate: 0.3 });
+    const snap0 = multi.snapshot();
+    expect(snap0.accuracy).toBeLessThan(0.6);
+    expect(snap0.decisionPlanes).toHaveLength(3);
+    expect(snap0.decisionGrid).toBeDefined();
+    expect(snap0.decisionGrid!.classes.length).toBe(snap0.decisionGrid!.width * snap0.decisionGrid!.depth);
+
+    for (let i = 0; i < 180; i++) multi.trainStep();
+    const learnedMulti = multi.snapshot();
+    expect(learnedMulti.accuracy).toBeGreaterThan(0.98);
+
+    multi.setHyperparameter('mode', 'binary');
+    expect(multi.step).toBe(0);
+    const bin0 = multi.snapshot();
+    expect(bin0.planeNormal).toBeDefined();
+    const offsetAtHalf = bin0.planeOffset!;
+    multi.setHyperparameter('threshold', 0.8);
+    expect(multi.snapshot().planeOffset).not.toBeCloseTo(offsetAtHalf, 4);
+
+    multi.setHyperparameter('dataset', 'moons');
+    expect(multi.step).toBe(0);
+    expect(multi.getHyperparameters().dataset).toBe('moons');
+  });
 });
