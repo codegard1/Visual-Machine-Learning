@@ -199,6 +199,18 @@ export class BaselineProbeBridge {
     this.pushCurrentCloud(consumer);
   }
 
+  /** Resets/replays the baseline `char-mlp` trainer to `targetStep` and pushes its cloud. */
+  syncToStep(targetStep: number, consumer: BaselinePointCloudConsumer): void {
+    const goal = Math.max(0, Math.round(targetStep));
+    if (goal < this.#trainer.step) {
+      this.reset(this.#seed);
+    }
+    while (this.#trainer.step < goal) {
+      this.#trainer.trainStep();
+    }
+    this.pushCurrentCloud(consumer);
+  }
+
   getStatus(): BaselineProbeStatus {
     const snap = this.#trainer.snapshot();
     return {
@@ -263,11 +275,27 @@ export class LinkedProbeEngine<
   }
 
   getWeights(): AlgorithmWeights {
-    return this.inner.getWeights();
+    return {
+      ...this.inner.getWeights(),
+      __bridge_step: new Float32Array([this.bridge.getStatus().step]),
+    };
   }
 
   loadWeights(weights: AlgorithmWeights): void {
-    this.inner.loadWeights(weights);
+    let bridgeStep = 0;
+    const innerWeights: Record<string, Float32Array> = {};
+    for (const [key, value] of Object.entries(weights)) {
+      if (key === '__bridge_step') {
+        if (!(value instanceof Float32Array) || value.length !== 1 || !Number.isFinite(value[0])) {
+          throw new Error('Weight "__bridge_step" must be a finite Float32Array of length 1');
+        }
+        bridgeStep = Math.max(0, Math.round(value[0]));
+      } else {
+        innerWeights[key] = value;
+      }
+    }
+    this.bridge.syncToStep(bridgeStep, this.inner);
+    this.inner.loadWeights(innerWeights);
   }
 }
 
@@ -303,6 +331,14 @@ const SURFACE_RANGE = 2.5;
 const SUBSPACE_SCALE = 2.8;
 const PROBE_BATCH_SIZE = 16;
 
+const BASELINE_OPTIMIZER_DESCRIPTOR: AlgorithmDescriptor = {
+  ...OPTIMIZER_DESCRIPTOR,
+  hyperparameters: OPTIMIZER_DESCRIPTOR.hyperparameters.filter((h) => h.key !== 'surface'),
+  defaultHyperparams: {
+    learningRate: DEFAULT_TRAINER_CONFIG.learningRate,
+  },
+};
+
 /**
  * Races 4 live `char-mlp` `Trainer`s (SGD, Momentum, RMSProp, Adam) on identical
  * minibatches and projects their parameter trajectories onto a filter-normalized
@@ -312,7 +348,7 @@ export class BaselineOptimizerBridge
   implements AlgorithmEngine<OptimizerSnapshot, AlgorithmDescriptor>
 {
   readonly #seed: number;
-  readonly #batchSampler: Trainer;
+  #batchSampler: Trainer;
   readonly #theta0: Float32Array;
   readonly #dir1: Float32Array;
   readonly #dir2: Float32Array;
@@ -461,7 +497,7 @@ export class BaselineOptimizerBridge
   }
 
   topology(): AlgorithmDescriptor {
-    return OPTIMIZER_DESCRIPTOR;
+    return BASELINE_OPTIMIZER_DESCRIPTOR;
   }
 
   getHyperparameters(): Readonly<Record<string, HyperparameterValue>> {
@@ -469,7 +505,6 @@ export class BaselineOptimizerBridge
   }
 
   setHyperparameter(key: string, value: HyperparameterValue): void {
-    if (key === 'surface') return;
     if (key !== 'learningRate' || typeof value !== 'number' || !Number.isFinite(value) || value <= 0) {
       throw new Error(`Invalid baseline optimizer hyperparameter "${key}"`);
     }
@@ -486,6 +521,10 @@ export class BaselineOptimizerBridge
       for (const [k, arr] of Object.entries(w)) {
         out[`${race.kind}.${k}`] = arr;
       }
+      const optState = race.trainer.getOptimizerState();
+      for (const [k, arr] of Object.entries(optState)) {
+        out[`${race.kind}.state.${k}`] = arr;
+      }
     }
     return out;
   }
@@ -495,6 +534,9 @@ export class BaselineOptimizerBridge
     for (const race of this.#races) {
       for (const k of ['C', 'W1', 'b1', 'W2', 'b2']) {
         expectedKeys.push(`${race.kind}.${k}`);
+      }
+      for (const k of Object.keys(race.trainer.getOptimizerState())) {
+        expectedKeys.push(`${race.kind}.state.${k}`);
       }
     }
     const providedKeys = Object.keys(weights);
@@ -508,7 +550,14 @@ export class BaselineOptimizerBridge
       throw new Error('Weight "step" must be a Float32Array of length 1');
     }
 
-    this.#step = weights.step[0];
+    this.#step = Math.max(0, Math.round(weights.step[0]));
+    // Replay the deterministic batch sampler (1 initial probeBatch + this.#step training steps)
+    // so subsequent steps draw identical minibatches.
+    this.#batchSampler = new Trainer({ seed: this.#seed ^ 0x2c1b3c6d });
+    for (let s = 0; s <= this.#step; s++) {
+      this.#batchSampler.sampleBatch();
+    }
+
     const scratch = new Float32Array(this.#theta0.length);
     for (const race of this.#races) {
       race.trainer.loadWeights({
@@ -518,6 +567,12 @@ export class BaselineOptimizerBridge
         W2: weights[`${race.kind}.W2`],
         b2: weights[`${race.kind}.b2`],
       });
+      const optState: Record<string, Float32Array> = {};
+      const statePrefix = `${race.kind}.state.`;
+      for (const k of Object.keys(race.trainer.getOptimizerState())) {
+        optState[k] = weights[`${statePrefix}${k}`];
+      }
+      race.trainer.loadOptimizerState(optState);
       flattenInto(race.trainer, scratch);
       let a = 0;
       let b = 0;
@@ -528,6 +583,7 @@ export class BaselineOptimizerBridge
       }
       race.alpha = clamp(a / SUBSPACE_SCALE, -2.8, 2.8);
       race.beta = clamp(b / SUBSPACE_SCALE, -2.8, 2.8);
+      race.loss = race.trainer.loss;
     }
   }
 }

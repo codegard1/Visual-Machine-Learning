@@ -737,8 +737,12 @@ export class WorkstationController {
     engine: AlgorithmEngine<unknown, unknown> | null = this.activeEngine ?? this.simulation?.currentEngine ?? null,
   ): void {
     if (!engine) return;
+    const specs =
+      engine instanceof BaselineOptimizerBridge
+        ? engine.topology().hyperparameters
+        : this.activeEntry.descriptor.hyperparameters;
     this.hyperparams.render({
-      specs: this.activeEntry.descriptor.hyperparameters,
+      specs,
       values: engine.getHyperparameters(),
     });
   }

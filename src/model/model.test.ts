@@ -85,9 +85,14 @@ describe('Trainer', () => {
     }
 
     const linear = new Trainer({ seed: 5, activation: 'linear' });
+    for (let i = 0; i < 15; i++) linear.trainStep();
+    const beforeActSnap = linear.snapshot();
     expect(linear.topology().layers[1].label).toMatch(/^LINEAR /);
     linear.setHyperparameter('activation', 'relu');
+    const afterActSnap = linear.snapshot();
     expect(linear.topology().layers[1].label).toMatch(/^RELU /);
+    expect(afterActSnap.loss).not.toBeCloseTo(beforeActSnap.loss, 5);
+    expect(afterActSnap.smoothedLoss).toBeCloseTo(afterActSnap.loss, 6);
     linear.setHyperparameter('optimizer', 'adam');
     linear.setHyperparameter('lrPolicy', 'bandit');
     expect(linear.getHyperparameters()).toMatchObject({

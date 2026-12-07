@@ -261,8 +261,15 @@ export class Trainer implements AlgorithmEngine<TrainingSnapshot, NetworkTopolog
       if (value !== 'tanh' && value !== 'relu' && value !== 'gelu' && value !== 'linear') {
         throw new Error(`Invalid trainer activation "${String(value)}"`);
       }
-      this.activation = value;
-      this.model.activation = value;
+      if (value !== this.activation) {
+        this.activation = value;
+        this.model.activation = value;
+        const cache = this.model.forward(this.probeContext, 1);
+        const nextLoss = this.model.loss(cache, new Int32Array([this.probeTarget]));
+        this.lastLoss = nextLoss;
+        this.smoothed = nextLoss;
+        this.sampleText = this.generate(this.config.sampleLength);
+      }
       return;
     }
     if (key === 'lrPolicy') {
@@ -326,6 +333,60 @@ export class Trainer implements AlgorithmEngine<TrainingSnapshot, NetworkTopolog
       }
     }
     for (const key of expectedKeys) destinations[key].set(weights[key]);
+  }
+
+  /**
+   * Serializes internal step & optimizer moment buffers so multi-trainer bridges
+   * (e.g. `BaselineOptimizerBridge`) can resume deterministically from checkpoints.
+   */
+  getOptimizerState(): Record<string, Float32Array> {
+    const out: Record<string, Float32Array> = {
+      optMeta: new Float32Array([this.stepCount, this.optStep, this.lastLoss, this.smoothed]),
+    };
+    const paramNames = ['C', 'W1', 'b1', 'W2', 'b2'] as const;
+    if (this.optimizer === 'momentum') {
+      for (const p of paramNames) out[`vel.${p}`] = this.optBuffers[p].vel.slice();
+    } else if (this.optimizer === 'rmsprop') {
+      for (const p of paramNames) out[`sq.${p}`] = this.optBuffers[p].sq.slice();
+    } else if (this.optimizer === 'adam') {
+      for (const p of paramNames) {
+        out[`m.${p}`] = this.optBuffers[p].m.slice();
+        out[`v.${p}`] = this.optBuffers[p].v.slice();
+      }
+    }
+    return out;
+  }
+
+  /** Restores internal step & optimizer moment buffers captured by `getOptimizerState()`. */
+  loadOptimizerState(state: Readonly<Record<string, Float32Array>>): void {
+    const meta = state.optMeta;
+    if (!(meta instanceof Float32Array) || meta.length !== 4) {
+      throw new Error('Optimizer state "optMeta" must be a Float32Array of length 4');
+    }
+    this.resetOptimizerBuffers();
+    this.stepCount = Math.max(0, Math.round(meta[0]));
+    this.optStep = Math.max(0, Math.round(meta[1]));
+    this.lastLoss = meta[2];
+    this.smoothed = meta[3];
+
+    const paramNames = ['C', 'W1', 'b1', 'W2', 'b2'] as const;
+    const copyInto = (key: string, dst: Float32Array): void => {
+      const src = state[key];
+      if (!(src instanceof Float32Array) || src.length !== dst.length) {
+        throw new Error(`Optimizer state "${key}" must be a Float32Array of length ${dst.length}`);
+      }
+      dst.set(src);
+    };
+    if (this.optimizer === 'momentum') {
+      for (const p of paramNames) copyInto(`vel.${p}`, this.optBuffers[p].vel);
+    } else if (this.optimizer === 'rmsprop') {
+      for (const p of paramNames) copyInto(`sq.${p}`, this.optBuffers[p].sq);
+    } else if (this.optimizer === 'adam') {
+      for (const p of paramNames) {
+        copyInto(`m.${p}`, this.optBuffers[p].m);
+        copyInto(`v.${p}`, this.optBuffers[p].v);
+      }
+    }
   }
 
   /** Atomically restores weights, step, loss, learning rate, and optional probe context. */
