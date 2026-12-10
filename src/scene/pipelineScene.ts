@@ -1,8 +1,11 @@
 import * as THREE from 'three';
+import { AttentionArcView } from './attentionArcView';
 import { disposeObject } from './dispose';
 import { NetworkView } from './networkView';
 import { PALETTE } from './palette';
 import { computeLinearPipelineLayout, type PipelineLayoutSlotInput } from './pipelineLayout';
+import { SoftmaxOutputView } from './softmaxOutputView';
+import { createTextSprite } from './textSprite';
 import type { VisualizationKind } from '../telemetry/types';
 import type {
   FixtureFootprint,
@@ -43,6 +46,12 @@ export class CompositePipelineScene implements VisualizationSceneHandle {
   private readonly slots = new Map<PipelineSlotId, MountedSlot>();
   private readonly railLine: THREE.LineSegments;
   private readonly railPosAttr: THREE.BufferAttribute;
+  private readonly lmBridgeGroup = new THREE.Group();
+  private lmBridgeLines: THREE.LineSegments | null = null;
+  private lmBridgePosAttr: THREE.BufferAttribute | null = null;
+  private lmBridgeColAttr: THREE.BufferAttribute | null = null;
+  private lmBridgeLabel: THREE.Sprite | null = null;
+  private linksVisible = true;
   private currentBounds: PipelineBounds = { minX: -8, maxX: 8, minZ: -5, maxZ: 5, maxY: 6 };
 
   constructor(coreFixture: VisualizationSceneHandle) {
@@ -59,6 +68,8 @@ export class CompositePipelineScene implements VisualizationSceneHandle {
       new THREE.LineBasicMaterial({ color: PALETTE.cyan, transparent: true, opacity: 0.55 }),
     );
     this.root.add(this.railLine);
+    this.lmBridgeGroup.name = 'lm-head-bridge';
+    this.root.add(this.lmBridgeGroup);
 
     this.mountSlot('core', coreFixture, 1.0);
     this.reflow(true);
@@ -130,6 +141,10 @@ export class CompositePipelineScene implements VisualizationSceneHandle {
   }
 
   setOption<K extends keyof ViewOptions>(key: K, value: ViewOptions[K]): void {
+    if (key === 'links') {
+      this.linksVisible = Boolean(value);
+      this.lmBridgeGroup.visible = this.linksVisible;
+    }
     for (const slot of this.slots.values()) {
       slot.fixture.setOption?.(key, value);
     }
@@ -177,6 +192,7 @@ export class CompositePipelineScene implements VisualizationSceneHandle {
     if (moved || footprintsChanged) {
       this.updateRailConnectors();
     }
+    this.updateLmHeadBridge();
   }
 
   dispose(): void {
@@ -185,6 +201,12 @@ export class CompositePipelineScene implements VisualizationSceneHandle {
       slot.mount.removeFromParent();
     }
     this.slots.clear();
+    disposeObject(this.lmBridgeGroup);
+    this.lmBridgeGroup.clear();
+    this.lmBridgeLines = null;
+    this.lmBridgePosAttr = null;
+    this.lmBridgeColAttr = null;
+    this.lmBridgeLabel = null;
     disposeObject(this.railLine);
     this.railLine.removeFromParent();
     this.root.clear();
@@ -311,5 +333,101 @@ export class CompositePipelineScene implements VisualizationSceneHandle {
     }
     this.railPosAttr.needsUpdate = true;
     this.railLine.geometry.setDrawRange(0, seg * 2);
+    this.updateLmHeadBridge();
+  }
+
+  /**
+   * Renders weighted LM-head (`W_lm`) fan-out projection lines from `AttentionArcView`'s
+   * `CONCAT + FFN` collector block directly into every node of the downstream `SoftmaxOutputView`.
+   */
+  private updateLmHeadBridge(): void {
+    const coreSlot = this.slots.get('core');
+    const outSlot = this.slots.get('output');
+    if (
+      !coreSlot ||
+      !outSlot ||
+      !(coreSlot.fixture instanceof AttentionArcView) ||
+      !(outSlot.fixture instanceof SoftmaxOutputView)
+    ) {
+      if (this.lmBridgeLines) {
+        disposeObject(this.lmBridgeGroup);
+        this.lmBridgeGroup.clear();
+        this.lmBridgeLines = null;
+        this.lmBridgePosAttr = null;
+        this.lmBridgeColAttr = null;
+        this.lmBridgeLabel = null;
+      }
+      return;
+    }
+
+    const nodePositions = outSlot.fixture.getLocalNodePositions();
+    const probs = outSlot.fixture.getTargetProbabilities();
+    const nodeCount = Math.floor(nodePositions.length / 3);
+    if (nodeCount === 0) return;
+
+    if (!this.lmBridgeLines || (this.lmBridgePosAttr?.count ?? 0) !== nodeCount * 2) {
+      disposeObject(this.lmBridgeGroup);
+      this.lmBridgeGroup.clear();
+      const geom = new THREE.BufferGeometry();
+      this.lmBridgePosAttr = new THREE.BufferAttribute(new Float32Array(nodeCount * 6), 3);
+      this.lmBridgeColAttr = new THREE.BufferAttribute(new Float32Array(nodeCount * 6), 3);
+      this.lmBridgePosAttr.setUsage(THREE.DynamicDrawUsage);
+      this.lmBridgeColAttr.setUsage(THREE.DynamicDrawUsage);
+      geom.setAttribute('position', this.lmBridgePosAttr);
+      geom.setAttribute('color', this.lmBridgeColAttr);
+      this.lmBridgeLines = new THREE.LineSegments(
+        geom,
+        new THREE.LineBasicMaterial({
+          vertexColors: true,
+          transparent: true,
+          blending: THREE.AdditiveBlending,
+          depthWrite: false,
+        }),
+      );
+      this.lmBridgeLabel = createTextSprite('W_lm PROJECTION', PALETTE.amber, 0.22);
+      this.lmBridgeGroup.add(this.lmBridgeLines, this.lmBridgeLabel);
+      this.lmBridgeGroup.visible = this.linksVisible;
+    }
+
+    const anchor = coreSlot.fixture.getCollectorAnchorLocal();
+    const coreScale = coreSlot.fixture.root.scale.x;
+    const outScale = outSlot.fixture.root.scale.x;
+    const srcX = coreSlot.currentX + anchor.x * coreScale;
+    const srcY = anchor.y * coreScale;
+    const srcZ = anchor.z * coreScale;
+
+    const posArr = this.lmBridgePosAttr!.array as Float32Array;
+    const colArr = this.lmBridgeColAttr!.array as Float32Array;
+    const tmpCol = new THREE.Color();
+
+    for (let i = 0; i < nodeCount; i++) {
+      const dstX = outSlot.currentX + nodePositions[i * 3] * outScale;
+      const dstY = nodePositions[i * 3 + 1] * outScale;
+      const dstZ = nodePositions[i * 3 + 2] * outScale;
+
+      const o = i * 6;
+      posArr[o] = srcX;
+      posArr[o + 1] = srcY;
+      posArr[o + 2] = srcZ;
+      posArr[o + 3] = dstX;
+      posArr[o + 4] = dstY;
+      posArr[o + 5] = dstZ;
+
+      const p = probs[i] ?? 0;
+      const intensity = 0.14 + 0.86 * Math.min(1, p * 2.5);
+      tmpCol.copy(PALETTE.phosphor).lerp(PALETTE.amber, Math.min(1, p * 2.5));
+      colArr[o] = PALETTE.phosphor.r * intensity;
+      colArr[o + 1] = PALETTE.phosphor.g * intensity;
+      colArr[o + 2] = PALETTE.phosphor.b * intensity;
+      colArr[o + 3] = tmpCol.r * intensity;
+      colArr[o + 4] = tmpCol.g * intensity;
+      colArr[o + 5] = tmpCol.b * intensity;
+    }
+
+    this.lmBridgePosAttr!.needsUpdate = true;
+    this.lmBridgeColAttr!.needsUpdate = true;
+    if (this.lmBridgeLabel) {
+      this.lmBridgeLabel.position.set((srcX + outSlot.currentX) * 0.5, srcY + 1.0, 0);
+    }
   }
 }

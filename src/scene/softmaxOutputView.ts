@@ -159,6 +159,16 @@ export class SoftmaxOutputView implements VisualizationSceneHandle {
     if (this.mesh.instanceColor) this.mesh.instanceColor.needsUpdate = true;
   }
 
+  /** Exposes local-space node positions (xyz triples) for upstream projection fan-out lines. */
+  getLocalNodePositions(): Float32Array {
+    return this.positions;
+  }
+
+  /** Exposes current target probabilities for weighting upstream LM-head projection lines. */
+  getTargetProbabilities(): Float32Array {
+    return this.target;
+  }
+
   clearTransient(): void {
     this.display.fill(0);
     this.target.fill(0);
