@@ -7,6 +7,7 @@ export * from './pointCloudView';
 export * from './attentionArcView';
 export * from './matrixHeatmapView';
 export * from './gridWorldView';
+export * from './softmaxOutputView';
 export * from './banditGaugeView';
 export * from './pipelineLayout';
 export * from './pipelineScene';

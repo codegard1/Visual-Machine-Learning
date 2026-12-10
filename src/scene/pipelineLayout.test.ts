@@ -32,29 +32,31 @@ describe('DynamicCadGrid & LinearPipelineLayout', () => {
     );
   });
 
-  it('expands DynamicCadGrid cleanly when bounds exceed default 20x20 and avoids redundant rebuilds', () => {
-    const grid = new DynamicCadGrid(20, 8);
-    expect(grid.getSpec()).toEqual({ minX: -10, maxX: 10, minZ: -10, maxZ: 10, height: 8 });
+  it('maintains a consistent 50x30x10 baseline DynamicCadGrid and expands cleanly beyond it', () => {
+    const grid = new DynamicCadGrid();
+    expect(grid.getSpec()).toEqual({ minX: -25, maxX: 25, minZ: -15, maxZ: 15, height: 10 });
 
-    // Small bounds stay within minimum 20x20x8 — no rebuild needed
-    expect(grid.fitBounds({ minX: -6, maxX: 6, minZ: -5, maxZ: 5, maxY: 5 })).toBe(false);
+    // Typical pipeline bounds stay within the spacious baseline — no jarring rebuild
+    expect(grid.fitBounds({ minX: -18, maxX: 18, minZ: -8, maxZ: 8, maxY: 7 })).toBe(false);
 
-    // Wide pipeline triggers expansion
-    const rebuilt = grid.fitBounds({ minX: -18, maxX: 22, minZ: -7, maxZ: 7, maxY: 9 });
+    // Extra-wide pipeline triggers quantized expansion beyond baseline
+    const rebuilt = grid.fitBounds({ minX: -28, maxX: 32, minZ: -16, maxZ: 16, maxY: 11 });
     expect(rebuilt).toBe(true);
     const spec = grid.getSpec();
-    expect(spec.minX).toBeLessThanOrEqual(-20);
-    expect(spec.maxX).toBeGreaterThanOrEqual(25);
-    expect(spec.height).toBeGreaterThanOrEqual(10);
+    expect(spec.minX).toBeLessThanOrEqual(-30);
+    expect(spec.maxX).toBeGreaterThanOrEqual(35);
+    expect(spec.minZ).toBeLessThanOrEqual(-20);
+    expect(spec.maxZ).toBeGreaterThanOrEqual(20);
+    expect(spec.height).toBeGreaterThanOrEqual(12);
 
     // Same bounds again does not rebuild
-    expect(grid.fitBounds({ minX: -18, maxX: 22, minZ: -7, maxZ: 7, maxY: 9 })).toBe(false);
+    expect(grid.fitBounds({ minX: -28, maxX: 32, minZ: -16, maxZ: 16, maxY: 11 })).toBe(false);
 
-    const q = quantizeGridSpec({ minX: -25, maxX: 25, minZ: -12, maxZ: 12, maxY: 6 });
-    expect(q.minX).toBe(-30);
-    expect(q.maxX).toBe(30);
-    expect(q.minZ).toBe(-15);
-    expect(q.maxZ).toBe(15);
+    const q = quantizeGridSpec({ minX: -30, maxX: 30, minZ: -15, maxZ: 15, maxY: 6 });
+    expect(q.minX).toBe(-35);
+    expect(q.maxX).toBe(35);
+    expect(q.minZ).toBe(-20);
+    expect(q.maxZ).toBe(20);
 
     grid.dispose();
   });

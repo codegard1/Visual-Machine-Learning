@@ -7,9 +7,9 @@ import type { PipelineBounds } from './types';
 const GRID_STEP = 0.5;
 const MAJOR_STEP = 2.5;
 const QUANTIZE_UNIT = 5;
-const MIN_SPAN_X = 20;
-const MIN_SPAN_Z = 20;
-const MIN_HEIGHT_Y = 8;
+const MIN_SPAN_X = 50;
+const MIN_SPAN_Z = 30;
+const MIN_HEIGHT_Y = 10;
 const MARGIN_XZ = 2.5;
 const MARGIN_Y = 1.5;
 
@@ -172,10 +172,11 @@ export class DynamicCadGrid {
   private currentSpec: CadGridSpec;
   private gridGroup: THREE.Group;
 
-  constructor(initialSize = 20, initialHeight = 8) {
+  constructor(initialSpanX = MIN_SPAN_X, initialHeight = MIN_HEIGHT_Y, initialSpanZ = MIN_SPAN_Z) {
     this.root.name = 'dynamic-cad-grid';
-    const half = initialSize / 2;
-    this.currentSpec = { minX: -half, maxX: half, minZ: -half, maxZ: half, height: initialHeight };
+    const halfX = initialSpanX / 2;
+    const halfZ = initialSpanZ / 2;
+    this.currentSpec = { minX: -halfX, maxX: halfX, minZ: -halfZ, maxZ: halfZ, height: initialHeight };
     this.gridGroup = buildCadGridGroup(this.currentSpec);
     this.root.add(this.gridGroup);
   }

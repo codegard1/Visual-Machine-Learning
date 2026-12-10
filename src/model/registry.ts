@@ -6,6 +6,7 @@ import {
   MatrixHeatmapView,
   NetworkView,
   PointCloudView,
+  SoftmaxOutputView,
   type VisualizationSceneHandle,
 } from '../scene';
 import type {
@@ -628,9 +629,22 @@ function createBuiltInEntries(): readonly AlgorithmEntry[] {
         ...(activeHead !== undefined ? { activeHead: Math.round(activeHead) } : {}),
       });
     },
-    createScene: () => new AttentionArcView(),
+    createScene: (engine) => {
+      const pipeline = new CompositePipelineScene(new AttentionArcView());
+      pipeline.mountSlot('output', new SoftmaxOutputView(engine.vocab.tokens), 1.0);
+      return pipeline;
+    },
     applySnapshot: (scene, snapshot) => {
-      if (scene instanceof AttentionArcView) scene.apply(snapshot as AttentionArcPayload);
+      if (scene instanceof CompositePipelineScene) {
+        const core = scene.getSlotFixture('core');
+        if (core instanceof AttentionArcView) core.apply(snapshot as AttentionArcPayload);
+        const out = scene.getSlotFixture('output');
+        if (out instanceof SoftmaxOutputView) {
+          out.apply({ probabilities: snapshot.outputProbs, targetIndex: snapshot.targetIndex });
+        }
+      } else if (scene instanceof AttentionArcView) {
+        scene.apply(snapshot as AttentionArcPayload);
+      }
     },
     summarize: (snapshot) => ({
       step: snapshot.step,

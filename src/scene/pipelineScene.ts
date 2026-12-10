@@ -11,9 +11,9 @@ import type {
   VisualizationSceneHandle,
 } from './types';
 
-export type PipelineSlotId = 'core' | 'probe' | 'optimizer' | 'policy';
+export type PipelineSlotId = 'core' | 'output' | 'probe' | 'optimizer' | 'policy';
 
-const SLOT_ORDER: readonly PipelineSlotId[] = ['core', 'probe', 'optimizer', 'policy'];
+const SLOT_ORDER: readonly PipelineSlotId[] = ['core', 'output', 'probe', 'optimizer', 'policy'];
 const DEFAULT_SIDE_SCALE = 0.62;
 
 interface MountedSlot {
