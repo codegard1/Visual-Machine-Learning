@@ -8,6 +8,12 @@ export interface SparklineMarker {
   readonly label: string;
 }
 
+export interface SparklineGhost {
+  /** Index into the drawn series where the ghost series starts. */
+  readonly startIndex: number;
+  readonly values: readonly number[];
+}
+
 export class Sparkline {
   private readonly canvas: HTMLCanvasElement;
   private readonly ctx: CanvasRenderingContext2D;
@@ -19,7 +25,12 @@ export class Sparkline {
     this.ctx = ctx;
   }
 
-  draw(values: readonly number[], strokeColor?: string, markers?: readonly SparklineMarker[]): void {
+  draw(
+    values: readonly number[],
+    strokeColor?: string,
+    markers?: readonly SparklineMarker[],
+    ghost?: SparklineGhost,
+  ): void {
     const { canvas, ctx } = this;
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
     const w = Math.max(1, Math.round(canvas.clientWidth * dpr));
@@ -56,8 +67,34 @@ export class Sparkline {
       if (v < min) min = v;
       if (v > max) max = v;
     }
+    const ghostValues = ghost && ghost.values.length > 1 ? ghost.values : null;
+    if (ghostValues) {
+      for (const v of ghostValues) {
+        if (v < min) min = v;
+        if (v > max) max = v;
+      }
+    }
     const span = Math.max(max - min, 1e-6);
     const pad = 4 * dpr;
+    if (ghost && ghostValues) {
+      // Dashed amber trace: the ghost run that kept the pre-swap component.
+      ctx.strokeStyle = text;
+      ctx.lineWidth = dpr;
+      ctx.setLineDash([2 * dpr, 2 * dpr]);
+      ctx.beginPath();
+      let started = false;
+      ghostValues.forEach((v, i) => {
+        const index = ghost.startIndex + i;
+        if (index < 0 || index > values.length - 1) return;
+        const x = (index / (values.length - 1)) * w;
+        const y = pad + (1 - (v - min) / span) * (h - pad * 2);
+        if (started) ctx.lineTo(x, y);
+        else ctx.moveTo(x, y);
+        started = true;
+      });
+      ctx.stroke();
+      ctx.setLineDash([]);
+    }
     ctx.strokeStyle = line;
     ctx.lineWidth = 1.25 * dpr;
     ctx.beginPath();

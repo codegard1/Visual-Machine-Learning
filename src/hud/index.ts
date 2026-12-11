@@ -9,3 +9,4 @@ export * from './embeddingInspector';
 export * from './tanhInspector';
 export * from './softmaxInspector';
 export * from './comparisonPanel';
+export * from './gamePanel';

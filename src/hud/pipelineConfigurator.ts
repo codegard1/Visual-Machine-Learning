@@ -25,6 +25,8 @@ export interface PipelineConfiguratorActions {
   onSelectSandbox(algorithmId: string): void;
   /** Leaving sandbox mode: remount the pipeline. */
   onEnterPipeline(): void;
+  /** Copy a link that reproduces the current stage. */
+  onShare?(): void;
 }
 
 interface SlotRow {
@@ -91,7 +93,15 @@ export class PipelineConfigurator {
     this.descriptionEl = document.createElement('div');
     this.descriptionEl.className = 'algo-desc';
 
-    root.replaceChildren(header, this.stageEl, this.sandboxEl, this.descriptionEl);
+    const shareBtn = document.createElement('button');
+    shareBtn.type = 'button';
+    shareBtn.className = 'stage-share';
+    shareBtn.dataset.stageShare = 'true';
+    shareBtn.textContent = 'COPY STAGE LINK';
+    shareBtn.title = 'Copy a link that reopens the app with these components mounted';
+    shareBtn.hidden = !actions.onShare;
+
+    root.replaceChildren(header, this.stageEl, this.sandboxEl, this.descriptionEl, shareBtn);
     root.addEventListener('click', this.onClick);
     root.addEventListener('change', this.onChange);
     this.syncMode();
@@ -119,13 +129,13 @@ export class PipelineConfigurator {
       const binding = this.rows.get(slot.id);
       if (!binding) continue;
       const optionsSig = slot.supported
-        ? slot.options.map((o) => `${o.value}=${o.label}`).join('|')
+        ? slot.options.map((o) => `${o.value}=${o.label}${o.locked ? '!' : ''}`).join('|')
         : '';
       if (optionsSig !== binding.optionsSignature) {
         binding.optionsSignature = optionsSig;
         binding.select.replaceChildren(
           ...(slot.supported
-            ? slot.options.map((o) => makeOption(o.value, o.label))
+            ? slot.options.map((o) => makeOption(o.value, o.label, o.locked))
             : [makeOption('', 'FIXED IN THIS MODEL')]),
         );
       }
@@ -214,6 +224,12 @@ export class PipelineConfigurator {
       if (next === 'pipeline' && !this.activeIsPipeline) this.actions.onEnterPipeline();
       return;
     }
+    const share = target?.closest<HTMLButtonElement>('button[data-stage-share]');
+    if (share) {
+      share.blur();
+      this.actions.onShare?.();
+      return;
+    }
     const focus = target?.closest<HTMLButtonElement>('button[data-stage-focus]');
     if (focus?.dataset.stageFocus) {
       focus.blur();
@@ -243,10 +259,11 @@ function makeTab(label: string, mode: ConfiguratorMode): HTMLButtonElement {
   return btn;
 }
 
-function makeOption(value: string, label: string): HTMLOptionElement {
+function makeOption(value: string, label: string, locked = false): HTMLOptionElement {
   const opt = document.createElement('option');
   opt.value = value;
-  opt.textContent = label;
+  opt.textContent = locked ? `${label} [LOCKED]` : label;
+  opt.disabled = locked;
   return opt;
 }
 
