@@ -136,6 +136,15 @@ export class SceneController {
     this.rig.focusX(x, zoom);
   }
 
+  /** Frames an X span of the mounted scene (defaults to its full bounds). */
+  frameSpanX(minX?: number, maxX?: number, maxZoom = 1): void {
+    const bounds = this.mounted?.getBounds?.();
+    const lo = minX ?? bounds?.minX;
+    const hi = maxX ?? bounds?.maxX;
+    if (lo === undefined || hi === undefined) return;
+    this.rig.frameSpanX(lo, hi, maxZoom);
+  }
+
   /** (Re)build the network geometry, disposing the previous one. */
   setTopology(topology: NetworkTopology): void {
     this.mountScene(new NetworkView(topology));

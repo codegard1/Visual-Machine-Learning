@@ -8,6 +8,7 @@ import {
   BaselineOptimizerBridge,
   BaselineProbeBridge,
   LinkedProbeEngine,
+  LiveEmbeddingFeed,
   ShadowBaselineComparator,
 } from './baselineBridge';
 import { Trainer } from './trainer';
@@ -135,5 +136,59 @@ describe('Baseline-linking bridge', () => {
 
     view.dispose();
     tracker.assertAllDisposed();
+  });
+
+  it('LiveEmbeddingFeed pushes the on-stage trainer embeddings, following corpus swaps and resets (#40)', () => {
+    let trainer = new Trainer({ seed: 11 });
+    const feed = new LiveEmbeddingFeed(() => trainer);
+    const clouds: { positions: Float32Array; tokens: readonly string[] }[] = [];
+    const consumer: BaselinePointCloudConsumer = {
+      setExternalCloud: (positions, _labels, tokens) => {
+        clouds.push({ positions: positions.slice(), tokens: tokens ?? [] });
+      },
+      clearExternalCloud: () => undefined,
+    };
+
+    feed.push(consumer);
+    expect(clouds[0].tokens).toEqual(trainer.vocab.tokens);
+    expect(clouds[0].positions).toHaveLength(trainer.vocab.size * 3);
+
+    // The cloud tracks the live weights: training the on-stage trainer moves the points.
+    for (let i = 0; i < 20; i++) trainer.trainStep();
+    feed.push(consumer);
+    expect(Array.from(clouds[1].positions)).not.toEqual(Array.from(clouds[0].positions));
+
+    // Swapping the corpus slot changes the vocabulary the probe sees.
+    trainer.setHyperparameter('corpus', 'names');
+    feed.push(consumer);
+    expect(clouds[2].tokens).toEqual(trainer.vocab.tokens);
+    expect(clouds[2].positions).toHaveLength(trainer.vocab.size * 3);
+
+    // A reset replaces the engine; the feed follows the getter rather than a stale instance.
+    trainer = new Trainer({ seed: 12 });
+    feed.push(consumer);
+    expect(clouds[3].tokens).toEqual(trainer.vocab.tokens);
+    for (const cloud of clouds) {
+      for (const v of cloud.positions) expect(Number.isFinite(v)).toBe(true);
+    }
+  });
+
+  it('BaselineOptimizerBridge races on the stage corpus and hidden unit (#40)', () => {
+    const baseline = new BaselineOptimizerBridge({ seed: 5 });
+    const staged = new BaselineOptimizerBridge({
+      seed: 5,
+      stage: { corpusId: 'names', activation: 'relu' },
+    });
+    for (let i = 0; i < 3; i++) {
+      baseline.trainStep();
+      staged.trainStep();
+    }
+    const a = baseline.snapshot();
+    const b = staged.snapshot();
+    expect(b.trajectories).toHaveLength(4);
+    for (const t of b.trajectories) expect(Number.isFinite(t.currentLoss)).toBe(true);
+    expect(b.trajectories.map((t) => t.currentLoss)).not.toEqual(
+      a.trajectories.map((t) => t.currentLoss),
+    );
   });
 });

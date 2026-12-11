@@ -100,6 +100,20 @@ export class CameraRig {
     }
   }
 
+  /**
+   * Smoothly centers on an X span of the rail and zooms out just far enough to
+   * keep it in view (never zooming in past `maxZoom`). `visibleFraction` is the
+   * share of the viewport width not covered by HUD columns.
+   */
+  frameSpanX(minX: number, maxX: number, maxZoom = 1, visibleFraction = 0.6): void {
+    if (!Number.isFinite(minX) || !Number.isFinite(maxX)) return;
+    const span = Math.max(1, maxX - minX);
+    const worldWidth = (this.camera.right - this.camera.left) * visibleFraction;
+    // Rail length foreshortens with azimuth; depth and height add a fixed margin.
+    const projected = span * Math.max(0.35, Math.abs(Math.cos(this.goalAzimuth))) + 6;
+    this.focusX((minX + maxX) / 2, Math.min(maxZoom, worldWidth / projected));
+  }
+
   rotate(dAzimuth: number, dElevation: number): void {
     this.goalAzimuth += dAzimuth;
     this.goalElevation = THREE.MathUtils.clamp(this.goalElevation + dElevation, -10 * DEG, 89.5 * DEG);

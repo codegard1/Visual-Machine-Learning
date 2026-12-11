@@ -26,6 +26,15 @@ describe('CompositePipelineScene (Wave 2)', () => {
     expect(expandedBounds.maxX).toBeGreaterThan(baseBounds.maxX);
     expect(pipeline.getSlotCenterX('policy')!).toBeGreaterThan(pipeline.getSlotCenterX('optimizer')!);
 
+    // Slot spans are ordered along the rail and never overlap (used for camera framing)
+    expect(pipeline.getMountedSlotIds()).toEqual(['core', 'optimizer', 'policy']);
+    const coreSpan = pipeline.getSlotSpanX('core')!;
+    const optSpan = pipeline.getSlotSpanX('optimizer')!;
+    const policySpan = pipeline.getSlotSpanX('policy')!;
+    expect(optSpan.minX).toBeGreaterThanOrEqual(coreSpan.maxX);
+    expect(policySpan.minX).toBeGreaterThanOrEqual(optSpan.maxX);
+    expect(pipeline.getSlotSpanX('probe')).toBeNull();
+
     // Expanding optimizer slot pushes policy slot further right (wider berth)
     const policyBefore = pipeline.getSlotCenterX('policy')!;
     pipeline.setSlotExpanded('optimizer', true);

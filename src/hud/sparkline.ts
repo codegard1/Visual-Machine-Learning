@@ -2,6 +2,12 @@
  * Draws a loss trace on a 2D canvas in plotter style: reference grid, the
  * raw series, and min/max readouts. Handles devicePixelRatio for crisp lines.
  */
+export interface SparklineMarker {
+  /** Index into the drawn series where the event happened. */
+  readonly index: number;
+  readonly label: string;
+}
+
 export class Sparkline {
   private readonly canvas: HTMLCanvasElement;
   private readonly ctx: CanvasRenderingContext2D;
@@ -13,7 +19,7 @@ export class Sparkline {
     this.ctx = ctx;
   }
 
-  draw(values: readonly number[], strokeColor?: string): void {
+  draw(values: readonly number[], strokeColor?: string, markers?: readonly SparklineMarker[]): void {
     const { canvas, ctx } = this;
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
     const w = Math.max(1, Math.round(canvas.clientWidth * dpr));
@@ -62,6 +68,33 @@ export class Sparkline {
       else ctx.lineTo(x, y);
     });
     ctx.stroke();
+
+    if (markers && markers.length > 0) {
+      const markerColor = css.getPropertyValue('--cyan').trim() || '#3ce6ff';
+      ctx.strokeStyle = markerColor;
+      ctx.fillStyle = markerColor;
+      ctx.lineWidth = dpr;
+      ctx.font = `${9 * dpr}px monospace`;
+      ctx.textBaseline = 'middle';
+      ctx.setLineDash([3 * dpr, 3 * dpr]);
+      ctx.beginPath();
+      for (const marker of markers) {
+        if (marker.index < 0 || marker.index > values.length - 1) continue;
+        const x = Math.round((marker.index / (values.length - 1)) * w) + 0.5;
+        ctx.moveTo(x, 0);
+        ctx.lineTo(x, h);
+      }
+      ctx.stroke();
+      ctx.setLineDash([]);
+      // Only the newest visible marker is labelled so tags never pile up.
+      const last = [...markers].reverse().find((m) => m.index >= 0 && m.index <= values.length - 1);
+      if (last) {
+        const x = (last.index / (values.length - 1)) * w;
+        const textWidth = ctx.measureText(last.label).width;
+        const tx = x + textWidth + 6 * dpr > w ? x - textWidth - 3 * dpr : x + 3 * dpr;
+        ctx.fillText(last.label, Math.max(0, tx), h / 2);
+      }
+    }
 
     ctx.fillStyle = text;
     ctx.font = `${10 * dpr}px monospace`;

@@ -91,6 +91,24 @@ export class CompositePipelineScene implements VisualizationSceneHandle {
     return this.slots.get(slotId)?.currentX ?? null;
   }
 
+  /** Returns the settled world-space X extent of a mounted slot (for camera framing). */
+  getSlotSpanX(slotId: PipelineSlotId): { readonly minX: number; readonly maxX: number } | null {
+    const slot = this.slots.get(slotId);
+    if (!slot) return null;
+    const scale = slot.fixture.root.scale.x;
+    const local = slot.fixture.getBounds?.();
+    if (local) {
+      return { minX: slot.targetX + local.minX * scale, maxX: slot.targetX + local.maxX * scale };
+    }
+    const half = this.readSlotFootprint(slot).widthX / 2;
+    return { minX: slot.targetX - half, maxX: slot.targetX + half };
+  }
+
+  /** IDs of every slot that currently has a fixture mounted. */
+  getMountedSlotIds(): PipelineSlotId[] {
+    return SLOT_ORDER.filter((id) => this.slots.has(id));
+  }
+
   /**
    * Mounts or replaces a single slot fixture without tearing down other slots.
    * Passing `null` unmounts and disposes the slot's GPU resources immediately.

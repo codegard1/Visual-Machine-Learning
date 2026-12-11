@@ -713,6 +713,95 @@ pre {
   border-color: var(--phosphor);
 }
 
+/* Stage configurator: one selector per pipeline slot, in data-flow order. */
+.stage-rails {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.stage-rails[hidden],
+.stage-sandbox[hidden] {
+  display: none;
+}
+
+.stage-rail h3 {
+  margin: 2px 0 4px;
+}
+
+.stage-rail[data-stage-rail='feedback'] {
+  padding-top: 4px;
+  border-top: 1px dashed var(--dim);
+}
+
+.stage-slot {
+  display: grid;
+  grid-template-columns: 92px 1fr;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 4px;
+}
+
+.hud-col-right .stage-slot-label,
+.stage-slot-label {
+  flex: none;
+  font: inherit;
+  font-size: 9px;
+  letter-spacing: 0.1em;
+  text-align: left;
+  color: var(--line);
+  background: transparent;
+  border: 1px solid transparent;
+  border-left: 2px solid var(--dim);
+  padding: 3px 5px;
+  cursor: pointer;
+}
+
+.hud-col-right .stage-slot-label:disabled,
+.stage-slot-label:disabled {
+  opacity: 1;
+  cursor: default;
+}
+
+.stage-slot-label:hover:not(:disabled) {
+  color: var(--phosphor);
+  border-color: var(--line);
+}
+
+.stage-slot.is-swapped .stage-slot-label {
+  color: var(--amber);
+  border-left-color: var(--amber);
+}
+
+.stage-slot.is-swapped .widget-select {
+  border-color: var(--amber);
+  color: var(--amber);
+}
+
+.stage-slot.is-fixed .widget-select,
+.stage-slot.is-locked .widget-select {
+  opacity: 0.45;
+}
+
+.stage-slot .widget-select:disabled {
+  cursor: default;
+}
+
+.stage-swap-readout {
+  margin-top: 4px;
+  font-size: 10px;
+  letter-spacing: 0.06em;
+  color: var(--cyan);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.stage-swap-readout[hidden] {
+  display: none;
+}
+
 .algo-desc,
 .hyperparam-empty {
   margin-top: 6px;
