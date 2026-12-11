@@ -133,13 +133,13 @@ export const CHAR_MLP_DESCRIPTOR: AlgorithmDescriptor = {
       key: 'probe',
       label: 'Embed probe',
       options: [
+        // Only probes that can consume the live embedding cloud are offered here;
+        // k-NN / DBSCAN and Tree / Forest still run on synthetic data in SANDBOX.
         { value: 'none', label: 'None (Baseline)' },
         { value: 'pca-svd', label: 'PCA / SVD' },
         { value: 'kmeans-gmm', label: 'k-Means / GMM' },
-        { value: 'knn-dbscan', label: 'k-NN / DBSCAN' },
         { value: 'logistic-softmax', label: 'Logistic / Softmax' },
         { value: 'svm-kernels', label: 'SVM Kernels' },
-        { value: 'tree-forest', label: 'Tree / Forest' },
       ],
       defaultValue: 'none',
     },

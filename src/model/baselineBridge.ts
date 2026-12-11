@@ -5,7 +5,7 @@ import type {
   PaletteColorKey,
   TrainingSnapshot,
 } from '../telemetry/types';
-import { CharModel } from './charModel';
+import { type CharActivation, CharModel } from './charModel';
 import { DEFAULT_CORPUS_ID, type CorpusId } from './corpus';
 import type {
   AlgorithmEngine,
@@ -174,22 +174,7 @@ export class BaselineProbeBridge {
   }
 
   pushCurrentCloud(consumer: BaselinePointCloudConsumer): void {
-    const table = this.#trainer.model.C;
-    const vocab = this.#trainer.vocab.tokens;
-    const embedDim = this.#trainer.config.embedDim;
-    const proj = this.#projector.project(table, vocab, embedDim);
-
-    const scaled = new Float32Array(proj.positions.length);
-    for (let i = 0; i < proj.positions.length; i++) {
-      scaled[i] = proj.positions[i] * EMBEDDING_CLOUD_SCALE;
-    }
-
-    const labels = new Int32Array(proj.vocabSize);
-    for (let i = 0; i < proj.vocabSize; i++) {
-      labels[i] = CLUSTER_TO_LABEL[proj.clusterOfToken[i]] ?? 2;
-    }
-
-    consumer.setExternalCloud(scaled, labels, vocab);
+    pushEmbeddingCloud(this.#trainer, this.#projector, consumer);
   }
 
   advanceAndPush(consumer: BaselinePointCloudConsumer): void {
@@ -220,6 +205,52 @@ export class BaselineProbeBridge {
       vocabSize: this.#trainer.vocab.size,
       sample: snap.sample,
     };
+  }
+}
+
+function pushEmbeddingCloud(
+  trainer: Trainer,
+  projector: EmbeddingManifoldProjector,
+  consumer: BaselinePointCloudConsumer,
+): void {
+  const vocab = trainer.vocab.tokens;
+  const proj = projector.project(trainer.model.C, vocab, trainer.config.embedDim);
+
+  const scaled = new Float32Array(proj.positions.length);
+  for (let i = 0; i < proj.positions.length; i++) {
+    scaled[i] = proj.positions[i] * EMBEDDING_CLOUD_SCALE;
+  }
+
+  const labels = new Int32Array(proj.vocabSize);
+  for (let i = 0; i < proj.vocabSize; i++) {
+    labels[i] = CLUSTER_TO_LABEL[proj.clusterOfToken[i]] ?? 2;
+  }
+
+  consumer.setExternalCloud(scaled, labels, vocab);
+}
+
+/**
+ * Feeds the embedding table of the trainer that is actually on stage into a
+ * probe. Unlike `BaselineProbeBridge` it owns no model: the probe sees whatever
+ * corpus, optimizer, hidden unit and LR policy are currently mounted.
+ */
+export class LiveEmbeddingFeed {
+  readonly #getTrainer: () => Trainer;
+  readonly #projector = new EmbeddingManifoldProjector();
+  #vocabKey = '';
+
+  constructor(getTrainer: () => Trainer) {
+    this.#getTrainer = getTrainer;
+  }
+
+  push(consumer: BaselinePointCloudConsumer): void {
+    const trainer = this.#getTrainer();
+    const vocabKey = trainer.vocab.tokens.join('');
+    if (vocabKey !== this.#vocabKey) {
+      this.#vocabKey = vocabKey;
+      this.#projector.reset();
+    }
+    pushEmbeddingCloud(trainer, this.#projector, consumer);
   }
 }
 
@@ -339,6 +370,11 @@ const BASELINE_OPTIMIZER_DESCRIPTOR: AlgorithmDescriptor = {
   },
 };
 
+export interface BaselineOptimizerStageOptions {
+  readonly corpusId?: CorpusId;
+  readonly activation?: CharActivation;
+}
+
 /**
  * Races 4 live `char-mlp` `Trainer`s (SGD, Momentum, RMSProp, Adam) on identical
  * minibatches and projects their parameter trajectories onto a filter-normalized
@@ -348,6 +384,7 @@ export class BaselineOptimizerBridge
   implements AlgorithmEngine<OptimizerSnapshot, AlgorithmDescriptor>
 {
   readonly #seed: number;
+  readonly #stage: BaselineOptimizerStageOptions;
   #batchSampler: Trainer;
   readonly #theta0: Float32Array;
   readonly #dir1: Float32Array;
@@ -357,12 +394,24 @@ export class BaselineOptimizerBridge
   #learningRate: number;
   #step = 0;
 
-  constructor(options: { readonly seed?: number; readonly learningRate?: number } = {}) {
+  constructor(
+    options: {
+      readonly seed?: number;
+      readonly learningRate?: number;
+      /** Stage components the raced trainers should share with the live pipeline. */
+      readonly stage?: BaselineOptimizerStageOptions;
+    } = {},
+  ) {
     this.#seed = options.seed ?? DEFAULT_TRAINER_CONFIG.seed;
     this.#learningRate = options.learningRate ?? DEFAULT_TRAINER_CONFIG.learningRate;
-    this.#batchSampler = new Trainer({ seed: this.#seed ^ 0x2c1b3c6d });
+    this.#stage = { ...options.stage };
+    this.#batchSampler = new Trainer({ ...this.#stage, seed: this.#seed ^ 0x2c1b3c6d });
 
-    const template = new Trainer({ seed: this.#seed, learningRate: this.#learningRate });
+    const template = new Trainer({
+      ...this.#stage,
+      seed: this.#seed,
+      learningRate: this.#learningRate,
+    });
     this.#theta0 = flattenTrainerWeights(template);
 
     const probeBatch = this.#batchSampler.sampleBatch();
@@ -393,6 +442,7 @@ export class BaselineOptimizerBridge
     const scratch = new Float32Array(this.#theta0.length);
     this.#races = RACE_SPECS.map((spec) => {
       const trainer = new Trainer({
+        ...this.#stage,
         seed: this.#seed,
         learningRate: this.#learningRate,
         optimizer: spec.kind,
@@ -560,7 +610,7 @@ export class BaselineOptimizerBridge
     this.#step = Math.max(0, Math.round(weights.step[0]));
     // Replay the deterministic batch sampler (1 initial probeBatch + this.#step training steps)
     // so subsequent steps draw identical minibatches.
-    this.#batchSampler = new Trainer({ seed: this.#seed ^ 0x2c1b3c6d });
+    this.#batchSampler = new Trainer({ ...this.#stage, seed: this.#seed ^ 0x2c1b3c6d });
     for (let s = 0; s <= this.#step; s++) {
       this.#batchSampler.sampleBatch();
     }

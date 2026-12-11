@@ -9,6 +9,7 @@ export * from './trainer';
 export * from './loop';
 export * from './baselineBridge';
 export * from './fixtureScheduler';
+export * from './pipelineStage';
 export * from './registry';
 export * from './wave1/optimizers';
 export * from './wave1/logistic';

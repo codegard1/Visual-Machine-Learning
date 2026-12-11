@@ -29,6 +29,29 @@ npm run build      # Type-check (tsc, strict) + production bundle in dist/
 | `G` `L` `P` `O`    | Toggle grid, weight links, pulses, orbit |
 | Drag / wheel       | Rotate / zoom the orthographic camera    |
 
+## The stage: swappable pipeline components
+
+The right-hand `STAGE // PIPELINE` panel has one selector per pipeline slot, in
+data-flow order. Swap a component and its 3D fixture changes in place while the
+rest of the pipeline keeps running.
+
+| Rail     | Slot        | Swap effect                                                        |
+| -------- | ----------- | ------------------------------------------------------------------ |
+| Forward  | CORPUS      | Restarts the run on a new dataset                                  |
+| Forward  | EMBED PROBE | Mounts a probe fed by the live embedding table (observer only)     |
+| Forward  | MODEL       | Mounts a different core architecture                               |
+| Forward  | HIDDEN UNIT | Hot swap: keeps weights and step count                             |
+| Backward | OPTIMIZER   | Hot swap; mounts a loss-slice race on the stage corpus/hidden unit |
+| Backward | LR POLICY   | Hot swap; mounts the UCB1 arm gauge                                |
+
+- Hot swaps drop a marker on the metric trace, and the `SWAP ... Δ` readout
+  shows the change in smoothed loss since the swap.
+- Click a slot label to frame its fixture; the camera also reframes whenever a
+  fixture is mounted or removed.
+- A core opts into a slot by exposing a `select` hyperparameter with the slot's
+  key (`src/model/pipelineStage.ts`). Slots a core does not expose render as
+  fixed. Environments that do not plug into the pipeline live under `SANDBOX`.
+
 ## Architecture
 
 ```

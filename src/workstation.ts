@@ -1,12 +1,12 @@
 import { NetlifyIdentityClient, type IdentityClient, type IdentityUserInfo } from './auth/identityClient';
 import {
-  AlgorithmPicker,
   ComparisonPanel,
   type ComparisonEndpoint,
   type ComparisonSeriesEntry,
   EmbeddingInspector,
   HyperparamForm,
   PersistenceController,
+  PipelineConfigurator,
   type PersistableCheckpoint,
   type PersistableSimulation,
   SoftmaxInspector,
@@ -23,17 +23,28 @@ import {
   BaselineOptimizerBridge,
   BaselineProbeBridge,
   DEFAULT_TRAINER_CONFIG,
+  describeStage,
   findSpeedStopIndex,
   formatSpeedLabel,
+  formatStageSwap,
+  HOT_SWAPPABLE_STAGE_KEYS,
   isBaselinePointCloudConsumer,
+  isPipelineCore,
   LinkedProbeEngine,
+  LiveEmbeddingFeed,
+  PIPELINE_CORE_IDS,
   SecondaryFixtureScheduler,
   ShadowBaselineComparator,
   type ShadowBaselineComparison,
   SimulationLoop,
   SPEED_STOPS,
   speedStopAt,
+  STAGE_PARAM_KEYS,
+  STAGE_SLOTS,
+  type StageSlotId,
+  type StageSwapMarker,
   Trainer,
+  trailingMean,
 } from './model';
 import {
   BanditGaugeView,
@@ -101,13 +112,17 @@ const TOGGLE_KEYS: Record<string, BooleanViewOption> = {
 const HISTORY_LIMIT = 400;
 const CONVERGED_HOLD_DURATION_SEC = 2.5;
 /** Hyperparameters that may be adjusted live on a resumed/saved run without invalidating prior weights. */
-const LIVE_TUNABLE_HYPERPARAMS: ReadonlySet<string> = new Set(['learningRate', 'probe']);
+const LIVE_TUNABLE_HYPERPARAMS: ReadonlySet<string> = new Set([
+  'learningRate',
+  ...HOT_SWAPPABLE_STAGE_KEYS,
+]);
+const DEFAULT_PIPELINE_CORE_ID = 'char-mlp';
 
 /**
  * Unified Multi-Algorithm Workstation composition root.
  *
  * Composes `AlgorithmRegistry`, `SceneController`, `SimulationLoop`, modular
- * CAD HUD panels (`AlgorithmPicker`, `HyperparamForm`, `RunScrubber` /
+ * CAD HUD panels (`PipelineConfigurator`, `HyperparamForm`, `RunScrubber` /
  * `PersistenceController`, telemetry trace, conditional Softmax readout), and
  * guarantees leak-free GPU + simulation disposal when switching algorithms.
  */
@@ -131,7 +146,7 @@ export class WorkstationController {
   private readonly controlsEl: HTMLElement;
 
   // Modular widgets
-  private readonly picker: AlgorithmPicker;
+  private readonly stage: PipelineConfigurator;
   private readonly hyperparams: HyperparamForm;
   private readonly comparison: ComparisonPanel;
   private readonly sparkline: Sparkline;
@@ -186,6 +201,11 @@ export class WorkstationController {
   private sidecarProbeEngine: AlgorithmEngine<unknown, unknown> | null = null;
   private sidecarProbeEntry: AlgorithmEntry | null = null;
   private mountedProbeId = 'none';
+  private sidecarOptimizerKey = '';
+  private sidecarSignature = '';
+  private lastPipelineCoreId = DEFAULT_PIPELINE_CORE_ID;
+  private readonly stageMarkers: StageSwapMarker[] = [];
+  private lossSampleTotal = 0;
   private latestShadowComparison: ShadowBaselineComparison | null = null;
   private latestSnapshot: unknown = null;
   private latestSummary: AlgorithmTelemetrySummary | null = null;
@@ -223,10 +243,10 @@ export class WorkstationController {
     this.titlePanelEl.className = 'panel title-block';
     this.titlePanelEl.innerHTML = /* html */ `
       <div class="title">VML<span class="sep">//</span>CAD-1</div>
-      <div class="subtitle" data-field="subtitle">CHAR-MLP · WAVE 0</div>
+      <div class="subtitle" data-field="subtitle">CHAR-MLP · PIPELINE</div>
       <div class="meta">
         <span>DWG VML-001</span>
-        <span data-field="waveBadge">WAVE 0</span>
+        <span data-field="waveBadge">STAGE</span>
         <span data-field="viewKind">NETWORK</span>
       </div>
     `;
@@ -245,6 +265,7 @@ export class WorkstationController {
       </dl>
       <h3>METRIC TRACE</h3>
       <canvas class="sparkline"></canvas>
+      <div class="stage-swap-readout" data-field="swapReadout" hidden></div>
     `;
 
     const paramsRoot = document.createElement('section');
@@ -360,12 +381,13 @@ export class WorkstationController {
     this.scene.setView(this.activeView);
     this.scene.update(5);
 
-    this.picker = new AlgorithmPicker(pickerRoot, {
-      onSelect: (id) => {
-        if (id !== this.activeEntry.descriptor.id) {
-          this.selectAlgorithm(id);
-        }
+    this.stage = new PipelineConfigurator(pickerRoot, {
+      onSwap: (slotId, value) => this.handleStageSwap(slotId, value),
+      onFocus: (slotId) => this.focusStageSlot(slotId),
+      onSelectSandbox: (id) => {
+        if (id !== this.activeEntry.descriptor.id) this.selectAlgorithm(id);
       },
+      onEnterPipeline: () => this.selectAlgorithm(this.lastPipelineCoreId),
     });
 
     this.hyperparams = new HyperparamForm(paramsRoot, {
@@ -596,7 +618,7 @@ export class WorkstationController {
     this.softmaxInspector.dispose();
     this.persistence.dispose();
     this.comparison.dispose();
-    this.picker.dispose();
+    this.stage.dispose();
     this.hyperparams.dispose();
     this.scene.dispose();
     this.activeScene = null;
@@ -627,7 +649,7 @@ export class WorkstationController {
   }
 
   private mountAlgorithm(entry: AlgorithmEntry, resetPersistence: boolean): void {
-    this.lossHistory.length = 0;
+    this.clearLossHistory();
     this.seriesHistories.clear();
     this.enabledSeries.clear();
     this.pinnedBaseline = null;
@@ -659,14 +681,11 @@ export class WorkstationController {
     this.embedViewBtn.hidden = !isCharMlp;
     this.manifoldToggleBtn.hidden = !isCharMlp;
     this.setInspectionTarget(null);
-    this.setField('subtitle', `${desc.shortName.toUpperCase()} · WAVE ${desc.wave}`);
-    this.setField('waveBadge', `WAVE ${desc.wave}`);
+    const onStage = isPipelineCore(desc.id);
+    if (onStage) this.lastPipelineCoreId = desc.id;
+    this.setField('subtitle', `${desc.shortName.toUpperCase()} · ${onStage ? 'PIPELINE' : 'SANDBOX'}`);
+    this.setField('waveBadge', onStage ? 'STAGE' : 'SANDBOX');
     this.setField('viewKind', (desc.supportedViews[0] ?? 'scene').toUpperCase());
-
-    this.picker.render({
-      algorithms: this.registry.listDescriptors(),
-      activeId: desc.id,
-    });
 
     this.simulation = new SimulationLoop(
       ({ seed, hyperparameters }) => {
@@ -708,7 +727,7 @@ export class WorkstationController {
             this.activeScene = nextScene;
             this.scene.mountScene(nextScene);
             this.syncPipelineSidecars(engine);
-            this.lossHistory.length = 0;
+            this.clearLossHistory();
             this.seriesHistories.clear();
             this.pinnedBaseline = null;
             this.syncHyperparamForm(engine);
@@ -717,7 +736,7 @@ export class WorkstationController {
           onStatus: (status) =>
             this.handleStatus(status.running, status.stepsPerTick, status.stepIntervalSec),
           onReset: () => {
-            this.lossHistory.length = 0;
+            this.clearLossHistory();
             this.seriesHistories.clear();
             this.pinnedBaseline = null;
             this.latestShadowComparison = null;
@@ -780,7 +799,7 @@ export class WorkstationController {
       this.syncPipelineSidecars(engine);
     }
     if (structuralReset) {
-      this.lossHistory.length = 0;
+      this.clearLossHistory();
       this.seriesHistories.clear();
       this.enabledSeries.clear();
       this.pinnedBaseline = null;
@@ -854,23 +873,176 @@ export class WorkstationController {
     engine: AlgorithmEngine<unknown, unknown> | null = this.activeEngine ?? this.simulation?.currentEngine ?? null,
   ): void {
     if (!engine) return;
-    const specs =
+    const allSpecs =
       engine instanceof BaselineOptimizerBridge
         ? engine.topology().hyperparameters
         : this.activeEntry.descriptor.hyperparameters;
+    const onStage = isPipelineCore(this.activeEntry.descriptor.id);
+    // Swappable components live in the stage configurator; the form keeps the tuning knobs.
+    const specs = onStage ? allSpecs.filter((s) => !STAGE_PARAM_KEYS.has(s.key)) : allSpecs;
     const hasActiveSavedRun = this.persistence?.getStateSummary().activeRunId !== null;
     const lockedKeys = hasActiveSavedRun
-      ? new Set(specs.filter((s) => !LIVE_TUNABLE_HYPERPARAMS.has(s.key)).map((s) => s.key))
+      ? new Set(allSpecs.filter((s) => !LIVE_TUNABLE_HYPERPARAMS.has(s.key)).map((s) => s.key))
       : undefined;
     const baseValues = engine.getHyperparameters();
     const values =
       engine instanceof Trainer ? { ...baseValues, probe: this.activeProbeId } : baseValues;
+    const lockedFormKeys = lockedKeys
+      ? new Set(specs.filter((s) => lockedKeys.has(s.key)).map((s) => s.key))
+      : undefined;
     this.hyperparams.render({
       specs,
       values,
-      lockedKeys,
-      lockNote: lockedKeys && lockedKeys.size > 0 ? 'LOCKED · RESET FOR NEW RUN' : undefined,
+      lockedKeys: lockedFormKeys,
+      lockNote: lockedFormKeys && lockedFormKeys.size > 0 ? 'LOCKED · RESET FOR NEW RUN' : undefined,
     });
+    this.syncStage(values, lockedKeys);
+  }
+
+  /** Renders the stage configurator from the active core's slots and mounted fixtures. */
+  private syncStage(
+    values: Readonly<Record<string, HyperparameterValue>>,
+    lockedKeys?: ReadonlySet<string>,
+  ): void {
+    const active = this.activeEntry.descriptor;
+    const onStage = isPipelineCore(active.id);
+    const descriptors = this.registry.listDescriptors();
+    const cores = descriptors.filter((d) => PIPELINE_CORE_IDS.has(d.id));
+    const core = onStage ? active : this.registry.getOrDefault(this.lastPipelineCoreId).descriptor;
+    const slots = describeStage(core, onStage ? values : core.defaultHyperparams, cores);
+
+    const lockedSlots = new Set<StageSlotId>();
+    const focusable = new Set<StageSlotId>();
+    const pipeline = this.activeScene instanceof CompositePipelineScene ? this.activeScene : null;
+    for (const slot of slots) {
+      if (slot.paramKey !== null && lockedKeys?.has(slot.paramKey)) lockedSlots.add(slot.id);
+      if (!slot.supported || !onStage) continue;
+      if (slot.id === 'model') focusable.add(slot.id);
+      else if (slot.id === 'optimizer' && pipeline?.getSlotFixture('optimizer')) focusable.add(slot.id);
+      else if (slot.id === 'lrPolicy' && pipeline?.getSlotFixture('policy')) focusable.add(slot.id);
+      else if (slot.id === 'probe' && (pipeline?.getSlotFixture('probe') || pipeline?.getNetworkView())) {
+        focusable.add(slot.id);
+      } else if ((slot.id === 'corpus' || slot.id === 'activation') && pipeline) focusable.add(slot.id);
+    }
+
+    this.stage.render({
+      slots,
+      sandbox: descriptors.filter((d) => !PIPELINE_CORE_IDS.has(d.id)),
+      activeId: active.id,
+      activeIsPipeline: onStage,
+      description: active.description,
+      lockedSlots,
+      focusableSlots: focusable,
+    });
+  }
+
+  /** Swaps the component mounted in a stage slot and marks the swap on the metric trace. */
+  private handleStageSwap(slotId: StageSlotId, value: string): void {
+    if (slotId === 'model') {
+      if (value !== this.activeEntry.descriptor.id && this.registry.has(value)) {
+        this.selectAlgorithm(value);
+      }
+      return;
+    }
+    const slot = STAGE_SLOTS.find((s) => s.id === slotId);
+    if (!slot || slot.paramKey === null) return;
+    const key = slot.paramKey;
+    const spec = this.activeEntry.descriptor.hyperparameters.find((h) => h.key === key);
+    if (!spec || spec.kind !== 'select') return;
+    const option = spec.options.find((o) => o.value === value);
+    if (!option) return;
+
+    const engine = this.simulation.currentEngine;
+    const readValue = (): unknown =>
+      key === 'probe' ? this.activeProbeId : this.simulation.currentEngine.getHyperparameters()[key];
+    const before = readValue();
+    const stepBefore = engine.step;
+    const lossBefore = trailingMean(this.lossHistory);
+    this.handleHyperparamChange(key, value);
+
+    // Probes only observe; structural swaps restart the run. Neither leaves a marker.
+    const applied = String(readValue()) === value && String(before) !== value;
+    const keptRun = this.simulation.currentEngine === engine && engine.step === stepBefore;
+    if (applied && keptRun && slot.hotSwappable && key !== 'probe') {
+      this.stageMarkers.push({
+        label: formatStageSwap(slot, option.label),
+        step: stepBefore,
+        sampleIndex: this.lossSampleTotal,
+        lossBefore,
+      });
+      this.renderMetricTrace();
+    }
+  }
+
+  /** Frames the 3D fixture belonging to a stage slot. */
+  private focusStageSlot(slotId: StageSlotId): void {
+    const pipeline = this.activeScene instanceof CompositePipelineScene ? this.activeScene : null;
+    if (!pipeline) {
+      this.setView('iso');
+      return;
+    }
+    const span = (id: 'core' | 'probe' | 'optimizer' | 'policy') => pipeline.getSlotSpanX(id);
+    const core = span('core');
+    let target: { readonly minX: number; readonly maxX: number } | null = null;
+    let maxZoom = 1.15;
+    if (slotId === 'probe') {
+      target = span('probe');
+      if (!target) {
+        this.setView('embed');
+        return;
+      }
+    } else if (slotId === 'optimizer') target = span('optimizer');
+    else if (slotId === 'lrPolicy') target = span('policy');
+    else if (slotId === 'corpus' && core) target = { minX: core.minX, maxX: core.minX + 7 };
+    else if (slotId === 'activation' && core) {
+      target = { minX: core.minX + (core.maxX - core.minX) * 0.45, maxX: core.maxX };
+    } else {
+      target = core;
+      maxZoom = 1;
+    }
+    if (!target) return;
+    this.scene.frameSpanX(target.minX, target.maxX, maxZoom);
+    this.scene.update(5);
+    this.scene.render();
+  }
+
+  private clearLossHistory(): void {
+    this.lossHistory.length = 0;
+    this.stageMarkers.length = 0;
+    this.lossSampleTotal = 0;
+    this.setSwapReadout(null);
+  }
+
+  /** Draws the metric trace with swap markers and the before/after readout of the last swap. */
+  private renderMetricTrace(): void {
+    const offset = this.lossSampleTotal - this.lossHistory.length;
+    while (this.stageMarkers.length > 0 && this.stageMarkers[0].sampleIndex < offset) {
+      this.stageMarkers.shift();
+    }
+    this.sparkline.draw(
+      this.lossHistory,
+      undefined,
+      this.stageMarkers.map((m) => ({ index: m.sampleIndex - offset, label: m.label })),
+    );
+    const last = this.stageMarkers[this.stageMarkers.length - 1];
+    if (!last) {
+      this.setSwapReadout(null);
+      return;
+    }
+    const since = this.lossHistory.slice(Math.max(0, last.sampleIndex - offset));
+    const now = trailingMean(since);
+    const delta = now - last.lossBefore;
+    const deltaText = Number.isFinite(delta)
+      ? `${delta >= 0 ? '+' : '\u2212'}${Math.abs(delta).toFixed(3)}`
+      : '--';
+    this.setSwapReadout(`SWAP ${last.label} @${last.step} \u00B7 \u0394 ${deltaText}`);
+  }
+
+  private setSwapReadout(text: string | null): void {
+    const el = this.fieldEls.get('swapReadout');
+    if (!el) return;
+    el.hidden = text === null;
+    if (text !== null && el.textContent !== text) el.textContent = text;
   }
 
   private clearPipelineSidecars(): void {
@@ -879,6 +1051,8 @@ export class WorkstationController {
     this.sidecarProbeEngine = null;
     this.sidecarProbeEntry = null;
     this.mountedProbeId = 'none';
+    this.sidecarOptimizerKey = '';
+    this.sidecarSignature = '';
   }
 
   private syncPipelineSidecars(engine: AlgorithmEngine<unknown, unknown>): void {
@@ -888,18 +1062,27 @@ export class WorkstationController {
     }
     const pipeline = this.activeScene;
 
-    // 1. Optimizer slot: hidden on default SGD, lazily mounted on Momentum / RMSProp / Adam
+    // 1. Optimizer slot: hidden on default SGD, lazily mounted on Momentum / RMSProp / Adam.
+    // The race shares the stage's corpus and hidden unit, so it is rebuilt when either is swapped.
     if (engine.optimizer === 'sgd') {
       pipeline.mountSlot('optimizer', null);
       this.sidecarOptimizerBridge = null;
+      this.sidecarOptimizerKey = '';
       this.fixtureScheduler.unregister('optimizer');
     } else {
       const optEntry = this.registry.get('gradient-optimizers');
-      if (!this.sidecarOptimizerBridge) {
+      const optimizerKey = `${engine.corpusId}|${engine.activation}`;
+      if (!this.sidecarOptimizerBridge || this.sidecarOptimizerKey !== optimizerKey) {
         this.sidecarOptimizerBridge = new BaselineOptimizerBridge({
           seed: this.baseSeed,
           learningRate: engine.learningRate,
+          stage: { corpusId: engine.corpusId, activation: engine.activation },
         });
+        this.sidecarOptimizerKey = optimizerKey;
+        const mounted = pipeline.getSlotFixture('optimizer');
+        if (mounted instanceof LossSurfaceView) {
+          optEntry.applySnapshot(mounted, this.sidecarOptimizerBridge.snapshot());
+        }
       }
       if (!pipeline.getSlotFixture('optimizer')) {
         const optView = new LossSurfaceView();
@@ -908,7 +1091,7 @@ export class WorkstationController {
       }
       this.fixtureScheduler.register({
         id: 'optimizer',
-        minStepInterval: 5,
+        minStepInterval: 1,
         run: () => {
           const bridge = this.sidecarOptimizerBridge;
           const view = pipeline.getSlotFixture('optimizer');
@@ -932,7 +1115,8 @@ export class WorkstationController {
         run: () => {
           const view = pipeline.getSlotFixture('policy');
           if (view instanceof BanditGaugeView) {
-            view.apply(engine.getBanditTelemetry());
+            const live = this.simulation?.currentEngine;
+            view.apply((live instanceof Trainer ? live : engine).getBanditTelemetry());
           }
         },
       });
@@ -941,16 +1125,16 @@ export class WorkstationController {
       this.fixtureScheduler.unregister('policy');
     }
 
-    // 3. Embedding Probe slot: lazily mounted when a Wave 1-2 probe is selected
+    // 3. Embedding Probe slot: lazily mounted, fed by the embedding table of the trainer on stage
+    const feed = new LiveEmbeddingFeed(() => {
+      const live = this.simulation?.currentEngine;
+      return live instanceof Trainer ? live : engine;
+    });
     if (this.activeProbeId !== 'none' && this.registry.has(this.activeProbeId)) {
       if (this.mountedProbeId !== this.activeProbeId || !pipeline.getSlotFixture('probe')) {
         const entry = this.registry.get(this.activeProbeId);
-        const rawProbeEngine = entry.createEngine(this.baseSeed);
-        const probeEngine: AlgorithmEngine<unknown, unknown> = isBaselinePointCloudConsumer(
-          rawProbeEngine,
-        )
-          ? new LinkedProbeEngine(rawProbeEngine, new BaselineProbeBridge({ seed: this.baseSeed }))
-          : rawProbeEngine;
+        const probeEngine = entry.createEngine(this.baseSeed);
+        if (isBaselinePointCloudConsumer(probeEngine)) feed.push(probeEngine);
         const probeScene = entry.createScene(probeEngine);
         entry.applySnapshot(probeScene, probeEngine.snapshot());
         pipeline.mountSlot('probe', probeScene, 0.55);
@@ -960,12 +1144,13 @@ export class WorkstationController {
       }
       this.fixtureScheduler.register({
         id: 'probe',
-        minStepInterval: 5,
+        minStepInterval: 1,
         run: () => {
           const pEngine = this.sidecarProbeEngine;
           const pEntry = this.sidecarProbeEntry;
           const view = pipeline.getSlotFixture('probe');
           if (!pEngine || !pEntry || !view) return;
+          if (isBaselinePointCloudConsumer(pEngine)) feed.push(pEngine);
           pEngine.trainStep();
           pEntry.applySnapshot(view, pEngine.snapshot());
         },
@@ -979,6 +1164,17 @@ export class WorkstationController {
     }
 
     this.scene.syncDynamicBounds();
+
+    // Reframe when the set of mounted fixtures changes so a new one never lands off-screen.
+    const signature = pipeline
+      .getMountedSlotIds()
+      .filter((id) => id !== 'core' && id !== 'output')
+      .join('|');
+    if (signature !== this.sidecarSignature) {
+      this.sidecarSignature = signature;
+      if (signature === '') this.scene.setView(this.activeView);
+      else this.scene.frameSpanX();
+    }
   }
 
   private handleSnapshot(snapshot: unknown): void {
@@ -1013,6 +1209,7 @@ export class WorkstationController {
 
     if (Number.isFinite(summary.loss)) {
       this.lossHistory.push(summary.loss);
+      this.lossSampleTotal++;
       if (this.lossHistory.length > HISTORY_LIMIT) {
         this.lossHistory.splice(0, this.lossHistory.length - HISTORY_LIMIT);
       }
@@ -1028,7 +1225,7 @@ export class WorkstationController {
     this.setField('primaryVal', summary.primaryValue);
     this.setField('secondaryLabel', summary.secondaryLabel ?? 'WAVE');
     this.setField('secondaryVal', summary.secondaryValue ?? `W${this.activeEntry.descriptor.wave}`);
-    this.sparkline.draw(this.lossHistory);
+    this.renderMetricTrace();
 
     if (summary.prediction) {
       this.softmaxPanelEl.hidden = false;
@@ -1345,12 +1542,13 @@ export class WorkstationController {
       }
     }
 
-    this.lossHistory.length = 0;
+    this.clearLossHistory();
     if (lossHistoryPrefix) {
       for (const value of lossHistoryPrefix) {
         if (Number.isFinite(value)) this.lossHistory.push(value);
       }
     }
+    this.lossSampleTotal = this.lossHistory.length;
 
     this.syncHyperparamForm();
     const snap = engine.snapshot();
