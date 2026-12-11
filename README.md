@@ -52,6 +52,23 @@ rest of the pipeline keeps running.
   key (`src/model/pipelineStage.ts`). Slots a core does not expose render as
   fixed. Environments that do not plug into the pipeline live under `SANDBOX`.
 
+## Game layer: duels and work orders
+
+The `WORK ORDERS` panel (left column) turns stage experiments into a game.
+
+- **Swap duels**: every hot swap forks a ghost run that keeps the previous
+  component. Both train for 120 steps and are scored on the same held-out
+  examples; the ghost's loss is drawn dashed on the metric trace. Lower loss
+  wins, and the verdict pays XP toward a rank.
+- **Campaign**: eight work orders on the Char-MLP stage (reach a loss within a
+  step budget, or win duels). Stars reward speed or margin. Each order unlocks
+  components; in campaign mode locked components cannot be mounted.
+- **Free play** (default) keeps every component available; duels and XP still
+  run.
+- Progress is stored in the browser (`localStorage`, key `vml.game.v1`).
+- `COPY STAGE LINK` copies a URL such as `?stage=optimizer:adam,activation:relu`
+  that reopens the app with those components mounted.
+
 ## Architecture
 
 ```

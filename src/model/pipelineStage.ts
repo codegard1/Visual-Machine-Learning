@@ -67,6 +67,8 @@ export function stageSlotForParamKey(key: string): StageSlotDefinition | null {
 export interface StageSlotOption {
   readonly value: string;
   readonly label: string;
+  /** Shown but not selectable (e.g. not yet earned in the campaign). */
+  readonly locked?: boolean;
 }
 
 export interface StageSlotState extends StageSlotDefinition {

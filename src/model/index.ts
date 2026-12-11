@@ -24,3 +24,4 @@ export * from './wave3/transformer';
 export * from './wave3/vae';
 export * from './wave4/gridworld';
 export * from './wave4/bandits';
+export * from './swapDuel';
