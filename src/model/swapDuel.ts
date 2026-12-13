@@ -72,6 +72,7 @@ export class SwapDuel {
     });
     ghost.loadWeights(live.getWeights());
     ghost.loadOptimizerState(live.getOptimizerState());
+    ghost.setLrPolicySteps(live.lrPolicySteps);
     this.#ghost = ghost;
 
     // The ghost's sampler draws the held-out set; both sides are scored on it.

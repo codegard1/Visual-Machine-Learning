@@ -1731,6 +1731,55 @@ pre {
   padding: 2px 4px;
 }
 
+/* The order list and field notes can outgrow the column: scroll inside the panel. */
+.hud-col-left > .game-panel {
+  flex: 0 1 auto;
+  min-height: 150px;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--line) transparent;
+}
+
+.game-notes {
+  margin-top: 6px;
+  padding-top: 5px;
+  border-top: 1px solid var(--dim);
+}
+
+.game-notes-title {
+  font-size: 8px;
+  letter-spacing: 0.08em;
+  opacity: 0.6;
+  margin-bottom: 3px;
+}
+
+.game-note-row {
+  display: grid;
+  grid-template-columns: 1fr auto 44px;
+  gap: 6px;
+  font-size: 9px;
+  letter-spacing: 0.05em;
+  margin-bottom: 2px;
+}
+
+.game-note-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.game-note-margin {
+  text-align: right;
+}
+
+.game-note-row.is-won .game-note-margin {
+  color: var(--phosphor);
+}
+
+.game-note-row.is-lost .game-note-margin {
+  color: var(--magenta, #ff4fd8);
+}
+
 .game-toast {
   position: absolute;
   top: 108px;

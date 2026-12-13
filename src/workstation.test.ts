@@ -128,6 +128,7 @@ describe('AlgorithmRegistry & leak-free switching (#26)', () => {
       'optimizer',
       'activation',
       'lrPolicy',
+      'init',
       'probe',
       'learningRate',
     ]);

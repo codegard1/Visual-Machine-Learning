@@ -26,12 +26,13 @@ import { CORPUS_CATALOG, isCorpusId, type CorpusId } from './corpus';
 import type { AlgorithmEngine } from './engine';
 import {
   DEFAULT_TRAINER_CONFIG,
+  TRAINER_LR_POLICIES,
   Trainer,
   type TrainerCheckpointState,
   type TrainerLrPolicy,
   type TrainerOptimizerKind,
 } from './trainer';
-import type { CharActivation } from './charModel';
+import { CHAR_INITS, type CharActivation, type CharInit } from './charModel';
 import {
   CLUSTERING_DESCRIPTOR,
   ClusteringEngine,
@@ -123,10 +124,25 @@ export const CHAR_MLP_DESCRIPTOR: AlgorithmDescriptor = {
       key: 'lrPolicy',
       label: 'LR policy',
       options: [
-        { value: 'fixed', label: 'Fixed LR' },
+        { value: 'fixed', label: 'Fixed (Baseline)' },
+        { value: 'warmup', label: 'Warmup Ramp' },
+        { value: 'cosine', label: 'Cosine Anneal' },
+        { value: 'step', label: 'Step Decay' },
         { value: 'bandit', label: 'Bandit UCB1' },
       ],
       defaultValue: DEFAULT_TRAINER_CONFIG.lrPolicy,
+    },
+    {
+      kind: 'select',
+      key: 'init',
+      label: 'Weight init',
+      options: [
+        { value: 'scaled', label: 'Scaled (Baseline)' },
+        { value: 'he', label: 'He' },
+        { value: 'tiny', label: 'Tiny (0.01)' },
+        { value: 'wide', label: 'Wide (1.0)' },
+      ],
+      defaultValue: DEFAULT_TRAINER_CONFIG.init,
     },
     {
       kind: 'select',
@@ -160,6 +176,7 @@ export const CHAR_MLP_DESCRIPTOR: AlgorithmDescriptor = {
     optimizer: DEFAULT_TRAINER_CONFIG.optimizer,
     activation: DEFAULT_TRAINER_CONFIG.activation,
     lrPolicy: DEFAULT_TRAINER_CONFIG.lrPolicy,
+    init: DEFAULT_TRAINER_CONFIG.init,
     probe: 'none',
     learningRate: DEFAULT_TRAINER_CONFIG.learningRate,
   },
@@ -261,6 +278,7 @@ function createBuiltInEntries(): readonly AlgorithmEntry[] {
       const optimizer = strParam(params, 'optimizer');
       const activation = strParam(params, 'activation');
       const lrPolicy = strParam(params, 'lrPolicy');
+      const init = strParam(params, 'init');
       return new Trainer({
         seed,
         ...(isCorpusId(corpus) ? { corpusId: corpus as CorpusId } : {}),
@@ -278,9 +296,10 @@ function createBuiltInEntries(): readonly AlgorithmEntry[] {
         activation === 'linear'
           ? { activation: activation as CharActivation }
           : {}),
-        ...(lrPolicy === 'fixed' || lrPolicy === 'bandit'
+        ...(TRAINER_LR_POLICIES.includes(lrPolicy as TrainerLrPolicy)
           ? { lrPolicy: lrPolicy as TrainerLrPolicy }
           : {}),
+        ...(CHAR_INITS.includes(init as CharInit) ? { init: init as CharInit } : {}),
       });
     },
     createScene: (engine) => new CompositePipelineScene(new NetworkView(engine.topology())),

@@ -9,6 +9,7 @@ import {
   MISSIONS,
   type MissionRunState,
   observeDuel,
+  rankedMatchups,
   observeTraining,
   rankFor,
   recordDuel,
@@ -237,6 +238,7 @@ export class WorkstationController {
   private toastUntil = 0;
   private duel: SwapDuel | null = null;
   private duelStartSample = 0;
+  private duelSlotId: StageSlotId | null = null;
   private activeMission: MissionRunState | null = null;
   private latestShadowComparison: ShadowBaselineComparison | null = null;
   private latestSnapshot: unknown = null;
@@ -1066,6 +1068,7 @@ export class WorkstationController {
         );
         this.duel = pendingDuel;
         this.duelStartSample = this.lossSampleTotal;
+        this.duelSlotId = slotId;
       }
       this.renderMetricTrace();
       this.renderGame();
@@ -1079,7 +1082,7 @@ export class WorkstationController {
     if (verdict !== null && this.duel) {
       const { margin, challenger, defender } = this.duel.status();
       const before = this.gameStore.progress.xp;
-      this.gameStore.update(recordDuel(this.gameStore.progress, verdict, margin));
+      this.gameStore.update(recordDuel(this.gameStore.progress, verdict, margin, { challenger, defender }));
       const xp = this.gameStore.progress.xp - before;
       const headline =
         verdict === 'won'
@@ -1090,7 +1093,7 @@ export class WorkstationController {
       this.showToast(`${headline} \u00B7 +${xp} XP`, verdict);
       const mission = missionById(this.activeMission?.missionId);
       if (mission && this.activeMission) {
-        this.settleMission(observeDuel(mission, this.activeMission, { verdict, margin }));
+        this.settleMission(observeDuel(mission, this.activeMission, { verdict, margin, slotId: this.duelSlotId ?? undefined }));
       }
     }
 
@@ -1117,7 +1120,7 @@ export class WorkstationController {
     if (next.phase === 'failed') {
       this.showToast(`ORDER ${mission.code} FAILED // OUT OF STEPS`, 'lost');
     } else {
-      const reward = recordMission(this.gameStore.progress, mission, next.stars);
+      const reward = recordMission(this.gameStore.progress, mission, next.stars, next.step);
       this.gameStore.update(reward.progress);
       const unlock = reward.firstClear && mission.unlockLabel ? ` \u00B7 UNLOCKED ${mission.unlockLabel}` : '';
       this.showToast(
@@ -1140,9 +1143,11 @@ export class WorkstationController {
       missions: MISSIONS.map((mission) => ({
         mission,
         stars: progress.missions[mission.id]?.stars ?? 0,
+        bestSteps: progress.missions[mission.id]?.bestSteps,
         available: isMissionAvailable(mission.id, completed),
       })),
       activeMission: this.activeMission,
+      matchups: rankedMatchups(progress),
     });
   }
 
@@ -1715,7 +1720,11 @@ export class WorkstationController {
     this.baselineLinkBarEl.hidden = false;
     if (id === 'char-mlp' && engine instanceof Trainer) {
       const policy =
-        engine.lrPolicy === 'bandit' ? `UCB1(${engine.activeBanditMultiplier}×)` : 'FIXED';
+        engine.lrPolicy === 'bandit'
+          ? `UCB1(${engine.activeBanditMultiplier}×)`
+          : engine.lrPolicy === 'fixed'
+            ? 'FIXED'
+            : `${engine.lrPolicy.toUpperCase()}(${engine.lrMultiplier.toFixed(2)}×)`;
       this.baselineLinkBarEl.textContent = `LINKED // ${engine.optimizer.toUpperCase()} · ${engine.activation.toUpperCase()} · ${policy}`;
     } else if (id === 'gradient-optimizers') {
       this.baselineLinkBarEl.textContent = 'LINKED // CHAR-MLP 2D LOSS SLICE';

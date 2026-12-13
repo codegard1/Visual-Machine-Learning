@@ -17,6 +17,8 @@ export type MissionObjective =
       readonly kind: 'win-duels';
       /** Duel wins needed while the order is active. */
       readonly wins: number;
+      /** Only duels started by swapping this stage slot count. */
+      readonly slot?: { readonly id: string; readonly label: string };
     };
 
 export interface Mission {
@@ -76,12 +78,21 @@ export const MISSIONS: readonly Mission[] = [
       stepBudget: 220,
       requires: [{ key: 'activation', anyOf: ['relu', 'gelu'], label: 'RELU OR GELU UNIT' }],
     },
-    unlocks: ['lrPolicy:bandit', 'probe:*'],
-    unlockLabel: 'BANDIT LR + EMBED PROBES',
+    unlocks: ['lrPolicy:warmup', 'lrPolicy:cosine', 'lrPolicy:step', 'probe:*'],
+    unlockLabel: 'LR SCHEDULES + EMBED PROBES',
+  },
+  {
+    id: 'on-schedule',
+    code: '05',
+    title: 'ON SCHEDULE',
+    brief: 'A fixed step size stalls late in a run. Let it train a while, then swap in a decaying LR policy and beat the ghost.',
+    objective: { kind: 'win-duels', wins: 1, slot: { id: 'lrPolicy', label: 'LR POLICY' } },
+    unlocks: ['lrPolicy:bandit', 'init:*'],
+    unlockLabel: 'BANDIT LR + WEIGHT INITS',
   },
   {
     id: 'field-trials',
-    code: '05',
+    code: '06',
     title: 'FIELD TRIALS',
     brief: 'Run controlled experiments: win three swap duels. Losing costs nothing but time.',
     objective: { kind: 'win-duels', wins: 3 },
@@ -89,8 +100,22 @@ export const MISSIONS: readonly Mission[] = [
     unlockLabel: 'LINEAR UNIT + ALL CORPORA',
   },
   {
+    id: 'cold-start',
+    code: '07',
+    title: 'COLD START',
+    brief: 'Start from a bad draw. Mount the Tiny or Wide weight init and still reach the target; a good optimizer can dig out.',
+    objective: {
+      kind: 'reach-loss',
+      targetLoss: 2.5,
+      stepBudget: 200,
+      requires: [{ key: 'init', anyOf: ['tiny', 'wide'], label: 'TINY OR WIDE INIT' }],
+    },
+    unlocks: [],
+    unlockLabel: '',
+  },
+  {
     id: 'linear-limit',
-    code: '06',
+    code: '08',
     title: 'LINEAR LIMIT',
     brief: 'Remove the nonlinearity entirely and find out how far a linear model can go.',
     objective: {
@@ -104,7 +129,7 @@ export const MISSIONS: readonly Mission[] = [
   },
   {
     id: 'speedrun',
-    code: '07',
+    code: '09',
     title: 'SPEEDRUN',
     brief: 'Everything is unlocked. Assemble the fastest pipeline you can.',
     objective: { kind: 'reach-loss', targetLoss: 2.3, stepBudget: 400 },
@@ -113,7 +138,7 @@ export const MISSIONS: readonly Mission[] = [
   },
   {
     id: 'master-draft',
-    code: '08',
+    code: '10',
     title: 'MASTER DRAFT',
     brief: 'The hard one. Component choice alone will not get you there; swap and tune as you go.',
     objective: { kind: 'reach-loss', targetLoss: 2.22, stepBudget: 500 },
@@ -187,10 +212,11 @@ export function observeTraining(
 export function observeDuel(
   mission: Mission,
   state: MissionRunState,
-  duel: { readonly verdict: DuelVerdict; readonly margin: number },
+  duel: { readonly verdict: DuelVerdict; readonly margin: number; readonly slotId?: string },
 ): MissionRunState {
   if (state.phase !== 'active' || mission.objective.kind !== 'win-duels') return state;
   if (duel.verdict !== 'won') return state;
+  if (mission.objective.slot && mission.objective.slot.id !== duel.slotId) return state;
   const duelWins = state.duelWins + 1;
   if (duelWins < mission.objective.wins) return { ...state, duelWins };
   return { ...state, duelWins, phase: 'complete', stars: starsForMargin(duel.margin) };
@@ -198,7 +224,10 @@ export function observeDuel(
 
 export function describeObjective(mission: Mission): string {
   const o = mission.objective;
-  if (o.kind === 'win-duels') return o.wins === 1 ? 'WIN 1 SWAP DUEL' : `WIN ${o.wins} SWAP DUELS`;
+  if (o.kind === 'win-duels') {
+    const via = o.slot ? ` BY SWAPPING ${o.slot.label}` : '';
+    return (o.wins === 1 ? 'WIN 1 SWAP DUEL' : `WIN ${o.wins} SWAP DUELS`) + via;
+  }
   const req = (o.requires ?? []).map((r) => ` WITH ${r.label}`).join('');
   return `LOSS ≤ ${o.targetLoss.toFixed(2)} IN ${o.stepBudget} STEPS${req}`;
 }

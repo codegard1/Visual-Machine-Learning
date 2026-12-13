@@ -6,7 +6,7 @@ import type {
   WeightTelemetry,
 } from '../telemetry/types';
 import type { HyperparameterValue } from '../telemetry/types';
-import { CharModel, type CharActivation } from './charModel';
+import { CharModel, CHAR_INITS, type CharActivation, type CharInit } from './charModel';
 import {
   DEFAULT_CORPUS,
   DEFAULT_CORPUS_ID,
@@ -19,7 +19,36 @@ import type { AlgorithmEngine, AlgorithmWeights } from './engine';
 import { Rng } from './rng';
 
 export type TrainerOptimizerKind = 'sgd' | 'momentum' | 'rmsprop' | 'adam';
-export type TrainerLrPolicy = 'fixed' | 'bandit';
+export type TrainerLrPolicy = 'fixed' | 'bandit' | 'warmup' | 'cosine' | 'step';
+
+export const TRAINER_LR_POLICIES: readonly TrainerLrPolicy[] = ['fixed', 'bandit', 'warmup', 'cosine', 'step'];
+
+/** Steps over which `warmup` ramps from 10% to the full learning rate. */
+export const LR_WARMUP_STEPS = 40;
+/** Steps over which `cosine` anneals from the full learning rate to its floor. */
+export const LR_COSINE_STEPS = 300;
+/** `step` halves the learning rate every this many steps. */
+export const LR_STEP_EVERY = 100;
+const LR_SCHEDULE_FLOOR = 0.1;
+
+/**
+ * Learning-rate multiplier of a deterministic schedule, `policySteps` steps
+ * after the policy was mounted (so a mid-run swap starts the schedule there).
+ */
+export function lrScheduleMultiplier(policy: TrainerLrPolicy, policySteps: number): number {
+  const t = Math.max(0, policySteps);
+  if (policy === 'warmup') {
+    return t >= LR_WARMUP_STEPS ? 1 : LR_SCHEDULE_FLOOR + (1 - LR_SCHEDULE_FLOOR) * (t / LR_WARMUP_STEPS);
+  }
+  if (policy === 'cosine') {
+    const progress = Math.min(1, t / LR_COSINE_STEPS);
+    return LR_SCHEDULE_FLOOR + (1 - LR_SCHEDULE_FLOOR) * 0.5 * (1 + Math.cos(Math.PI * progress));
+  }
+  if (policy === 'step') {
+    return Math.max(LR_SCHEDULE_FLOOR, Math.pow(0.5, Math.floor(t / LR_STEP_EVERY)));
+  }
+  return 1;
+}
 
 export interface TrainerConfig {
   readonly corpusId: CorpusId;
@@ -34,6 +63,8 @@ export interface TrainerConfig {
   readonly optimizer: TrainerOptimizerKind;
   readonly activation: CharActivation;
   readonly lrPolicy: TrainerLrPolicy;
+  /** Hidden-weight initialization scheme (default `scaled`). */
+  readonly init: CharInit;
   readonly seed: number;
   /** How many top softmax entries to report. */
   readonly topK: number;
@@ -63,6 +94,7 @@ export const DEFAULT_TRAINER_CONFIG: TrainerConfig = {
   optimizer: 'sgd',
   activation: 'tanh',
   lrPolicy: 'fixed',
+  init: 'scaled',
   seed: 1337,
   topK: 8,
   sampleEvery: 25,
@@ -93,6 +125,7 @@ export class Trainer implements AlgorithmEngine<TrainingSnapshot, NetworkTopolog
   optimizer: TrainerOptimizerKind;
   activation: CharActivation;
   lrPolicy: TrainerLrPolicy;
+  init: CharInit;
   hiddenLayers: number;
 
   private activeCorpus: string;
@@ -101,6 +134,8 @@ export class Trainer implements AlgorithmEngine<TrainingSnapshot, NetworkTopolog
   private rng!: Rng;
   private sampleRng!: Rng;
   private stepCount = 0;
+  /** Steps trained since the current LR policy was mounted. */
+  private policySteps = 0;
   private optStep = 0;
   private lastLoss = 0;
   private smoothed = 0;
@@ -135,6 +170,7 @@ export class Trainer implements AlgorithmEngine<TrainingSnapshot, NetworkTopolog
     this.optimizer = this.config.optimizer;
     this.activation = this.config.activation;
     this.lrPolicy = this.config.lrPolicy;
+    this.init = CHAR_INITS.includes(this.config.init) ? this.config.init : 'scaled';
     this.hiddenLayers = Math.max(1, Math.min(3, Math.trunc(this.config.hiddenLayers ?? 1)));
     this.initCorpusAndModel(corpus);
   }
@@ -151,6 +187,7 @@ export class Trainer implements AlgorithmEngine<TrainingSnapshot, NetworkTopolog
     this.rng = new Rng(seed);
     this.sampleRng = new Rng(seed ^ 0x9e3779b9);
     this.stepCount = 0;
+    this.policySteps = 0;
     this.optStep = 0;
     this.lastTableBefore = null;
     this.lastTableDelta = null;
@@ -165,6 +202,7 @@ export class Trainer implements AlgorithmEngine<TrainingSnapshot, NetworkTopolog
       },
       this.rng,
       this.activation,
+      this.init,
     );
     const optBuffers: Record<string, OptimizerTensorBuffers> = {};
     for (const [name, tensor] of Object.entries(this.model.getNamedParameters())) {
@@ -241,6 +279,7 @@ export class Trainer implements AlgorithmEngine<TrainingSnapshot, NetworkTopolog
       optimizer: this.optimizer,
       activation: this.activation,
       lrPolicy: this.lrPolicy,
+      init: this.init,
     };
   }
 
@@ -302,12 +341,23 @@ export class Trainer implements AlgorithmEngine<TrainingSnapshot, NetworkTopolog
       return;
     }
     if (key === 'lrPolicy') {
-      if (value !== 'fixed' && value !== 'bandit') {
+      if (!TRAINER_LR_POLICIES.includes(value as TrainerLrPolicy)) {
         throw new Error(`Invalid trainer lrPolicy "${String(value)}"`);
       }
       if (value !== this.lrPolicy) {
-        this.lrPolicy = value;
+        this.lrPolicy = value as TrainerLrPolicy;
+        this.policySteps = 0;
         this.resetBanditState();
+      }
+      return;
+    }
+    if (key === 'init') {
+      if (!CHAR_INITS.includes(value as CharInit)) {
+        throw new Error(`Invalid trainer init "${String(value)}"`);
+      }
+      if (value !== this.init) {
+        this.init = value as CharInit;
+        this.initCorpusAndModel(this.activeCorpus);
       }
       return;
     }
@@ -429,6 +479,7 @@ export class Trainer implements AlgorithmEngine<TrainingSnapshot, NetworkTopolog
     this.lastEffectiveLr = checkpoint.learningRate;
     this.lastTableBefore = null;
     this.lastTableDelta = null;
+    this.policySteps = checkpoint.step;
     this.resetOptimizerBuffers();
     this.resetBanditState();
 
@@ -499,6 +550,8 @@ export class Trainer implements AlgorithmEngine<TrainingSnapshot, NetworkTopolog
     if (this.lrPolicy === 'bandit') {
       armIndex = this.selectBanditArm();
       effectiveLr = this.learningRate * BANDIT_LR_MULTIPLIERS[armIndex];
+    } else {
+      effectiveLr = this.learningRate * lrScheduleMultiplier(this.lrPolicy, this.policySteps);
     }
 
     const tableBefore = this.model.C.slice();
@@ -530,10 +583,28 @@ export class Trainer implements AlgorithmEngine<TrainingSnapshot, NetworkTopolog
     this.lastLoss = loss;
     this.smoothed = this.stepCount === 0 ? loss : this.smoothed + LOSS_EMA * (loss - this.smoothed);
     this.stepCount++;
+    this.policySteps++;
     if (this.stepCount % this.config.sampleEvery === 0) {
       this.sampleText = this.generate(this.config.sampleLength);
     }
     return loss;
+  }
+
+  /** Steps trained since the current LR policy was mounted (drives the schedules). */
+  get lrPolicySteps(): number {
+    return this.policySteps;
+  }
+
+  /** Aligns the schedule clock, e.g. when a duel ghost is forked mid-schedule. */
+  setLrPolicySteps(steps: number): void {
+    this.policySteps = Math.max(0, Math.round(steps));
+  }
+
+  /** Current learning-rate multiplier applied by the mounted LR policy. */
+  get lrMultiplier(): number {
+    return this.lrPolicy === 'bandit'
+      ? this.activeBanditMultiplier
+      : lrScheduleMultiplier(this.lrPolicy, this.policySteps);
   }
 
   get activeBanditMultiplier(): number {

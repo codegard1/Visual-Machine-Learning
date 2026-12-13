@@ -648,6 +648,7 @@ export class BaselineOptimizerBridge
 function formatModifierLabel(trainer: Trainer): string {
   const parts = [trainer.optimizer.toUpperCase(), trainer.activation.toUpperCase()];
   if (trainer.lrPolicy === 'bandit') parts.push('UCB1');
+  else if (trainer.lrPolicy !== 'fixed') parts.push(trainer.lrPolicy.toUpperCase());
   return parts.join(' · ');
 }
 

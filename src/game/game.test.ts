@@ -14,6 +14,7 @@ import {
   observeDuel,
   observeTraining,
   rankFor,
+  rankedMatchups,
   recordDuel,
   recordMission,
   sanitizeProgress,
@@ -157,5 +158,61 @@ describe('game progress (#40)', () => {
       sanitizeProgress({ mode: 'x', xp: -5, duels: { won: 'many' }, missions: { bogus: { stars: 3 }, speedrun: { stars: 99 } } }),
     ).toEqual({ ...EMPTY_PROGRESS, missions: { speedrun: { stars: 3 } } });
     expect(new GameProgressStore(null).progress).toEqual(EMPTY_PROGRESS);
+  });
+});
+
+describe('schedules, inits and field notes (#40)', () => {
+  it('a slot-restricted duel order ignores wins from other slots', () => {
+    const mission = missionById('on-schedule')!;
+    expect(describeObjective(mission)).toContain('LR POLICY');
+    let state = startMission(mission);
+    state = observeDuel(mission, state, { verdict: 'won', margin: 0.2, slotId: 'optimizer' });
+    expect(state.phase).toBe('active');
+    state = observeDuel(mission, state, { verdict: 'won', margin: 0.2 });
+    expect(state.phase).toBe('active');
+    state = observeDuel(mission, state, { verdict: 'won', margin: 0.2, slotId: 'lrPolicy' });
+    expect(state.phase).toBe('complete');
+    expect(state.stars).toBe(3);
+  });
+
+  it('weight inits and the bandit are earned after the schedules', () => {
+    let progress = campaign;
+    expect(isComponentAvailable(progress, 'init', 'tiny', 'scaled')).toBe(false);
+    expect(isComponentAvailable(progress, 'lrPolicy', 'cosine', 'fixed')).toBe(false);
+    progress = recordMission(progress, missionById('rectified')!, 1).progress;
+    expect(isComponentAvailable(progress, 'lrPolicy', 'cosine', 'fixed')).toBe(true);
+    expect(isComponentAvailable(progress, 'lrPolicy', 'bandit', 'fixed')).toBe(false);
+    progress = recordMission(progress, missionById('on-schedule')!, 1).progress;
+    expect(isComponentAvailable(progress, 'lrPolicy', 'bandit', 'fixed')).toBe(true);
+    expect(isComponentAvailable(progress, 'init', 'tiny', 'scaled')).toBe(true);
+  });
+
+  it('keeps a per-matchup ledger and the best step count, and sanitizes both', () => {
+    const a = { challenger: 'OPT ADAM', defender: 'OPT SGD' };
+    const b = { challenger: 'LR STEP', defender: 'LR FIXED' };
+    let progress = recordDuel(EMPTY_PROGRESS, 'won', 0.1, a);
+    progress = recordDuel(progress, 'lost', -0.04, a);
+    progress = recordDuel(progress, 'draw', 0.01, b);
+    progress = recordDuel(progress, 'won', 0.3);
+    expect(progress.duels).toEqual({ won: 2, lost: 1, drawn: 1 });
+    const ranked = rankedMatchups(progress);
+    expect(ranked.map((m) => m.challenger)).toEqual(['OPT ADAM', 'LR STEP']);
+    expect(ranked[0]).toMatchObject({ won: 1, lost: 1, drawn: 0 });
+    expect(ranked[0].marginSum).toBeCloseTo(0.06);
+
+    const mission = missionById('first-light')!;
+    progress = recordMission(progress, mission, 2, 150).progress;
+    progress = recordMission(progress, mission, 1, 190).progress;
+    expect(progress.missions[mission.id]).toEqual({ stars: 2, bestSteps: 150 });
+    progress = recordMission(progress, mission, 3, 90).progress;
+    expect(progress.missions[mission.id]).toEqual({ stars: 3, bestSteps: 90 });
+
+    expect(sanitizeProgress(JSON.parse(JSON.stringify(progress)))).toEqual(progress);
+    const hostile = sanitizeProgress({
+      matchups: { x: { challenger: 5, defender: 'B' }, y: null, z: { challenger: 'A', defender: 'B', won: -3, marginSum: 'NaN' } },
+    });
+    expect(rankedMatchups(hostile)).toEqual([
+      { challenger: 'A', defender: 'B', won: 0, lost: 0, drawn: 0, marginSum: 0 },
+    ]);
   });
 });

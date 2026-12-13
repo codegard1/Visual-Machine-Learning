@@ -2,6 +2,24 @@ import { Rng } from './rng';
 
 export type CharActivation = 'tanh' | 'relu' | 'gelu' | 'linear';
 
+/**
+ * Hidden-weight initialization scheme.
+ * - `scaled`: gain 5/3 over sqrt(fan-in), tuned for tanh (baseline)
+ * - `he`: sqrt(2 / fan-in), tuned for ReLU-family units
+ * - `tiny`: near-zero weights, so early gradients barely reach the embeddings
+ * - `wide`: unit-variance weights, which saturate tanh and blow up pre-activations
+ */
+export type CharInit = 'scaled' | 'he' | 'tiny' | 'wide';
+
+export const CHAR_INITS: readonly CharInit[] = ['scaled', 'he', 'tiny', 'wide'];
+
+function hiddenInitScale(init: CharInit, fanIn: number): number {
+  if (init === 'he') return Math.sqrt(2 / fanIn);
+  if (init === 'tiny') return 0.01;
+  if (init === 'wide') return 1;
+  return 5 / 3 / Math.sqrt(fanIn);
+}
+
 const SQRT_2_OVER_PI = Math.sqrt(2 / Math.PI);
 
 /** Hyper-parameters defining the shape of the character MLP. */
@@ -79,7 +97,12 @@ export class CharModel {
   /** Output bias when 1 hidden layer, or second hidden layer bias when >1. */
   readonly b2: Float32Array;
 
-  constructor(shape: CharModelShape, rng: Rng, activation: CharActivation = 'tanh') {
+  constructor(
+    shape: CharModelShape,
+    rng: Rng,
+    activation: CharActivation = 'tanh',
+    init: CharInit = 'scaled',
+  ) {
     const k = Math.max(1, Math.min(3, Math.trunc(shape.hiddenLayers ?? 1)));
     this.shape = {
       vocabSize: shape.vocabSize,
@@ -97,7 +120,7 @@ export class CharModel {
     const hBiases: Float32Array[] = [];
     for (let l = 0; l < k; l++) {
       const fanIn = l === 0 ? D : H;
-      hWeights.push(randn(fanIn * H, 5 / 3 / Math.sqrt(fanIn), rng));
+      hWeights.push(randn(fanIn * H, hiddenInitScale(init, fanIn), rng));
       hBiases.push(randn(H, 0.01, rng));
     }
     this.hiddenWeights = hWeights;

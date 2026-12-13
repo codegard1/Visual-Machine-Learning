@@ -1,6 +1,7 @@
 import {
   describeObjective,
   type GameMode,
+  type MatchupRecord,
   type Mission,
   type MissionRunState,
   type RankInfo,
@@ -11,6 +12,8 @@ export interface GamePanelMissionRow {
   readonly mission: Mission;
   readonly stars: number;
   readonly available: boolean;
+  /** Fewest steps used to clear the order, when recorded. */
+  readonly bestSteps?: number;
 }
 
 export interface GamePanelState {
@@ -22,7 +25,12 @@ export interface GamePanelState {
   readonly duel: SwapDuelStatus | null;
   readonly missions: readonly GamePanelMissionRow[];
   readonly activeMission: MissionRunState | null;
+  /** Field notes: duel record per swap matchup, most-tested first. */
+  readonly matchups?: readonly MatchupRecord[];
 }
+
+/** Rows of field notes shown before the list is cut off. */
+const MAX_NOTE_ROWS = 6;
 
 export interface GamePanelActions {
   onSetMode(mode: GameMode): void;
@@ -53,6 +61,7 @@ export class GamePanel {
   private readonly duelEl: HTMLElement;
   private readonly orderEl: HTMLElement;
   private readonly listEl: HTMLElement;
+  private readonly notesEl: HTMLElement;
   private signature = '';
 
   constructor(root: HTMLElement, actions: GamePanelActions) {
@@ -75,6 +84,7 @@ export class GamePanel {
       <div class="game-duel" data-game="duel"></div>
       <div class="game-order" data-game="order" hidden></div>
       <div class="game-list" data-game="list" hidden></div>
+      <div class="game-notes" data-game="notes" hidden></div>
     `;
     const q = <T extends HTMLElement>(sel: string): T => {
       const el = root.querySelector<T>(sel);
@@ -89,6 +99,7 @@ export class GamePanel {
     this.duelEl = q('[data-game="duel"]');
     this.orderEl = q('[data-game="order"]');
     this.listEl = q('[data-game="list"]');
+    this.notesEl = q('[data-game="notes"]');
     root.addEventListener('click', this.onClick);
   }
 
@@ -105,7 +116,8 @@ export class GamePanel {
         state.duel.defenderLoss.toFixed(3),
         state.duel.challenger,
       ],
-      state.missions.map((m) => [m.stars, m.available]),
+      state.missions.map((m) => [m.stars, m.available, m.bestSteps ?? 0]),
+      (state.matchups ?? []).slice(0, MAX_NOTE_ROWS).map((m) => [m.challenger, m.defender, m.won, m.lost, m.drawn]),
       state.activeMission && [
         state.activeMission.missionId,
         state.activeMission.phase,
@@ -128,6 +140,30 @@ export class GamePanel {
     this.renderDuel(state.duel);
     this.renderOrder(state);
     this.renderList(state);
+    this.renderNotes(state.matchups ?? []);
+  }
+
+  private renderNotes(matchups: readonly MatchupRecord[]): void {
+    if (matchups.length === 0) {
+      this.notesEl.hidden = true;
+      return;
+    }
+    this.notesEl.hidden = false;
+    const rows = matchups.slice(0, MAX_NOTE_ROWS).map((m) => {
+      const total = Math.max(1, m.won + m.lost + m.drawn);
+      const mean = m.marginSum / total;
+      const row = document.createElement('div');
+      row.className = 'game-note-row';
+      row.classList.add(mean > 0.02 ? 'is-won' : mean < -0.02 ? 'is-lost' : 'is-draw');
+      row.title = `Swapping ${m.defender} for ${m.challenger}: ${m.won} won, ${m.lost} lost, ${m.drawn} drawn; mean held-out loss change ${(-mean).toFixed(3)}`;
+      row.append(
+        textDiv('game-note-name', `${m.challenger} \u203A ${m.defender}`),
+        textDiv('game-note-record', `${m.won}-${m.lost}-${m.drawn}`),
+        textDiv('game-note-margin', `${mean >= 0 ? '+' : ''}${mean.toFixed(3)}`),
+      );
+      return row;
+    });
+    this.notesEl.replaceChildren(textDiv('game-notes-title', 'FIELD NOTES \u00B7 W-L-D \u00B7 MEAN MARGIN'), ...rows);
   }
 
   dispose(): void {
@@ -242,6 +278,7 @@ export class GamePanel {
           row.mission.unlockLabel ? ` \u00B7 unlocks ${row.mission.unlockLabel}` : ''
         }`;
         const stars = textDiv('game-list-stars', row.available ? starString(row.stars) : 'LOCKED');
+        if (row.bestSteps) stars.title = `Best: ${row.bestSteps} steps`;
         const start = button(row.stars > 0 ? 'REPLAY' : 'START', { gameStart: row.mission.id });
         start.disabled = !row.available || row.mission.id === activeId;
         el.append(label, stars, start);

@@ -5,6 +5,34 @@ export type GameMode = 'free' | 'campaign';
 
 export interface MissionRecord {
   readonly stars: number;
+  /** Fewest steps used to clear a loss-target order, when recorded. */
+  readonly bestSteps?: number;
+}
+
+/** Running record of one swap matchup, e.g. `OPT ADAM` against `OPT SGD`. */
+export interface MatchupRecord {
+  readonly challenger: string;
+  readonly defender: string;
+  readonly won: number;
+  readonly lost: number;
+  readonly drawn: number;
+  /** Sum of duel margins (positive favours the challenger). */
+  readonly marginSum: number;
+}
+
+export const MAX_MATCHUPS = 40;
+
+export function matchupKey(challenger: string, defender: string): string {
+  return `${challenger}>${defender}`;
+}
+
+export function matchupTotal(m: MatchupRecord): number {
+  return m.won + m.lost + m.drawn;
+}
+
+/** Matchups with the most trials first. */
+export function rankedMatchups(progress: GameProgress): MatchupRecord[] {
+  return Object.values(progress.matchups).sort((a, b) => matchupTotal(b) - matchupTotal(a));
 }
 
 export interface GameProgress {
@@ -13,6 +41,8 @@ export interface GameProgress {
   readonly xp: number;
   readonly duels: { readonly won: number; readonly lost: number; readonly drawn: number };
   readonly missions: Readonly<Record<string, MissionRecord>>;
+  /** Field notes: duel results per swap matchup. */
+  readonly matchups: Readonly<Record<string, MatchupRecord>>;
 }
 
 export const EMPTY_PROGRESS: GameProgress = {
@@ -21,6 +51,7 @@ export const EMPTY_PROGRESS: GameProgress = {
   xp: 0,
   duels: { won: 0, lost: 0, drawn: 0 },
   missions: {},
+  matchups: {},
 };
 
 export const RANKS: readonly { readonly title: string; readonly xp: number }[] = [
@@ -84,13 +115,27 @@ export function isComponentAvailable(
   return unlocked.has(`${slotId}:${value}`) || unlocked.has(`${slotId}:*`);
 }
 
-export function recordDuel(progress: GameProgress, verdict: DuelVerdict, margin: number): GameProgress {
-  const duels = {
-    won: progress.duels.won + (verdict === 'won' ? 1 : 0),
-    lost: progress.duels.lost + (verdict === 'lost' ? 1 : 0),
-    drawn: progress.duels.drawn + (verdict === 'draw' ? 1 : 0),
-  };
-  return { ...progress, duels, xp: progress.xp + duelXp(verdict, margin) };
+export function recordDuel(
+  progress: GameProgress,
+  verdict: DuelVerdict,
+  margin: number,
+  matchup?: { readonly challenger: string; readonly defender: string },
+): GameProgress {
+  const tally = <T extends { won: number; lost: number; drawn: number }>(t: T) => ({
+    won: t.won + (verdict === 'won' ? 1 : 0),
+    lost: t.lost + (verdict === 'lost' ? 1 : 0),
+    drawn: t.drawn + (verdict === 'draw' ? 1 : 0),
+  });
+  let matchups = progress.matchups;
+  if (matchup && matchup.challenger && matchup.defender) {
+    const key = matchupKey(matchup.challenger, matchup.defender);
+    const prev = matchups[key] ?? { ...matchup, won: 0, lost: 0, drawn: 0, marginSum: 0 };
+    if (key in matchups || Object.keys(matchups).length < MAX_MATCHUPS) {
+      const safeMargin = Number.isFinite(margin) ? margin : 0;
+      matchups = { ...matchups, [key]: { ...prev, ...tally(prev), marginSum: prev.marginSum + safeMargin } };
+    }
+  }
+  return { ...progress, duels: tally(progress.duels), matchups, xp: progress.xp + duelXp(verdict, margin) };
 }
 
 export interface MissionReward {
@@ -100,15 +145,28 @@ export interface MissionReward {
 }
 
 /** Records a cleared order; only an improved star count pays out again. */
-export function recordMission(progress: GameProgress, mission: Mission, stars: number): MissionReward {
-  const previous = progress.missions[mission.id]?.stars ?? 0;
+export function recordMission(
+  progress: GameProgress,
+  mission: Mission,
+  stars: number,
+  steps?: number,
+): MissionReward {
+  const record = progress.missions[mission.id];
+  const previous = record?.stars ?? 0;
+  const candidates = [record?.bestSteps, mission.objective.kind === 'reach-loss' ? steps : undefined].filter(
+    (n): n is number => typeof n === 'number' && n > 0,
+  );
+  const bestSteps = candidates.length > 0 ? Math.min(...candidates) : undefined;
   const best = Math.max(previous, Math.max(1, Math.min(3, Math.round(stars))));
   const xpGained = (best - previous) * XP_PER_STAR;
   return {
     progress: {
       ...progress,
       xp: progress.xp + xpGained,
-      missions: { ...progress.missions, [mission.id]: { stars: best } },
+      missions: {
+        ...progress.missions,
+        [mission.id]: bestSteps !== undefined ? { stars: best, bestSteps } : { stars: best },
+      },
     },
     xpGained,
     firstClear: previous === 0,
@@ -180,7 +238,29 @@ export function sanitizeProgress(value: unknown): GameProgress {
   for (const mission of MISSIONS) {
     const entry = rawMissions[mission.id];
     const stars = typeof entry === 'object' && entry !== null ? count((entry as Record<string, unknown>).stars) : 0;
-    if (stars > 0) missions[mission.id] = { stars: Math.min(3, stars) };
+    const bestSteps = typeof entry === 'object' && entry !== null ? count((entry as Record<string, unknown>).bestSteps) : 0;
+    if (stars > 0) missions[mission.id] = bestSteps > 0 ? { stars: Math.min(3, stars), bestSteps } : { stars: Math.min(3, stars) };
+  }
+  const rawMatchups = (typeof raw.matchups === 'object' && raw.matchups !== null ? raw.matchups : {}) as Record<
+    string,
+    unknown
+  >;
+  const matchups: Record<string, MatchupRecord> = {};
+  for (const entry of Object.values(rawMatchups).slice(0, MAX_MATCHUPS)) {
+    if (typeof entry !== 'object' || entry === null) continue;
+    const m = entry as Record<string, unknown>;
+    if (typeof m.challenger !== 'string' || typeof m.defender !== 'string') continue;
+    const challenger = m.challenger.slice(0, 40);
+    const defender = m.defender.slice(0, 40);
+    if (!challenger || !defender) continue;
+    matchups[matchupKey(challenger, defender)] = {
+      challenger,
+      defender,
+      won: count(m.won),
+      lost: count(m.lost),
+      drawn: count(m.drawn),
+      marginSum: typeof m.marginSum === 'number' && Number.isFinite(m.marginSum) ? m.marginSum : 0,
+    };
   }
   return {
     version: 1,
@@ -188,5 +268,6 @@ export function sanitizeProgress(value: unknown): GameProgress {
     xp: count(raw.xp),
     duels: { won: count(duels.won), lost: count(duels.lost), drawn: count(duels.drawn) },
     missions,
+    matchups,
   };
 }

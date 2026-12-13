@@ -9,7 +9,14 @@ import type { AlgorithmDescriptor, HyperparameterValue } from '../telemetry/type
  * params form, swap markers and persistence all derive from that one fact, so
  * plugging a new architecture into the stage needs no HUD changes.
  */
-export type StageSlotId = 'corpus' | 'probe' | 'model' | 'activation' | 'optimizer' | 'lrPolicy';
+export type StageSlotId =
+  | 'corpus'
+  | 'probe'
+  | 'model'
+  | 'init'
+  | 'activation'
+  | 'optimizer'
+  | 'lrPolicy';
 
 /** `forward` slots carry data toward the output; `feedback` slots act on the backward pass. */
 export type StageRail = 'forward' | 'feedback';
@@ -30,6 +37,7 @@ export const STAGE_SLOTS: readonly StageSlotDefinition[] = [
   { id: 'corpus', label: 'CORPUS', shortLabel: 'DATA', rail: 'forward', paramKey: 'corpus', hotSwappable: false },
   { id: 'probe', label: 'EMBED PROBE', shortLabel: 'PROBE', rail: 'forward', paramKey: 'probe', hotSwappable: true },
   { id: 'model', label: 'MODEL', shortLabel: 'MODEL', rail: 'forward', paramKey: null, hotSwappable: false },
+  { id: 'init', label: 'WEIGHT INIT', shortLabel: 'INIT', rail: 'forward', paramKey: 'init', hotSwappable: false },
   { id: 'activation', label: 'HIDDEN UNIT', shortLabel: 'UNIT', rail: 'forward', paramKey: 'activation', hotSwappable: true },
   { id: 'optimizer', label: 'OPTIMIZER', shortLabel: 'OPT', rail: 'feedback', paramKey: 'optimizer', hotSwappable: true },
   { id: 'lrPolicy', label: 'LR POLICY', shortLabel: 'LR', rail: 'feedback', paramKey: 'lrPolicy', hotSwappable: true },

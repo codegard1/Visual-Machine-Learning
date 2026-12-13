@@ -40,9 +40,10 @@ rest of the pipeline keeps running.
 | Forward  | CORPUS      | Restarts the run on a new dataset                                  |
 | Forward  | EMBED PROBE | Mounts a probe fed by the live embedding table (observer only)     |
 | Forward  | MODEL       | Mounts a different core architecture                               |
+| Forward  | WEIGHT INIT | Restarts the run from a different draw (scaled, He, tiny, wide)    |
 | Forward  | HIDDEN UNIT | Hot swap: keeps weights and step count                             |
 | Backward | OPTIMIZER   | Hot swap; mounts a loss-slice race on the stage corpus/hidden unit |
-| Backward | LR POLICY   | Hot swap; mounts the UCB1 arm gauge                                |
+| Backward | LR POLICY   | Hot swap: fixed, warmup, cosine, step decay, or the UCB1 bandit    |
 
 - Hot swaps drop a marker on the metric trace, and the `SWAP ... Δ` readout
   shows the change in smoothed loss since the swap.
@@ -60,9 +61,11 @@ The `WORK ORDERS` panel (left column) turns stage experiments into a game.
   component. Both train for 120 steps and are scored on the same held-out
   examples; the ghost's loss is drawn dashed on the metric trace. Lower loss
   wins, and the verdict pays XP toward a rank.
-- **Campaign**: eight work orders on the Char-MLP stage (reach a loss within a
-  step budget, or win duels). Stars reward speed or margin. Each order unlocks
+- **Campaign**: ten work orders on the Char-MLP stage (reach a loss within a
+  step budget, or win duels, sometimes with a required component or slot). Stars reward speed or margin. Each order unlocks
   components; in campaign mode locked components cannot be mounted.
+- **Field notes**: the panel keeps a W-L-D record and mean margin for each
+  swap matchup you have tested, so results accumulate across runs.
 - **Free play** (default) keeps every component available; duels and XP still
   run.
 - Progress is stored in the browser (`localStorage`, key `vml.game.v1`).
