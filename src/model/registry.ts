@@ -1,6 +1,7 @@
 import {
   AttentionArcView,
   CompositePipelineScene,
+  CorpusStationView,
   GridWorldView,
   LossSurfaceView,
   MatrixHeatmapView,
@@ -26,12 +27,19 @@ import { CORPUS_CATALOG, isCorpusId, type CorpusId } from './corpus';
 import type { AlgorithmEngine } from './engine';
 import {
   DEFAULT_TRAINER_CONFIG,
+  TRAINER_LR_POLICIES,
   Trainer,
   type TrainerCheckpointState,
   type TrainerLrPolicy,
   type TrainerOptimizerKind,
 } from './trainer';
-import type { CharActivation } from './charModel';
+import {
+  SLOT_LR_POLICIES,
+  SLOT_OPTIMIZER_KINDS,
+  type SlotLrPolicy,
+  type SlotOptimizerKind,
+} from './slotOptimizer';
+import { CHAR_INITS, type CharActivation, type CharInit } from './charModel';
 import {
   CLUSTERING_DESCRIPTOR,
   ClusteringEngine,
@@ -123,23 +131,38 @@ export const CHAR_MLP_DESCRIPTOR: AlgorithmDescriptor = {
       key: 'lrPolicy',
       label: 'LR policy',
       options: [
-        { value: 'fixed', label: 'Fixed LR' },
+        { value: 'fixed', label: 'Fixed (Baseline)' },
+        { value: 'warmup', label: 'Warmup Ramp' },
+        { value: 'cosine', label: 'Cosine Anneal' },
+        { value: 'step', label: 'Step Decay' },
         { value: 'bandit', label: 'Bandit UCB1' },
       ],
       defaultValue: DEFAULT_TRAINER_CONFIG.lrPolicy,
     },
     {
       kind: 'select',
+      key: 'init',
+      label: 'Weight init',
+      options: [
+        { value: 'scaled', label: 'Scaled (Baseline)' },
+        { value: 'he', label: 'He' },
+        { value: 'tiny', label: 'Tiny (0.01)' },
+        { value: 'wide', label: 'Wide (1.0)' },
+      ],
+      defaultValue: DEFAULT_TRAINER_CONFIG.init,
+    },
+    {
+      kind: 'select',
       key: 'probe',
       label: 'Embed probe',
       options: [
+        // Only probes that can consume the live embedding cloud are offered here;
+        // k-NN / DBSCAN and Tree / Forest still run on synthetic data in SANDBOX.
         { value: 'none', label: 'None (Baseline)' },
         { value: 'pca-svd', label: 'PCA / SVD' },
         { value: 'kmeans-gmm', label: 'k-Means / GMM' },
-        { value: 'knn-dbscan', label: 'k-NN / DBSCAN' },
         { value: 'logistic-softmax', label: 'Logistic / Softmax' },
         { value: 'svm-kernels', label: 'SVM Kernels' },
-        { value: 'tree-forest', label: 'Tree / Forest' },
       ],
       defaultValue: 'none',
     },
@@ -160,6 +183,7 @@ export const CHAR_MLP_DESCRIPTOR: AlgorithmDescriptor = {
     optimizer: DEFAULT_TRAINER_CONFIG.optimizer,
     activation: DEFAULT_TRAINER_CONFIG.activation,
     lrPolicy: DEFAULT_TRAINER_CONFIG.lrPolicy,
+    init: DEFAULT_TRAINER_CONFIG.init,
     probe: 'none',
     learningRate: DEFAULT_TRAINER_CONFIG.learningRate,
   },
@@ -243,6 +267,20 @@ const BANDIT_COLORS: Record<string, PaletteColorKey> = {
   thompson: 'phosphor',
 };
 
+/** OPTIMIZER and LR POLICY slot values for the cores trained by `SlotOptimizer`. */
+function slotOptimizerParams(
+  params: Readonly<Record<string, HyperparameterValue>> | undefined,
+): { optimizer?: SlotOptimizerKind; lrPolicy?: SlotLrPolicy } {
+  const optimizer = strParam(params, 'optimizer');
+  const lrPolicy = strParam(params, 'lrPolicy');
+  return {
+    ...(SLOT_OPTIMIZER_KINDS.includes(optimizer as SlotOptimizerKind)
+      ? { optimizer: optimizer as SlotOptimizerKind }
+      : {}),
+    ...(SLOT_LR_POLICIES.includes(lrPolicy as SlotLrPolicy) ? { lrPolicy: lrPolicy as SlotLrPolicy } : {}),
+  };
+}
+
 function createBuiltInEntries(): readonly AlgorithmEntry[] {
   const charMlp: AlgorithmEntry<TrainingSnapshot, NetworkTopology, Trainer> = {
     descriptor: CHAR_MLP_DESCRIPTOR,
@@ -261,6 +299,7 @@ function createBuiltInEntries(): readonly AlgorithmEntry[] {
       const optimizer = strParam(params, 'optimizer');
       const activation = strParam(params, 'activation');
       const lrPolicy = strParam(params, 'lrPolicy');
+      const init = strParam(params, 'init');
       return new Trainer({
         seed,
         ...(isCorpusId(corpus) ? { corpusId: corpus as CorpusId } : {}),
@@ -278,9 +317,10 @@ function createBuiltInEntries(): readonly AlgorithmEntry[] {
         activation === 'linear'
           ? { activation: activation as CharActivation }
           : {}),
-        ...(lrPolicy === 'fixed' || lrPolicy === 'bandit'
+        ...(TRAINER_LR_POLICIES.includes(lrPolicy as TrainerLrPolicy)
           ? { lrPolicy: lrPolicy as TrainerLrPolicy }
           : {}),
+        ...(CHAR_INITS.includes(init as CharInit) ? { init: init as CharInit } : {}),
       });
     },
     createScene: (engine) => new CompositePipelineScene(new NetworkView(engine.topology())),
@@ -567,6 +607,7 @@ function createBuiltInEntries(): readonly AlgorithmEntry[] {
       const activation = strParam(params, 'activation');
       return new MlpEngine({
         seed,
+        ...slotOptimizerParams(params),
         ...(learningRate !== undefined ? { learningRate } : {}),
         ...(activation === 'relu' || activation === 'tanh' || activation === 'gelu'
           ? { activation }
@@ -595,6 +636,7 @@ function createBuiltInEntries(): readonly AlgorithmEntry[] {
       const activeFilter = numParam(params, 'activeFilter');
       return new CnnEngine({
         seed,
+        ...slotOptimizerParams(params),
         ...(learningRate !== undefined ? { learningRate } : {}),
         ...(activeFilter !== undefined ? { activeFilter: Math.round(activeFilter) } : {}),
       });
@@ -623,14 +665,18 @@ function createBuiltInEntries(): readonly AlgorithmEntry[] {
     createEngine: (seed, params) => {
       const learningRate = numParam(params, 'learningRate');
       const activeHead = numParam(params, 'activeHead');
+      const transformerCorpus = strParam(params, 'corpus');
       return new TransformerEngine({
         seed,
+        ...(isCorpusId(transformerCorpus) ? { corpusId: transformerCorpus } : {}),
+        ...slotOptimizerParams(params),
         ...(learningRate !== undefined ? { learningRate } : {}),
         ...(activeHead !== undefined ? { activeHead: Math.round(activeHead) } : {}),
       });
     },
     createScene: (engine) => {
       const pipeline = new CompositePipelineScene(new AttentionArcView());
+      pipeline.mountSlot('corpus', new CorpusStationView({ contextSize: engine.blockSize }), 1.0);
       pipeline.mountSlot('output', new SoftmaxOutputView(engine.vocab.tokens), 1.0);
       return pipeline;
     },
@@ -638,6 +684,16 @@ function createBuiltInEntries(): readonly AlgorithmEntry[] {
       if (scene instanceof CompositePipelineScene) {
         const core = scene.getSlotFixture('core');
         if (core instanceof AttentionArcView) core.apply(snapshot as AttentionArcPayload);
+        const station = scene.getSlotFixture('corpus');
+        if (station instanceof CorpusStationView) {
+          station.apply({
+            step: snapshot.step,
+            corpusText: snapshot.corpus.text,
+            corpusPosition: snapshot.corpus.position,
+            corpusLabel: snapshot.corpus.label,
+            sample: snapshot.sample,
+          });
+        }
         const out = scene.getSlotFixture('output');
         if (out instanceof SoftmaxOutputView) {
           out.apply({ probabilities: snapshot.outputProbs, targetIndex: snapshot.targetIndex });
@@ -667,6 +723,7 @@ function createBuiltInEntries(): readonly AlgorithmEntry[] {
       const mode = strParam(params, 'mode');
       return new VaeEngine({
         seed,
+        ...slotOptimizerParams(params),
         ...(learningRate !== undefined ? { learningRate } : {}),
         ...(beta !== undefined ? { beta } : {}),
         ...(mode === 'autoencoder' || mode === 'vae' ? { mode } : {}),

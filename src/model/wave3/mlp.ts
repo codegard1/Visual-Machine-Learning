@@ -1,3 +1,4 @@
+import type { StageClocks } from '../stageRecord';
 import type {
   AlgorithmDescriptor,
   HyperparameterValue,
@@ -5,6 +6,13 @@ import type {
 } from '../../telemetry/types';
 import type { AlgorithmEngine, AlgorithmWeights } from '../engine';
 import { Rng } from '../rng';
+import {
+  SLOT_OPTIMIZER_DEFAULTS,
+  SLOT_OPTIMIZER_SPECS,
+  SlotOptimizer,
+  type SlotLrPolicy,
+  type SlotOptimizerKind,
+} from '../slotOptimizer';
 
 export type MlpActivation = 'relu' | 'tanh' | 'gelu';
 export type MlpDataset = 'xor' | 'spiral';
@@ -16,6 +24,10 @@ export interface MlpEngineConfig {
   readonly sampleCount: number;
   readonly hiddenSize: number;
   readonly learningRate: number;
+  /** Update rule mounted in the OPTIMIZER slot (default Adam). */
+  readonly optimizer: SlotOptimizerKind;
+  /** Schedule mounted in the LR POLICY slot (default fixed). */
+  readonly lrPolicy: SlotLrPolicy;
   readonly l2: number;
   readonly gridResolution: number;
 }
@@ -27,6 +39,8 @@ export const DEFAULT_MLP_CONFIG: MlpEngineConfig = {
   sampleCount: 80,
   hiddenSize: 6,
   learningRate: 0.04,
+  optimizer: 'adam',
+  lrPolicy: 'fixed',
   l2: 1e-4,
   gridResolution: 9,
 };
@@ -92,17 +106,16 @@ export const MLP_DESCRIPTOR: AlgorithmDescriptor = {
       step: 0.0001,
       defaultValue: DEFAULT_MLP_CONFIG.l2,
     },
+    ...SLOT_OPTIMIZER_SPECS,
   ],
   defaultHyperparams: {
+    ...SLOT_OPTIMIZER_DEFAULTS,
     learningRate: DEFAULT_MLP_CONFIG.learningRate,
     activation: DEFAULT_MLP_CONFIG.activation,
     l2: DEFAULT_MLP_CONFIG.l2,
   },
 };
 
-const ADAM_BETA1 = 0.9;
-const ADAM_BETA2 = 0.999;
-const ADAM_EPS = 1e-8;
 const GELU_SQRT_2_OVER_PI = Math.sqrt(2 / Math.PI);
 const GELU_COEFF = 0.044715;
 
@@ -125,6 +138,7 @@ export class MlpEngine implements AlgorithmEngine<MlpSnapshot, AlgorithmDescript
 
   readonly #adamM: Float32Array;
   readonly #adamV: Float32Array;
+  readonly #opt: SlotOptimizer;
 
   #learningRate: number;
   #activation: MlpActivation;
@@ -134,6 +148,7 @@ export class MlpEngine implements AlgorithmEngine<MlpSnapshot, AlgorithmDescript
 
   constructor(config: Partial<MlpEngineConfig> = {}) {
     this.#config = { ...DEFAULT_MLP_CONFIG, ...config };
+    this.#opt = new SlotOptimizer(this.#config.optimizer, this.#config.lrPolicy);
     const { sampleCount, hiddenSize, learningRate, l2, gridResolution, activation } = this.#config;
     if (!Number.isInteger(sampleCount) || sampleCount < 8) {
       throw new Error('sampleCount must be an integer >= 8');
@@ -266,8 +281,7 @@ export class MlpEngine implements AlgorithmEngine<MlpSnapshot, AlgorithmDescript
     ];
 
     this.#step++;
-    const bias1 = 1 - Math.pow(ADAM_BETA1, this.#step);
-    const bias2 = 1 - Math.pow(ADAM_BETA2, this.#step);
+    this.#opt.beginStep(this.#learningRate);
 
     let normSq = 0;
     let offset = 0;
@@ -275,13 +289,7 @@ export class MlpEngine implements AlgorithmEngine<MlpSnapshot, AlgorithmDescript
       for (let i = 0; i < param.length; i++) {
         const g = grad[i];
         normSq += g * g;
-        const m = ADAM_BETA1 * this.#adamM[offset] + (1 - ADAM_BETA1) * g;
-        const v = ADAM_BETA2 * this.#adamV[offset] + (1 - ADAM_BETA2) * g * g;
-        this.#adamM[offset] = m;
-        this.#adamV[offset] = v;
-        const mHat = m / bias1;
-        const vHat = v / bias2;
-        param[i] -= (this.#learningRate * mHat) / (Math.sqrt(vHat) + ADAM_EPS);
+        param[i] -= this.#opt.delta(offset, g, this.#adamM, this.#adamV);
         offset++;
       }
     }
@@ -360,12 +368,15 @@ export class MlpEngine implements AlgorithmEngine<MlpSnapshot, AlgorithmDescript
   getHyperparameters(): Readonly<Record<string, HyperparameterValue>> {
     return {
       learningRate: this.#learningRate,
+      optimizer: this.#opt.kind,
+      lrPolicy: this.#opt.lrPolicy,
       activation: this.#activation,
       l2: this.#l2,
     };
   }
 
   setHyperparameter(key: string, value: HyperparameterValue): void {
+    if (this.#opt.setHyperparameter(key, value, this.#adamM, this.#adamV)) return;
     if (key === 'learningRate') {
       if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) {
         throw new Error('learningRate must be positive and finite');
@@ -404,6 +415,14 @@ export class MlpEngine implements AlgorithmEngine<MlpSnapshot, AlgorithmDescript
     };
   }
 
+  getStageClocks(): StageClocks {
+    return this.#opt.clocks;
+  }
+
+  setStageClocks(clocks: StageClocks): void {
+    this.#opt.setClocks(clocks);
+  }
+
   loadWeights(weights: AlgorithmWeights): void {
     const targets: readonly [string, Float32Array | null, number][] = [
       ['step', null, 1],
@@ -429,6 +448,7 @@ export class MlpEngine implements AlgorithmEngine<MlpSnapshot, AlgorithmDescript
       }
     }
     this.#step = weights.step[0];
+    this.#opt.syncToStep(this.#step);
     for (const [key, dest] of targets) {
       if (dest) dest.set(weights[key]);
     }

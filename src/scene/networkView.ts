@@ -9,6 +9,7 @@ import type {
 } from '../telemetry/types';
 import { disposeObject } from './dispose';
 import { EmbeddingStage, type EmbeddingUpdateResult } from './embeddingStage';
+import { SAMPLE_COLUMN_X, SampleOutputColumn } from './sampleOutputColumn';
 import { PALETTE } from './palette';
 import { createTextSprite } from './textSprite';
 import type { FixtureFootprint, PipelineBounds, ViewOptions, VisualizationScene } from './types';
@@ -83,6 +84,8 @@ export class NetworkView implements VisualizationScene<NetworkPayload> {
   private hoveredTarget: NetworkInspectionTarget | null = null;
   private readonly topology: NetworkTopology;
   private readonly embeddingStage: EmbeddingStage | null = null;
+  /** Sampled-text panel beside the corpus column (language models only). */
+  private readonly sampleColumn: SampleOutputColumn | null = null;
   private readonly embedLayerId: string | null;
   private manifoldSpread = 1;
   private targetBerthShift = 0;
@@ -132,6 +135,10 @@ export class NetworkView implements VisualizationScene<NetworkPayload> {
           NODE_SIZE,
         );
         this.root.add(this.embeddingStage.root);
+        this.sampleColumn = new SampleOutputColumn({
+          railSourceX: this.layers[this.layers.length - 1]?.baseX ?? 0,
+        });
+        this.root.add(this.sampleColumn.root);
       }
     }
     this.root.add(this.linksGroup);
@@ -199,6 +206,7 @@ export class NetworkView implements VisualizationScene<NetworkPayload> {
   setLinksVisible(visible: boolean): void {
     this.linksGroup.visible = visible;
     this.embeddingStage?.setLinksVisible(visible);
+    this.sampleColumn?.setLinksVisible(visible);
   }
 
   setPulsesVisible(visible: boolean): void {
@@ -332,7 +340,9 @@ export class NetworkView implements VisualizationScene<NetworkPayload> {
 
   /** Reports dynamic world-space bounds including all hidden layers and expanded manifold berth. */
   getBounds(): PipelineBounds {
-    let minX = this.embeddingStage ? -9.5 - this.currentBerthShift * 0.45 : Infinity;
+    let minX = this.embeddingStage
+      ? (this.sampleColumn ? SAMPLE_COLUMN_X - 1.3 : -9.5) - this.currentBerthShift * 0.45
+      : Infinity;
     let maxX = -Infinity;
     let maxHalfZ = this.embeddingStage ? 3.5 + (this.manifoldSpread - 1) * 2.0 : 2.5;
     let maxY = 5.5;
@@ -374,6 +384,13 @@ export class NetworkView implements VisualizationScene<NetworkPayload> {
       this.embeddingStage.root.position.x = -berthShift * 0.45;
     }
     const layerShift = berthShift * 0.7;
+    if (this.sampleColumn) {
+      // The panel travels with the corpus column; its rail still starts at the output layer.
+      const columnShift = -berthShift * 0.45;
+      this.sampleColumn.root.position.x = columnShift;
+      const out = this.layers[this.layers.length - 1];
+      if (out) this.sampleColumn.setSourceX(out.baseX + layerShift - columnShift);
+    }
     for (const layer of this.layers) {
       layer.shiftX = layerShift;
       layer.group.position.x = layerShift;
@@ -415,6 +432,11 @@ export class NetworkView implements VisualizationScene<NetworkPayload> {
 
     if (this.embeddingStage && snapshot.embedding) {
       this.embeddingStage.apply(snapshot.embedding, this.topology.vocab, shouldStage, durationSec);
+      this.sampleColumn?.apply(
+        snapshot.sample,
+        snapshot.step,
+        snapshot.embedding.corpusText ?? snapshot.embedding.snippet,
+      );
     }
 
     this.deferredLayers.clear();

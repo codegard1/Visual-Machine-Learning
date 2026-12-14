@@ -1,3 +1,4 @@
+import type { StageClocks } from '../stageRecord';
 import type {
   AlgorithmDescriptor,
   AttentionArcPayload,
@@ -6,12 +7,29 @@ import type {
   PredictionTelemetry,
   TokenProbability,
 } from '../../telemetry/types';
-import { DEFAULT_CORPUS, Vocabulary } from '../corpus';
+import {
+  CORPUS_CATALOG,
+  DEFAULT_CORPUS,
+  DEFAULT_CORPUS_ID,
+  getCorpusEntry,
+  isCorpusId,
+  Vocabulary,
+  type CorpusId,
+} from '../corpus';
 import type { AlgorithmEngine, AlgorithmWeights } from '../engine';
 import { Rng } from '../rng';
+import {
+  SLOT_OPTIMIZER_DEFAULTS,
+  SLOT_OPTIMIZER_SPECS,
+  SlotOptimizer,
+  type SlotLrPolicy,
+  type SlotOptimizerKind,
+} from '../slotOptimizer';
 
 export interface TransformerEngineConfig {
   readonly seed: number;
+  /** Catalog corpus mounted in the CORPUS slot; supplies `corpus` unless that is given. */
+  readonly corpusId: CorpusId;
   readonly corpus: string;
   readonly blockSize: number;
   readonly embedDim: number;
@@ -19,12 +37,17 @@ export interface TransformerEngineConfig {
   readonly ffnDim: number;
   readonly batchSize: number;
   readonly learningRate: number;
+  /** Update rule mounted in the OPTIMIZER slot (default Adam). */
+  readonly optimizer: SlotOptimizerKind;
+  /** Schedule mounted in the LR POLICY slot (default fixed). */
+  readonly lrPolicy: SlotLrPolicy;
   readonly activeHead: number;
   readonly temperature: number;
 }
 
 export const DEFAULT_TRANSFORMER_CONFIG: TransformerEngineConfig = {
   seed: 3003,
+  corpusId: DEFAULT_CORPUS_ID,
   corpus: DEFAULT_CORPUS,
   blockSize: 8,
   embedDim: 12,
@@ -32,6 +55,8 @@ export const DEFAULT_TRANSFORMER_CONFIG: TransformerEngineConfig = {
   ffnDim: 16,
   batchSize: 8,
   learningRate: 0.025,
+  optimizer: 'adam',
+  lrPolicy: 'fixed',
   activeHead: 0,
   temperature: 1.0,
 };
@@ -44,6 +69,13 @@ export interface TransformerSnapshot extends AttentionArcPayload {
   readonly headEntropies: readonly number[];
   readonly prediction: PredictionTelemetry;
   readonly sample: string;
+  /** Corpus the model trains on and the window the last step read, shown by the attention arcs. */
+  readonly corpus: {
+    readonly text: string;
+    readonly label: string;
+    /** Index just past the probe window within `text`. */
+    readonly position: number;
+  };
   readonly attentionHeatmap: MatrixHeatmapPayload;
   readonly outputProbs: Float32Array;
   readonly targetIndex: number;
@@ -69,15 +101,26 @@ export interface TransformerGradients {
   readonly dblm: Float32Array;
 }
 
+/** Steps between regenerated text samples, and their length in characters. */
+const SAMPLE_EVERY = 10;
+const SAMPLE_LENGTH = 54;
+
 export const TRANSFORMER_DESCRIPTOR: AlgorithmDescriptor = {
   id: 'tiny-transformer',
   name: 'Tiny Causal Transformer (Multi-Head Self-Attention)',
   shortName: 'Transformer',
   wave: 3,
   category: 'language',
-  description: 'Single-block pre-LN GPT causal self-attention language model trained on DEFAULT_CORPUS.',
+  description: 'Single-block pre-LN GPT causal self-attention character language model.',
   supportedViews: ['attention-arc', 'matrix-heatmap'],
   hyperparameters: [
+    {
+      kind: 'select',
+      key: 'corpus',
+      label: 'Corpus',
+      options: CORPUS_CATALOG.map((c) => ({ value: c.id, label: c.label })),
+      defaultValue: DEFAULT_CORPUS_ID,
+    },
     {
       kind: 'number',
       key: 'learningRate',
@@ -106,17 +149,17 @@ export const TRANSFORMER_DESCRIPTOR: AlgorithmDescriptor = {
       step: 0.05,
       defaultValue: DEFAULT_TRANSFORMER_CONFIG.temperature,
     },
+    ...SLOT_OPTIMIZER_SPECS,
   ],
   defaultHyperparams: {
+    corpus: DEFAULT_CORPUS_ID,
+    ...SLOT_OPTIMIZER_DEFAULTS,
     learningRate: DEFAULT_TRANSFORMER_CONFIG.learningRate,
     activeHead: DEFAULT_TRANSFORMER_CONFIG.activeHead,
     temperature: DEFAULT_TRANSFORMER_CONFIG.temperature,
   },
 };
 
-const ADAM_BETA1 = 0.9;
-const ADAM_BETA2 = 0.999;
-const ADAM_EPS = 1e-8;
 const LN_EPS = 1e-5;
 const STEP_RNG_STRIDE = 2654435761;
 
@@ -173,6 +216,13 @@ export class TransformerEngine
 
   readonly #adamM: Float32Array;
   readonly #adamV: Float32Array;
+  readonly #opt: SlotOptimizer;
+  /** Corpus requested for the next rebuild; the model keeps its vocabulary until then. */
+  #corpusId: CorpusId;
+  readonly #corpusLabel: string;
+  #sampleText = '';
+  #sampleStep = -1;
+  #sampleTemperature = Number.NaN;
 
   #learningRate: number;
   #activeHead: number;
@@ -183,7 +233,14 @@ export class TransformerEngine
   #lastGradientNorm = 0;
 
   constructor(config: Partial<TransformerEngineConfig> = {}) {
-    this.#config = { ...DEFAULT_TRANSFORMER_CONFIG, ...config };
+    this.#config = {
+      ...DEFAULT_TRANSFORMER_CONFIG,
+      ...config,
+      corpus: config.corpus ?? getCorpusEntry(config.corpusId).text,
+    };
+    this.#corpusId = this.#config.corpusId;
+    this.#corpusLabel = config.corpus === undefined ? getCorpusEntry(this.#config.corpusId).label : 'Custom Corpus';
+    this.#opt = new SlotOptimizer(this.#config.optimizer, this.#config.lrPolicy);
     const {
       corpus,
       blockSize,
@@ -261,6 +318,11 @@ export class TransformerEngine
     const probe = this.probeBatch();
     this.#lastLoss = this.evaluateLoss(probe.inputs, probe.targets, 1);
     this.#smoothedLoss = this.#lastLoss;
+  }
+
+  /** Tokens in the attention window. */
+  get blockSize(): number {
+    return this.#config.blockSize;
   }
 
   get step(): number {
@@ -522,8 +584,7 @@ export class TransformerEngine
     ];
 
     this.#step++;
-    const bias1 = 1 - Math.pow(ADAM_BETA1, this.#step);
-    const bias2 = 1 - Math.pow(ADAM_BETA2, this.#step);
+    this.#opt.beginStep(this.#learningRate);
 
     let normSq = 0;
     let offset = 0;
@@ -531,13 +592,7 @@ export class TransformerEngine
       for (let i = 0; i < param.length; i++) {
         const g = grad[i];
         normSq += g * g;
-        const m = ADAM_BETA1 * this.#adamM[offset] + (1 - ADAM_BETA1) * g;
-        const v = ADAM_BETA2 * this.#adamV[offset] + (1 - ADAM_BETA2) * g * g;
-        this.#adamM[offset] = m;
-        this.#adamV[offset] = v;
-        const mHat = m / bias1;
-        const vHat = v / bias2;
-        param[i] -= (this.#learningRate * mHat) / (Math.sqrt(vHat) + ADAM_EPS);
+        param[i] -= this.#opt.delta(offset, g, this.#adamM, this.#adamV);
         offset++;
       }
     }
@@ -592,6 +647,9 @@ export class TransformerEngine
       topK,
     };
 
+    // The shown window moves every step, so report the batch loss, not this one window's.
+    const loss = this.#step === 0 ? cache.loss : this.#lastLoss;
+
     const activeHeadOffset = this.#activeHead * T * T;
     const attentionHeatmap: MatrixHeatmapPayload = {
       kind: 'matrix-heatmap',
@@ -611,13 +669,14 @@ export class TransformerEngine
       headCount: H,
       activeHead: this.#activeHead,
       weights,
-      loss: cache.loss,
+      loss,
       smoothedLoss: this.#step === 0 ? cache.loss : this.#smoothedLoss,
-      perplexity: Math.exp(Math.min(20, cache.loss)),
+      perplexity: Math.exp(Math.min(20, loss)),
       gradientNorm: this.#lastGradientNorm,
       headEntropies,
       prediction,
-      sample: this.generateSample(inputs, 20),
+      sample: this.currentSample(inputs),
+      corpus: { text: this.#config.corpus, label: this.#corpusLabel, position: this.probeStart() + T },
       attentionHeatmap,
       outputProbs: Float32Array.from(scaledProbs),
       targetIndex: targetTok,
@@ -630,13 +689,23 @@ export class TransformerEngine
 
   getHyperparameters(): Readonly<Record<string, HyperparameterValue>> {
     return {
+      corpus: this.#corpusId,
       learningRate: this.#learningRate,
+      optimizer: this.#opt.kind,
+      lrPolicy: this.#opt.lrPolicy,
       activeHead: this.#activeHead,
       temperature: this.#temperature,
     };
   }
 
   setHyperparameter(key: string, value: HyperparameterValue): void {
+    if (this.#opt.setHyperparameter(key, value, this.#adamM, this.#adamV)) return;
+    if (key === 'corpus') {
+      // Structural: the vocabulary and weight shapes change, so this takes effect on the next reset.
+      if (!isCorpusId(value)) throw new Error(`Unknown corpus "${String(value)}"`);
+      this.#corpusId = value;
+      return;
+    }
     if (key === 'learningRate') {
       if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) {
         throw new Error('learningRate must be positive and finite');
@@ -679,6 +748,14 @@ export class TransformerEngine
     return out;
   }
 
+  getStageClocks(): StageClocks {
+    return this.#opt.clocks;
+  }
+
+  setStageClocks(clocks: StageClocks): void {
+    this.#opt.setClocks(clocks);
+  }
+
   loadWeights(weights: AlgorithmWeights): void {
     const entries = this.paramEntries();
     const expected: readonly [string, Float32Array | null, number][] = [
@@ -703,6 +780,8 @@ export class TransformerEngine
     }
 
     this.#step = weights.step[0];
+    this.#sampleStep = -1;
+    this.#opt.syncToStep(this.#step);
     this.#lastLoss = weights.scalars[0];
     this.#smoothedLoss = weights.scalars[1];
     this.#lastGradientNorm = weights.scalars[2];
@@ -732,11 +811,24 @@ export class TransformerEngine
     ];
   }
 
+  /**
+   * Start of the window shown on stage: the first sequence of the batch the
+   * last step trained on (the head of the corpus before any training). Derived
+   * from the step alone, so it survives checkpoint restores.
+   */
+  private probeStart(): number {
+    if (this.#step === 0) return 0;
+    const T = this.#config.blockSize;
+    const rng = new Rng((this.#config.seed + (this.#step - 1) * STEP_RNG_STRIDE) >>> 0);
+    return rng.int(this.#encoded.length - T);
+  }
+
   private probeBatch(): { inputs: Int32Array; targets: Int32Array } {
     const T = this.#config.blockSize;
+    const start = this.probeStart();
     return {
-      inputs: this.#encoded.slice(0, T),
-      targets: this.#encoded.slice(1, T + 1),
+      inputs: this.#encoded.slice(start, start + T),
+      targets: this.#encoded.slice(start + 1, start + T + 1),
     };
   }
 
@@ -752,6 +844,18 @@ export class TransformerEngine
       targets.set(this.#encoded.subarray(start + 1, start + T + 1), b * T);
     }
     return { inputs, targets };
+  }
+
+  /** Sampling runs many forward passes, so the text is refreshed every few steps, not every snapshot. */
+  private currentSample(seedContext: Int32Array): string {
+    const stale =
+      this.#sampleStep < 0 || this.#step < this.#sampleStep || this.#step - this.#sampleStep >= SAMPLE_EVERY;
+    if (stale || this.#sampleTemperature !== this.#temperature) {
+      this.#sampleText = this.generateSample(seedContext, SAMPLE_LENGTH);
+      this.#sampleStep = this.#step;
+      this.#sampleTemperature = this.#temperature;
+    }
+    return this.#sampleText;
   }
 
   private generateSample(seedContext: Int32Array, length: number): string {

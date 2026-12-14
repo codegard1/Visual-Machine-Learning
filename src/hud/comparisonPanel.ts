@@ -1,4 +1,5 @@
 import type { AlgorithmWeights } from '../model/engine';
+import { WEIGHT_META_PREFIX } from '../model/stageRecord';
 import type { PaletteColorKey } from '../telemetry/types';
 import { Sparkline } from './sparkline';
 
@@ -67,6 +68,7 @@ interface SeriesCardRefs {
 export function computeWeightDistance(a: AlgorithmWeights, b: AlgorithmWeights): number {
   let sumSq = 0;
   for (const key of Object.keys(a)) {
+    if (key.startsWith(WEIGHT_META_PREFIX)) continue;
     const wa = a[key];
     const wb = b[key];
     if (!wa || !wb || wa.length !== wb.length) continue;

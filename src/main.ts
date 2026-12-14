@@ -47,6 +47,7 @@ if (benchId) {
     initialStep: stepParam !== null ? Number(stepParam) : undefined,
     initialPaused: pausedParam === '1' || pausedParam === 'true',
     initialView: viewParam ?? undefined,
+    initialStage: parseStageParam(searchParams.get('stage')),
   });
 
   (window as unknown as { __VML_WORKSTATION__?: WorkstationHandle }).__VML_WORKSTATION__ =
@@ -59,4 +60,15 @@ if (benchId) {
       workstation.dispose();
     });
   }
+}
+
+/** Parses `?stage=optimizer:adam,activation:relu` from a shared stage link. */
+function parseStageParam(raw: string | null): Record<string, string> | undefined {
+  if (!raw) return undefined;
+  const out: Record<string, string> = {};
+  for (const pair of raw.split(',')) {
+    const [key, value] = pair.split(':');
+    if (key && value && /^[\w-]+$/.test(key) && /^[\w-]+$/.test(value)) out[key] = value;
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
 }

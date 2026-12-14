@@ -29,47 +29,105 @@ npm run build      # Type-check (tsc, strict) + production bundle in dist/
 | `G` `L` `P` `O`    | Toggle grid, weight links, pulses, orbit |
 | Drag / wheel       | Rotate / zoom the orthographic camera    |
 
+## The stage: swappable pipeline components
+
+The right-hand `STAGE // PIPELINE` panel has one selector per pipeline slot, in
+data-flow order. Swap a component and its 3D fixture changes in place while the
+rest of the pipeline keeps running.
+
+| Rail     | Slot        | Swap effect                                                        |
+| -------- | ----------- | ------------------------------------------------------------------ |
+| Forward  | CORPUS      | Restarts the run on a new dataset                                  |
+| Forward  | EMBED PROBE | Mounts a probe fed by the live embedding table (observer only)     |
+| Forward  | MODEL       | Mounts a different core architecture                               |
+| Forward  | WEIGHT INIT | Restarts the run from a different draw (scaled, He, tiny, wide)    |
+| Forward  | HIDDEN UNIT | Hot swap: keeps weights and step count                             |
+| Backward | OPTIMIZER   | Hot swap; mounts a loss-slice race on the stage corpus/hidden unit |
+| Backward | LR POLICY   | Hot swap: fixed, warmup, cosine, step decay, or the UCB1 bandit    |
+
+- Cores that train on text show a `MODEL // SAMPLE` panel next to
+  `CORPUS // STREAM`: the newest generated text on top, older samples fading
+  below, with words that also occur in the corpus lit. On the Char-MLP the two
+  panels are part of the network view and a dashed floor rail runs back to the
+  sample panel from the softmax layer. Other cores mount them as a
+  `CorpusStationView` in the pipeline's `corpus` slot (the Transformer does);
+  a core only has to supply its corpus text, read position and latest sample.
+- Hot swaps drop a marker on the metric trace, and the `SWAP ... Δ` readout
+  shows the change in smoothed loss since the swap.
+- Click a slot label to frame its fixture; the camera also reframes whenever a
+  fixture is mounted or removed.
+- A core opts into a slot by exposing a `select` hyperparameter with the slot's
+  key (`src/model/pipelineStage.ts`). Slots a core does not expose render as
+  fixed. Environments that do not plug into the pipeline live under `SANDBOX`.
+- Slots by core: Char-MLP exposes all of them. MLP Fold, CNN, Transformer and
+  VAE expose OPTIMIZER and LR POLICY (Adam is their baseline; no bandit); the
+  Transformer also exposes CORPUS and MLP Fold exposes HIDDEN UNIT. On these
+  cores a structural swap rebuilds the engine.
+- Checkpoints record the mounted optimizer, hidden unit and LR policy, so
+  scrubbing or reopening a saved run remounts the components that were active
+  at that step.
+
+## Game layer: duels and work orders
+
+The `WORK ORDERS` panel (left column) turns stage experiments into a game.
+
+- **Swap duels**: every hot swap forks a ghost run that keeps the previous
+  component. Both train for 120 steps and are scored on the same held-out
+  examples; the ghost's loss is drawn dashed on the metric trace. Lower loss
+  wins, and the verdict pays XP toward a rank.
+- **Campaign**: ten work orders on the Char-MLP stage (reach a loss within a
+  step budget, or win duels, sometimes with a required component or slot). Stars reward speed or margin. Each order unlocks
+  components; in campaign mode locked components cannot be mounted.
+- **Field notes**: the panel keeps a W-L-D record and mean margin for each
+  swap matchup you have tested, so results accumulate across runs.
+- **Free play** (default) keeps every component available; duels and XP still
+  run.
+- Progress is stored in the browser (`localStorage`, key `vml.game.v1`).
+- `COPY STAGE LINK` copies a URL such as `?stage=optimizer:adam,activation:relu`
+  that reopens the app with those components mounted.
+
 ## Architecture
 
 ```
 src/
-├── main.ts            Composition root: loop → store → scene + HUD, RAF loop, HMR teardown
+├── main.ts            Entry point: parses URL options (?stage=, ?view=, ?paused=) and mounts the Workstation
+├── workstation.ts     Composition root: simulation loop, scene, HUD panels, stage swaps, game layer, persistence
 ├── style.css          HUD theme (CSS custom properties mirror scene/palette.ts)
-├── telemetry/
-│   ├── types.ts       NetworkTopology, TrainingSnapshot, TrainingStatus, events
-│   └── store.ts       TelemetryStore: subscribe / publish / setStatus / reset, capped loss history
+├── telemetry/         Shared types (descriptors, snapshots, hyperparameter specs) and the TelemetryStore
 ├── model/
-│   ├── rng.ts         Seeded PRNG (mulberry32 + Box–Muller)
-│   ├── corpus.ts      Built-in corpus + character Vocabulary
-│   ├── charModel.ts   MLP LM: embeddings → tanh → softmax, hand-written backprop
-│   ├── trainer.ts     Minibatch SGD, probe example, top-k softmax, sampling → TrainingSnapshot
-│   └── loop.ts        TrainingLoop: play / pause / step / reset / LR / steps-per-tick
-├── scene/
-│   ├── sceneController.ts  Renderer, resize observer, input, view options, dispose()
-│   ├── cameraRig.ts        Orthographic camera, isometric/ortho presets, eased orbit & zoom
-│   ├── cadGrid.ts          Floor grid, drafting walls, dashed axes, ticks, labels
-│   ├── networkView.ts      Layer node panels (InstancedMesh), weight lines, activation pulses
-│   ├── textSprite.ts       Canvas-texture monospace labels
-│   ├── palette.ts          Theme colours
-│   └── dispose.ts          GPU resource cleanup helper
-└── hud/
-    ├── hud.ts         Retro DOM overlay: telemetry, softmax top-k, sample, controls
-    └── sparkline.ts   Cross-entropy trace on a 2D canvas
+│   ├── registry.ts        AlgorithmRegistry: descriptor + engine + scene + summarizer per algorithm
+│   ├── simulationLoop.ts  Play / pause / step / reset for any AlgorithmEngine
+│   ├── pipelineStage.ts   Stage slots (corpus, probe, model, init, unit, optimizer, LR policy) and the slot contract
+│   ├── trainer.ts         Char-MLP trainer: optimizers, hidden units, LR schedules, bandit LR, weight inits
+│   ├── charModel.ts       Char-MLP forward pass and hand-written backprop
+│   ├── slotOptimizer.ts   Swappable update rule + LR schedule shared by the MLP, CNN, Transformer and VAE cores
+│   ├── swapDuel.ts        Ghost fork that scores a swap against the component it replaced
+│   ├── stageRecord.ts     Records the mounted components in each checkpoint
+│   ├── baselineBridge.ts  Sidecar fixtures: optimizer race, live embedding probes
+│   ├── corpus.ts, rng.ts  Corpus catalog and vocabulary; seeded PRNG
+│   └── wave1..wave4/      Engines: classic ML, kernels and trees, neural cores, RL
+├── game/              Work orders (missions.ts) and persisted progress, ranks, field notes (progress.ts)
+├── scene/             three.js views: pipelineScene (slot layout), networkView, cameraRig, per-algorithm fixtures
+├── hud/               DOM panels: pipelineConfigurator, gamePanel, inspectors, runScrubber, comparisonPanel
+├── storage/           Run and checkpoint repositories (memory, SQLite, MongoDB, HTTP client)
+├── server/            Storage API middleware and request guards
+├── auth/              Identity client for the hosted storage backend
+└── bench/, fixtures/  Component workbench and its sample data
 ```
 
-Data flows one way: `TrainingLoop` publishes `TrainingSnapshot`s into the
-`TelemetryStore`; `SceneController` and `Hud` subscribe and render. The HUD
-sends user intent back through the `HudActions` interface implemented in
-`main.ts`. Modules only share types from `src/telemetry/types.ts`.
+Data flows one way: the `SimulationLoop` steps the active engine and publishes
+snapshots; the `Workstation` forwards them to the mounted scene and the HUD
+panels. Panels send user intent back through small action interfaces
+implemented in `workstation.ts`. Engines know nothing about the scene or HUD.
 
 ### Model
 
-A Bengio-style MLP: the previous 3 characters are embedded (6-d each),
-concatenated, passed through a 24-unit tanh layer and a softmax over the
-vocabulary. Loss is mean cross-entropy over a 32-example minibatch, optimized
-with plain SGD. Telemetry per step includes loss/EMA, learning rate, layer
-activations for a probe example, full weight matrices with |w| statistics,
-top-k next-token probabilities and a periodically refreshed sampled string.
+The default core is a Bengio-style MLP: the previous 3 characters are embedded
+(6-d each), concatenated, passed through one to three 24-unit hidden layers
+and a softmax over the vocabulary. Loss is mean cross-entropy over a
+32-example minibatch. Every stage slot changes one part of that loop; the
+other pipeline cores (MLP Fold, CNN, Transformer, VAE) expose the slots listed
+above.
 
 ### Resource lifecycle
 
@@ -89,4 +147,4 @@ Search the code for `EXTENSION POINT (Antigravity)`. Key seams:
 - `model/loop.ts`: move the trainer into a WebWorker.
 - `scene/sceneController.ts`: add post-processing (bloom, CRT) passes.
 - `hud/hud.ts`: add panels as independent `<section>`s.
-- `main.ts`: the only place that binds concrete implementations together.
+- `workstation.ts`: the only place that binds concrete implementations together.

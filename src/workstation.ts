@@ -1,12 +1,31 @@
 import { NetlifyIdentityClient, type IdentityClient, type IdentityUserInfo } from './auth/identityClient';
 import {
-  AlgorithmPicker,
+  completedMissionIds,
+  type GameMode,
+  GameProgressStore,
+  isComponentAvailable,
+  isMissionAvailable,
+  missionById,
+  MISSIONS,
+  type MissionRunState,
+  observeDuel,
+  rankedMatchups,
+  observeTraining,
+  rankFor,
+  recordDuel,
+  recordMission,
+  startMission,
+} from './game';
+import {
   ComparisonPanel,
   type ComparisonEndpoint,
   type ComparisonSeriesEntry,
   EmbeddingInspector,
+  GamePanel,
   HyperparamForm,
+  starString,
   PersistenceController,
+  PipelineConfigurator,
   type PersistableCheckpoint,
   type PersistableSimulation,
   SoftmaxInspector,
@@ -23,17 +42,33 @@ import {
   BaselineOptimizerBridge,
   BaselineProbeBridge,
   DEFAULT_TRAINER_CONFIG,
+  describeStage,
   findSpeedStopIndex,
   formatSpeedLabel,
+  formatStageSwap,
+  HOT_SWAPPABLE_STAGE_KEYS,
   isBaselinePointCloudConsumer,
+  isPipelineCore,
   LinkedProbeEngine,
+  LiveEmbeddingFeed,
+  PIPELINE_CORE_IDS,
   SecondaryFixtureScheduler,
   ShadowBaselineComparator,
   type ShadowBaselineComparison,
   SimulationLoop,
   SPEED_STOPS,
   speedStopAt,
+  STAGE_PARAM_KEYS,
+  SwapDuel,
+  STAGE_SLOTS,
+  stageSlotForParamKey,
+  isStageClocked,
+  splitStageRecord,
+  withStageRecord,
+  type StageSlotId,
+  type StageSwapMarker,
   Trainer,
+  trailingMean,
 } from './model';
 import {
   BanditGaugeView,
@@ -67,6 +102,8 @@ export interface WorkstationOptions {
   readonly initialStep?: number;
   readonly initialPaused?: boolean;
   readonly initialView?: ViewPreset;
+  /** Stage components to mount at boot, keyed by hyperparameter (from a shared link). */
+  readonly initialStage?: Readonly<Record<string, string>>;
   readonly seed?: number;
 }
 
@@ -88,6 +125,10 @@ export interface WorkstationHandle {
 
 type BooleanViewOption = 'grid' | 'links' | 'pulses' | 'orbit' | 'bloom' | 'manifold';
 
+/** World-X extent shown by the EMBED view (context column to embedding block). */
+const EMBED_SPAN_X: readonly [number, number] = [-13.4, -1.2];
+const EMBED_MAX_ZOOM = 1.55;
+
 const VIEWS: readonly ViewPreset[] = ['iso', 'top', 'front', 'side', 'embed'];
 const TOGGLES: readonly BooleanViewOption[] = ['grid', 'links', 'pulses', 'orbit', 'bloom', 'manifold'];
 const TOGGLE_KEYS: Record<string, BooleanViewOption> = {
@@ -101,13 +142,21 @@ const TOGGLE_KEYS: Record<string, BooleanViewOption> = {
 const HISTORY_LIMIT = 400;
 const CONVERGED_HOLD_DURATION_SEC = 2.5;
 /** Hyperparameters that may be adjusted live on a resumed/saved run without invalidating prior weights. */
-const LIVE_TUNABLE_HYPERPARAMS: ReadonlySet<string> = new Set(['learningRate', 'probe']);
+const LIVE_TUNABLE_HYPERPARAMS: ReadonlySet<string> = new Set([
+  'learningRate',
+  ...HOT_SWAPPABLE_STAGE_KEYS,
+]);
+const DEFAULT_PIPELINE_CORE_ID = 'char-mlp';
+/** Core the campaign is played on. */
+const CAMPAIGN_CORE_ID = 'char-mlp';
+const DUEL_HORIZON_STEPS = 120;
+const TOAST_DURATION_MS = 5000;
 
 /**
  * Unified Multi-Algorithm Workstation composition root.
  *
  * Composes `AlgorithmRegistry`, `SceneController`, `SimulationLoop`, modular
- * CAD HUD panels (`AlgorithmPicker`, `HyperparamForm`, `RunScrubber` /
+ * CAD HUD panels (`PipelineConfigurator`, `HyperparamForm`, `RunScrubber` /
  * `PersistenceController`, telemetry trace, conditional Softmax readout), and
  * guarantees leak-free GPU + simulation disposal when switching algorithms.
  */
@@ -131,7 +180,7 @@ export class WorkstationController {
   private readonly controlsEl: HTMLElement;
 
   // Modular widgets
-  private readonly picker: AlgorithmPicker;
+  private readonly stage: PipelineConfigurator;
   private readonly hyperparams: HyperparamForm;
   private readonly comparison: ComparisonPanel;
   private readonly sparkline: Sparkline;
@@ -186,6 +235,19 @@ export class WorkstationController {
   private sidecarProbeEngine: AlgorithmEngine<unknown, unknown> | null = null;
   private sidecarProbeEntry: AlgorithmEntry | null = null;
   private mountedProbeId = 'none';
+  private sidecarOptimizerKey = '';
+  private sidecarSignature = '';
+  private lastPipelineCoreId = DEFAULT_PIPELINE_CORE_ID;
+  private readonly stageMarkers: StageSwapMarker[] = [];
+  private lossSampleTotal = 0;
+  private readonly game: GamePanel;
+  private readonly gameStore = new GameProgressStore();
+  private readonly toastEl: HTMLElement;
+  private toastUntil = 0;
+  private duel: SwapDuel | null = null;
+  private duelStartSample = 0;
+  private duelSlotId: StageSlotId | null = null;
+  private activeMission: MissionRunState | null = null;
   private latestShadowComparison: ShadowBaselineComparison | null = null;
   private latestSnapshot: unknown = null;
   private latestSummary: AlgorithmTelemetrySummary | null = null;
@@ -223,10 +285,10 @@ export class WorkstationController {
     this.titlePanelEl.className = 'panel title-block';
     this.titlePanelEl.innerHTML = /* html */ `
       <div class="title">VML<span class="sep">//</span>CAD-1</div>
-      <div class="subtitle" data-field="subtitle">CHAR-MLP · WAVE 0</div>
+      <div class="subtitle" data-field="subtitle">CHAR-MLP · PIPELINE</div>
       <div class="meta">
         <span>DWG VML-001</span>
-        <span data-field="waveBadge">WAVE 0</span>
+        <span data-field="waveBadge">STAGE</span>
         <span data-field="viewKind">NETWORK</span>
       </div>
     `;
@@ -245,10 +307,16 @@ export class WorkstationController {
       </dl>
       <h3>METRIC TRACE</h3>
       <canvas class="sparkline"></canvas>
+      <div class="stage-swap-readout" data-field="swapReadout" hidden></div>
     `;
 
     const paramsRoot = document.createElement('section');
-    this.leftColEl.append(this.titlePanelEl, this.metricsPanelEl, paramsRoot);
+    const gameRoot = document.createElement('section');
+    this.leftColEl.append(this.titlePanelEl, this.metricsPanelEl, paramsRoot, gameRoot);
+    this.toastEl = document.createElement('div');
+    this.toastEl.className = 'game-toast';
+    this.toastEl.hidden = true;
+    this.toastEl.setAttribute('role', 'status');
 
     const pickerRoot = document.createElement('section');
     this.softmaxPanelEl = document.createElement('section');
@@ -262,8 +330,6 @@ export class WorkstationController {
         <span>P</span><code data-field="targetP"></code>
       </div>
       <ol class="topk"></ol>
-      <h3>MODEL SAMPLE</h3>
-      <pre class="sample" data-field="sample"></pre>
     `;
     const compareRoot = document.createElement('section');
     const scrubberRoot = document.createElement('section');
@@ -328,6 +394,7 @@ export class WorkstationController {
       this.viewportBarEl,
       this.controlsEl,
       inspectorRoot,
+      this.toastEl,
       tanhRoot,
       softmaxRoot,
     );
@@ -360,11 +427,23 @@ export class WorkstationController {
     this.scene.setView(this.activeView);
     this.scene.update(5);
 
-    this.picker = new AlgorithmPicker(pickerRoot, {
-      onSelect: (id) => {
-        if (id !== this.activeEntry.descriptor.id) {
-          this.selectAlgorithm(id);
-        }
+    this.stage = new PipelineConfigurator(pickerRoot, {
+      onSwap: (slotId, value) => this.handleStageSwap(slotId, value),
+      onFocus: (slotId) => this.focusStageSlot(slotId),
+      onSelectSandbox: (id) => {
+        if (id !== this.activeEntry.descriptor.id) this.selectAlgorithm(id);
+      },
+      onEnterPipeline: () => this.selectAlgorithm(this.lastPipelineCoreId),
+      onShare: () => this.copyStageLink(),
+    });
+
+    this.game = new GamePanel(gameRoot, {
+      onSetMode: (mode) => this.setGameMode(mode),
+      onStartMission: (id) => this.startMissionRun(id),
+      onAbandonMission: () => {
+        this.activeMission = null;
+        this.syncHyperparamForm();
+        this.renderGame();
       },
     });
 
@@ -454,6 +533,9 @@ export class WorkstationController {
 
     this.activeEntry = this.registry.getOrDefault(options.initialAlgorithmId);
     this.mountAlgorithm(this.activeEntry, true);
+    if (options.initialStage) this.applyRunConfig(options.initialStage);
+    this.enforceInventory();
+    this.renderGame();
 
     const initialStep = Math.max(0, Math.trunc(options.initialStep ?? 0));
     for (let i = 0; i < initialStep; i++) {
@@ -529,9 +611,42 @@ export class WorkstationController {
     this.scene.render();
   }
 
+  /** Applies the active view preset, widened to take in an upstream corpus station if one is mounted. */
+  private frameMountedScene(): void {
+    if (this.activeView === 'embed' && this.activeEntry.descriptor.id !== 'char-mlp') this.activeView = 'iso';
+    this.setView(this.activeView);
+    if (this.hasCorpusFixture() && this.activeView !== 'embed') {
+      this.scene.frameSpanX(undefined, undefined, 1, this.freeViewportFraction());
+    }
+  }
+
+  /** True when the scene carries corpus and sample panels upstream of the core (own slot, or built into Char-MLP). */
+  private hasCorpusFixture(): boolean {
+    if (this.activeEntry.descriptor.id === 'char-mlp') return true;
+    return this.activeScene instanceof CompositePipelineScene && this.activeScene.getSlotFixture('corpus') !== null;
+  }
+
+  /** Share of the viewport width left between the two HUD columns. */
+  private freeViewportFraction(): number {
+    const total = this.viewportEl.clientWidth;
+    const covered = this.leftColEl.offsetWidth + this.rightColEl.offsetWidth;
+    if (!(total > 0) || !(covered > 0)) return 0.6;
+    return Math.max(0.3, Math.min(1, (total - covered - 48) / total));
+  }
+
   setView(preset: ViewPreset): void {
     this.activeView = preset;
     this.scene.setView(preset);
+    // Orthographic presets assume the whole viewport; fit the rail between the HUD columns.
+    const free = this.freeViewportFraction();
+    if (preset === 'front' || preset === 'top') this.scene.frameSpanX(undefined, undefined, 1, free);
+    // The embedding close-up spans corpus stream to embedding block; keep it between the HUD columns.
+    else if (preset === 'embed') {
+      // The core's berth moves when sidecar fixtures mount, so measure from where it stands now.
+      const core = this.activeScene instanceof CompositePipelineScene ? this.activeScene.getSlotSpanX('core') : null;
+      const minX = core?.minX ?? EMBED_SPAN_X[0];
+      this.scene.frameSpanX(minX, minX + (EMBED_SPAN_X[1] - EMBED_SPAN_X[0]), EMBED_MAX_ZOOM, free, 1.75, 0.2);
+    }
     this.scene.update(5);
     this.scene.render();
     this.syncControlButtons();
@@ -596,8 +711,9 @@ export class WorkstationController {
     this.softmaxInspector.dispose();
     this.persistence.dispose();
     this.comparison.dispose();
-    this.picker.dispose();
+    this.stage.dispose();
     this.hyperparams.dispose();
+    this.game.dispose();
     this.scene.dispose();
     this.activeScene = null;
     this.root.replaceChildren();
@@ -627,7 +743,7 @@ export class WorkstationController {
   }
 
   private mountAlgorithm(entry: AlgorithmEntry, resetPersistence: boolean): void {
-    this.lossHistory.length = 0;
+    this.clearLossHistory();
     this.seriesHistories.clear();
     this.enabledSeries.clear();
     this.pinnedBaseline = null;
@@ -659,14 +775,12 @@ export class WorkstationController {
     this.embedViewBtn.hidden = !isCharMlp;
     this.manifoldToggleBtn.hidden = !isCharMlp;
     this.setInspectionTarget(null);
-    this.setField('subtitle', `${desc.shortName.toUpperCase()} · WAVE ${desc.wave}`);
-    this.setField('waveBadge', `WAVE ${desc.wave}`);
+    const onStage = isPipelineCore(desc.id);
+    if (onStage) this.lastPipelineCoreId = desc.id;
+    if (desc.id !== CAMPAIGN_CORE_ID) this.activeMission = null;
+    this.setField('subtitle', `${desc.shortName.toUpperCase()} · ${onStage ? 'PIPELINE' : 'SANDBOX'}`);
+    this.setField('waveBadge', onStage ? 'STAGE' : 'SANDBOX');
     this.setField('viewKind', (desc.supportedViews[0] ?? 'scene').toUpperCase());
-
-    this.picker.render({
-      algorithms: this.registry.listDescriptors(),
-      activeId: desc.id,
-    });
 
     this.simulation = new SimulationLoop(
       ({ seed, hyperparameters }) => {
@@ -690,7 +804,12 @@ export class WorkstationController {
         stepsPerTick: entry.defaultStepsPerTick,
         stepIntervalSec: entry.defaultStepIntervalSec ?? 0,
         hooks: {
-          onEngineChanged: (engine) => {
+          onEngineChanged: (engine, reason) => {
+            // A fresh engine is a fresh attempt at the active order.
+            const mission = missionById(this.activeMission?.missionId);
+            if (mission && this.activeMission?.phase === 'active') {
+              this.activeMission = startMission(mission);
+            }
             this.activeEngine = engine;
             this.shadowBaseline =
               this.linkBaseline && engine instanceof Trainer
@@ -708,7 +827,9 @@ export class WorkstationController {
             this.activeScene = nextScene;
             this.scene.mountScene(nextScene);
             this.syncPipelineSidecars(engine);
-            this.lossHistory.length = 0;
+            // A newly selected core starts from a clean framing; a reset keeps the operator's camera.
+            if (reason === 'initial') this.frameMountedScene();
+            this.clearLossHistory();
             this.seriesHistories.clear();
             this.pinnedBaseline = null;
             this.syncHyperparamForm(engine);
@@ -717,7 +838,7 @@ export class WorkstationController {
           onStatus: (status) =>
             this.handleStatus(status.running, status.stepsPerTick, status.stepIntervalSec),
           onReset: () => {
-            this.lossHistory.length = 0;
+            this.clearLossHistory();
             this.seriesHistories.clear();
             this.pinnedBaseline = null;
             this.latestShadowComparison = null;
@@ -754,6 +875,7 @@ export class WorkstationController {
 
     const prevStep = this.simulation.currentEngine.step;
     this.simulation.setHyperparameter(key, value);
+    if (this.rebuildForStructuralSwap(key)) return;
     const engine = this.simulation.currentEngine;
     const corpusChanged = engine instanceof Trainer && key === 'corpus';
     const topologyChanged = engine instanceof Trainer && (key === 'corpus' || key === 'hiddenLayers');
@@ -780,7 +902,7 @@ export class WorkstationController {
       this.syncPipelineSidecars(engine);
     }
     if (structuralReset) {
-      this.lossHistory.length = 0;
+      this.clearLossHistory();
       this.seriesHistories.clear();
       this.enabledSeries.clear();
       this.pinnedBaseline = null;
@@ -799,6 +921,25 @@ export class WorkstationController {
     }
   }
 
+  /**
+   * Cores other than the Char-MLP cannot re-initialize in place: a structural
+   * stage swap (e.g. the corpus) is stored on the engine and applied by
+   * rebuilding it, which restarts the run.
+   */
+  private rebuildForStructuralSwap(key: string): boolean {
+    const slot = stageSlotForParamKey(key);
+    if (!slot || slot.hotSwappable || this.simulation.currentEngine instanceof Trainer) return false;
+    if (!this.activeEntry.descriptor.hyperparameters.some((h) => h.key === key && h.kind === 'select')) {
+      return false;
+    }
+    const wasRunning = this.simulation.isRunning;
+    this.setInspectionTarget(null);
+    this.reset();
+    if (wasRunning) this.simulation.play();
+    this.syncHyperparamForm();
+    return true;
+  }
+
   private applyRunConfig(config: Readonly<Record<string, unknown>>): void {
     const engine = this.simulation?.currentEngine;
     if (!engine) return;
@@ -811,6 +952,8 @@ export class WorkstationController {
       a.key === 'corpus' ? -2 : b.key === 'corpus' ? 2 : a.key === 'hiddenLayers' ? -1 : b.key === 'hiddenLayers' ? 1 : 0,
     );
     let topologyChanged = false;
+    // Cores other than the Char-MLP apply a structural slot (e.g. CORPUS) only when the engine is rebuilt.
+    let needsRebuild = false;
     for (const spec of orderedSpecs) {
       const raw = config[spec.key];
       if (raw === undefined) continue;
@@ -827,6 +970,15 @@ export class WorkstationController {
         }
         const prevCorpus = engine instanceof Trainer ? engine.corpusId : null;
         const prevHidden = engine instanceof Trainer ? engine.hiddenLayers : null;
+        const slot = stageSlotForParamKey(spec.key);
+        if (
+          !(engine instanceof Trainer) &&
+          slot &&
+          !slot.hotSwappable &&
+          engine.getHyperparameters()[spec.key] !== strVal
+        ) {
+          needsRebuild = true;
+        }
         this.simulation.setHyperparameter(spec.key, strVal);
         if (
           engine instanceof Trainer &&
@@ -846,6 +998,11 @@ export class WorkstationController {
       this.activeScene = nextScene;
       this.scene.mountScene(nextScene);
     }
+    if (needsRebuild) {
+      // Rebuilds the engine from its hyperparameters; onEngineChanged remounts the scene and form.
+      this.simulation.reset();
+      return;
+    }
     this.syncPipelineSidecars(engine);
     this.syncHyperparamForm(engine);
   }
@@ -854,23 +1011,390 @@ export class WorkstationController {
     engine: AlgorithmEngine<unknown, unknown> | null = this.activeEngine ?? this.simulation?.currentEngine ?? null,
   ): void {
     if (!engine) return;
-    const specs =
+    const allSpecs =
       engine instanceof BaselineOptimizerBridge
         ? engine.topology().hyperparameters
         : this.activeEntry.descriptor.hyperparameters;
+    const onStage = isPipelineCore(this.activeEntry.descriptor.id);
+    // Swappable components live in the stage configurator; the form keeps the tuning knobs.
+    const specs = onStage ? allSpecs.filter((s) => !STAGE_PARAM_KEYS.has(s.key)) : allSpecs;
     const hasActiveSavedRun = this.persistence?.getStateSummary().activeRunId !== null;
     const lockedKeys = hasActiveSavedRun
-      ? new Set(specs.filter((s) => !LIVE_TUNABLE_HYPERPARAMS.has(s.key)).map((s) => s.key))
+      ? new Set(allSpecs.filter((s) => !LIVE_TUNABLE_HYPERPARAMS.has(s.key)).map((s) => s.key))
       : undefined;
     const baseValues = engine.getHyperparameters();
     const values =
       engine instanceof Trainer ? { ...baseValues, probe: this.activeProbeId } : baseValues;
+    const lockedFormKeys = lockedKeys
+      ? new Set(specs.filter((s) => lockedKeys.has(s.key)).map((s) => s.key))
+      : undefined;
     this.hyperparams.render({
       specs,
       values,
-      lockedKeys,
-      lockNote: lockedKeys && lockedKeys.size > 0 ? 'LOCKED · RESET FOR NEW RUN' : undefined,
+      lockedKeys: lockedFormKeys,
+      lockNote: lockedFormKeys && lockedFormKeys.size > 0 ? 'LOCKED · RESET FOR NEW RUN' : undefined,
     });
+    this.syncStage(values, lockedKeys);
+  }
+
+  /** Renders the stage configurator from the active core's slots and mounted fixtures. */
+  private syncStage(
+    values: Readonly<Record<string, HyperparameterValue>>,
+    lockedKeys?: ReadonlySet<string>,
+  ): void {
+    const active = this.activeEntry.descriptor;
+    const onStage = isPipelineCore(active.id);
+    const descriptors = this.registry.listDescriptors();
+    const cores = descriptors.filter((d) => PIPELINE_CORE_IDS.has(d.id));
+    const core = onStage ? active : this.registry.getOrDefault(this.lastPipelineCoreId).descriptor;
+    const progress = this.gameStore.progress;
+    const slots = describeStage(core, onStage ? values : core.defaultHyperparams, cores).map((slot) => ({
+      ...slot,
+      options: slot.options.map((o) => ({
+        ...o,
+        locked: !isComponentAvailable(progress, slot.id, o.value, slot.baselineValue),
+      })),
+    }));
+
+    const lockedSlots = new Set<StageSlotId>();
+    const focusable = new Set<StageSlotId>();
+    const pipeline = this.activeScene instanceof CompositePipelineScene ? this.activeScene : null;
+    // Orders are calibrated on the baseline corpus, so it stays put while one is running.
+    if (this.activeMission?.phase === 'active') lockedSlots.add('corpus');
+    for (const slot of slots) {
+      if (slot.paramKey !== null && lockedKeys?.has(slot.paramKey)) lockedSlots.add(slot.id);
+      if (!slot.supported || !onStage) continue;
+      if (slot.id === 'model') focusable.add(slot.id);
+      else if (slot.id === 'optimizer' && pipeline?.getSlotFixture('optimizer')) focusable.add(slot.id);
+      else if (slot.id === 'lrPolicy' && pipeline?.getSlotFixture('policy')) focusable.add(slot.id);
+      else if (slot.id === 'probe' && (pipeline?.getSlotFixture('probe') || pipeline?.getNetworkView())) {
+        focusable.add(slot.id);
+      } else if ((slot.id === 'corpus' || slot.id === 'activation') && pipeline) focusable.add(slot.id);
+    }
+
+    this.stage.render({
+      slots,
+      sandbox: descriptors.filter((d) => !PIPELINE_CORE_IDS.has(d.id)),
+      activeId: active.id,
+      activeIsPipeline: onStage,
+      description: active.description,
+      lockedSlots,
+      focusableSlots: focusable,
+    });
+  }
+
+  /** Swaps the component mounted in a stage slot and marks the swap on the metric trace. */
+  private handleStageSwap(slotId: StageSlotId, value: string): void {
+    const baseline =
+      slotId === 'model'
+        ? CAMPAIGN_CORE_ID
+        : String(this.activeEntry.descriptor.defaultHyperparams[slotId] ?? '');
+    if (!isComponentAvailable(this.gameStore.progress, slotId, value, baseline)) {
+      this.syncHyperparamForm();
+      return;
+    }
+    if (slotId === 'corpus' && this.activeMission?.phase === 'active') {
+      this.syncHyperparamForm();
+      return;
+    }
+    if (slotId === 'model') {
+      if (value !== this.activeEntry.descriptor.id && this.registry.has(value)) {
+        this.selectAlgorithm(value);
+      }
+      return;
+    }
+    const slot = STAGE_SLOTS.find((s) => s.id === slotId);
+    if (!slot || slot.paramKey === null) return;
+    const key = slot.paramKey;
+    const spec = this.activeEntry.descriptor.hyperparameters.find((h) => h.key === key);
+    if (!spec || spec.kind !== 'select') return;
+    const option = spec.options.find((o) => o.value === value);
+    if (!option) return;
+
+    const engine = this.simulation.currentEngine;
+    const readValue = (): unknown =>
+      key === 'probe' ? this.activeProbeId : this.simulation.currentEngine.getHyperparameters()[key];
+    const before = readValue();
+    const stepBefore = engine.step;
+    const lossBefore = trailingMean(this.lossHistory);
+    // Fork the ghost before the swap so it keeps the outgoing component and its optimizer state.
+    const previousOption = spec.options.find((o) => o.value === String(before));
+    const pendingDuel =
+      engine instanceof Trainer && slot.hotSwappable && key !== 'probe' && String(before) !== value
+        ? new SwapDuel(engine, { horizon: DUEL_HORIZON_STEPS })
+        : null;
+    this.handleHyperparamChange(key, value);
+
+    // Probes only observe; structural swaps restart the run. Neither leaves a marker.
+    const applied = String(readValue()) === value && String(before) !== value;
+    const keptRun = this.simulation.currentEngine === engine && engine.step === stepBefore;
+    if (applied && keptRun && slot.hotSwappable && key !== 'probe') {
+      this.stageMarkers.push({
+        label: formatStageSwap(slot, option.label),
+        step: stepBefore,
+        sampleIndex: this.lossSampleTotal,
+        lossBefore,
+      });
+      if (pendingDuel && engine instanceof Trainer) {
+        pendingDuel.begin(
+          engine,
+          formatStageSwap(slot, option.label),
+          formatStageSwap(slot, previousOption?.label ?? String(before)),
+        );
+        this.duel = pendingDuel;
+        this.duelStartSample = this.lossSampleTotal;
+        this.duelSlotId = slotId;
+      }
+      this.renderMetricTrace();
+      this.renderGame();
+    }
+  }
+
+  /** Advances the duel and the active work order with the latest training telemetry. */
+  private tickGame(engine: AlgorithmEngine<unknown, unknown>, snapshot: unknown): void {
+    if (!(engine instanceof Trainer)) return;
+    const verdict = this.duel?.advance(engine) ?? null;
+    if (verdict !== null && this.duel) {
+      const { margin, challenger, defender } = this.duel.status();
+      const before = this.gameStore.progress.xp;
+      this.gameStore.update(recordDuel(this.gameStore.progress, verdict, margin, { challenger, defender }));
+      const xp = this.gameStore.progress.xp - before;
+      const headline =
+        verdict === 'won'
+          ? `DUEL WON // ${challenger} BEAT ${defender} BY ${margin.toFixed(3)}`
+          : verdict === 'lost'
+            ? `DUEL LOST // ${defender} HELD ON BY ${Math.abs(margin).toFixed(3)}`
+            : `DUEL DRAWN // ${challenger} VS ${defender}`;
+      this.showToast(`${headline} \u00B7 +${xp} XP`, verdict);
+      const mission = missionById(this.activeMission?.missionId);
+      if (mission && this.activeMission) {
+        this.settleMission(observeDuel(mission, this.activeMission, { verdict, margin, slotId: this.duelSlotId ?? undefined }));
+      }
+    }
+
+    const mission = missionById(this.activeMission?.missionId);
+    if (mission && this.activeMission?.phase === 'active') {
+      const snap = snapshot as TrainingSnapshot;
+      this.settleMission(
+        observeTraining(mission, this.activeMission, {
+          step: snap.step,
+          loss: snap.smoothedLoss,
+          components: engine.getHyperparameters(),
+        }),
+      );
+    }
+  }
+
+  /** Stores the order's new state and pays out when it has just been completed. */
+  private settleMission(next: MissionRunState): void {
+    const previous = this.activeMission;
+    this.activeMission = next;
+    if (!previous || previous.phase !== 'active' || next.phase === 'active') return;
+    const mission = missionById(next.missionId);
+    if (!mission) return;
+    if (next.phase === 'failed') {
+      this.showToast(`ORDER ${mission.code} FAILED // OUT OF STEPS`, 'lost');
+    } else {
+      const reward = recordMission(this.gameStore.progress, mission, next.stars, next.step);
+      this.gameStore.update(reward.progress);
+      const unlock = reward.firstClear && mission.unlockLabel ? ` \u00B7 UNLOCKED ${mission.unlockLabel}` : '';
+      this.showToast(
+        `ORDER ${mission.code} COMPLETE ${starString(next.stars)} \u00B7 +${reward.xpGained} XP${unlock}`,
+        'won',
+      );
+    }
+    this.syncHyperparamForm();
+  }
+
+  private renderGame(): void {
+    const progress = this.gameStore.progress;
+    const completed = completedMissionIds(progress);
+    this.game.render({
+      mode: progress.mode,
+      xp: progress.xp,
+      rank: rankFor(progress.xp),
+      duels: progress.duels,
+      duel: this.duel?.started ? this.duel.status() : null,
+      missions: MISSIONS.map((mission) => ({
+        mission,
+        stars: progress.missions[mission.id]?.stars ?? 0,
+        bestSteps: progress.missions[mission.id]?.bestSteps,
+        available: isMissionAvailable(mission.id, completed),
+      })),
+      activeMission: this.activeMission,
+      matchups: rankedMatchups(progress),
+    });
+  }
+
+  private setGameMode(mode: GameMode): void {
+    if (mode !== this.gameStore.progress.mode) {
+      this.gameStore.update({ ...this.gameStore.progress, mode });
+    }
+    if (mode === 'free') this.activeMission = null;
+    this.enforceInventory();
+    this.syncHyperparamForm();
+    this.renderGame();
+  }
+
+  /** Starts (or retries) a work order on a fresh baseline-corpus run. */
+  private startMissionRun(missionId: string): void {
+    const mission = missionById(missionId);
+    const progress = this.gameStore.progress;
+    if (!mission || !isMissionAvailable(mission.id, completedMissionIds(progress))) return;
+    if (progress.mode !== 'campaign') this.gameStore.update({ ...progress, mode: 'campaign' });
+    this.activeMission = null;
+    if (this.activeEntry.descriptor.id !== CAMPAIGN_CORE_ID) this.selectAlgorithm(CAMPAIGN_CORE_ID);
+    this.reset();
+    this.handleHyperparamChange('corpus', DEFAULT_TRAINER_CONFIG.corpusId);
+    this.enforceInventory();
+    this.activeMission = startMission(mission);
+    // Orders are measured in steps; leave slow-motion stepping so they play at a usable pace.
+    if (this.simulation.stepIntervalSec > 0) this.simulation.setSpeed(1, 0);
+    this.syncHyperparamForm();
+    this.renderGame();
+    this.setRunning(true);
+  }
+
+  /** In the campaign, dismounts any component that has not been earned yet. */
+  private enforceInventory(): void {
+    const progress = this.gameStore.progress;
+    if (progress.mode !== 'campaign') return;
+    const activeId = this.activeEntry.descriptor.id;
+    if (isPipelineCore(activeId) && !isComponentAvailable(progress, 'model', activeId, CAMPAIGN_CORE_ID)) {
+      this.selectAlgorithm(CAMPAIGN_CORE_ID);
+    }
+    const desc = this.activeEntry.descriptor;
+    if (!isPipelineCore(desc.id)) return;
+    const values: Record<string, HyperparameterValue> = {
+      ...this.simulation.currentEngine.getHyperparameters(),
+      probe: this.activeProbeId,
+    };
+    for (const slot of STAGE_SLOTS) {
+      if (slot.paramKey === null) continue;
+      const spec = desc.hyperparameters.find((h) => h.key === slot.paramKey);
+      if (!spec || spec.kind !== 'select') continue;
+      const current = String(values[slot.paramKey] ?? spec.defaultValue);
+      if (isComponentAvailable(progress, slot.id, current, spec.defaultValue)) continue;
+      if (!slot.hotSwappable) this.reset();
+      this.handleHyperparamChange(slot.paramKey, spec.defaultValue);
+    }
+  }
+
+  /** Builds a link that reopens the app with the current stage components mounted. */
+  getStageLink(): string {
+    const desc = this.activeEntry.descriptor;
+    const values: Record<string, HyperparameterValue> = {
+      ...this.simulation.currentEngine.getHyperparameters(),
+      probe: this.activeProbeId,
+    };
+    const cores = this.registry.listDescriptors().filter((d) => PIPELINE_CORE_IDS.has(d.id));
+    const swapped = describeStage(desc, values, cores)
+      .filter((slot) => slot.paramKey !== null && slot.supported && slot.swapped)
+      .map((slot) => `${slot.paramKey}:${slot.value}`);
+    const params = new URLSearchParams();
+    if (desc.id !== DEFAULT_PIPELINE_CORE_ID) params.set('algo', desc.id);
+    if (swapped.length > 0) params.set('stage', swapped.join(','));
+    const query = params.toString();
+    return `${window.location.origin}${window.location.pathname}${query ? `?${query}` : ''}`;
+  }
+
+  private copyStageLink(): void {
+    const link = this.getStageLink();
+    const done = (ok: boolean): void =>
+      this.showToast(ok ? 'STAGE LINK COPIED TO CLIPBOARD' : `STAGE LINK // ${link}`, 'draw');
+    if (navigator.clipboard?.writeText) {
+      navigator.clipboard.writeText(link).then(
+        () => done(true),
+        () => done(false),
+      );
+    } else {
+      done(false);
+    }
+  }
+
+  private showToast(text: string, kind: 'won' | 'lost' | 'draw'): void {
+    this.toastEl.textContent = text;
+    this.toastEl.className = `game-toast is-${kind}`;
+    this.toastEl.hidden = false;
+    this.toastUntil = performance.now() + TOAST_DURATION_MS;
+  }
+
+  /** Frames the 3D fixture belonging to a stage slot. */
+  private focusStageSlot(slotId: StageSlotId): void {
+    const pipeline = this.activeScene instanceof CompositePipelineScene ? this.activeScene : null;
+    if (!pipeline) {
+      this.setView('iso');
+      return;
+    }
+    const span = (id: 'corpus' | 'core' | 'probe' | 'optimizer' | 'policy') => pipeline.getSlotSpanX(id);
+    const core = span('core');
+    let target: { readonly minX: number; readonly maxX: number } | null = null;
+    let maxZoom = 1.15;
+    if (slotId === 'probe') {
+      target = span('probe');
+      if (!target) {
+        this.setView('embed');
+        return;
+      }
+    } else if (slotId === 'optimizer') target = span('optimizer');
+    else if (slotId === 'lrPolicy') target = span('policy');
+    else if (slotId === 'corpus' && span('corpus')) {
+      target = span('corpus');
+      maxZoom = 1.5;
+    } else if (slotId === 'corpus' && core) target = { minX: core.minX, maxX: core.minX + 9 };
+    else if (slotId === 'activation' && core) {
+      target = { minX: core.minX + (core.maxX - core.minX) * 0.45, maxX: core.maxX };
+    } else {
+      target = core;
+      maxZoom = 1;
+    }
+    if (!target) return;
+    this.scene.frameSpanX(target.minX, target.maxX, maxZoom, this.freeViewportFraction());
+    this.scene.update(5);
+    this.scene.render();
+  }
+
+  private clearLossHistory(): void {
+    this.duel = null;
+    this.lossHistory.length = 0;
+    this.stageMarkers.length = 0;
+    this.lossSampleTotal = 0;
+    this.setSwapReadout(null);
+  }
+
+  /** Draws the metric trace with swap markers and the before/after readout of the last swap. */
+  private renderMetricTrace(): void {
+    const offset = this.lossSampleTotal - this.lossHistory.length;
+    while (this.stageMarkers.length > 0 && this.stageMarkers[0].sampleIndex < offset) {
+      this.stageMarkers.shift();
+    }
+    this.sparkline.draw(
+      this.lossHistory,
+      undefined,
+      this.stageMarkers.map((m) => ({ index: m.sampleIndex - offset, label: m.label })),
+      this.duel?.started
+        ? { startIndex: this.duelStartSample - offset, values: this.duel.ghostTrace }
+        : undefined,
+    );
+    const last = this.stageMarkers[this.stageMarkers.length - 1];
+    if (!last) {
+      this.setSwapReadout(null);
+      return;
+    }
+    const since = this.lossHistory.slice(Math.max(0, last.sampleIndex - offset));
+    const now = trailingMean(since);
+    const delta = now - last.lossBefore;
+    const deltaText = Number.isFinite(delta)
+      ? `${delta >= 0 ? '+' : '\u2212'}${Math.abs(delta).toFixed(3)}`
+      : '--';
+    this.setSwapReadout(`SWAP ${last.label} @${last.step} \u00B7 \u0394 ${deltaText}`);
+  }
+
+  private setSwapReadout(text: string | null): void {
+    const el = this.fieldEls.get('swapReadout');
+    if (!el) return;
+    el.hidden = text === null;
+    if (text !== null && el.textContent !== text) el.textContent = text;
   }
 
   private clearPipelineSidecars(): void {
@@ -879,6 +1403,8 @@ export class WorkstationController {
     this.sidecarProbeEngine = null;
     this.sidecarProbeEntry = null;
     this.mountedProbeId = 'none';
+    this.sidecarOptimizerKey = '';
+    this.sidecarSignature = '';
   }
 
   private syncPipelineSidecars(engine: AlgorithmEngine<unknown, unknown>): void {
@@ -888,18 +1414,27 @@ export class WorkstationController {
     }
     const pipeline = this.activeScene;
 
-    // 1. Optimizer slot: hidden on default SGD, lazily mounted on Momentum / RMSProp / Adam
+    // 1. Optimizer slot: hidden on default SGD, lazily mounted on Momentum / RMSProp / Adam.
+    // The race shares the stage's corpus and hidden unit, so it is rebuilt when either is swapped.
     if (engine.optimizer === 'sgd') {
       pipeline.mountSlot('optimizer', null);
       this.sidecarOptimizerBridge = null;
+      this.sidecarOptimizerKey = '';
       this.fixtureScheduler.unregister('optimizer');
     } else {
       const optEntry = this.registry.get('gradient-optimizers');
-      if (!this.sidecarOptimizerBridge) {
+      const optimizerKey = `${engine.corpusId}|${engine.activation}`;
+      if (!this.sidecarOptimizerBridge || this.sidecarOptimizerKey !== optimizerKey) {
         this.sidecarOptimizerBridge = new BaselineOptimizerBridge({
           seed: this.baseSeed,
           learningRate: engine.learningRate,
+          stage: { corpusId: engine.corpusId, activation: engine.activation },
         });
+        this.sidecarOptimizerKey = optimizerKey;
+        const mounted = pipeline.getSlotFixture('optimizer');
+        if (mounted instanceof LossSurfaceView) {
+          optEntry.applySnapshot(mounted, this.sidecarOptimizerBridge.snapshot());
+        }
       }
       if (!pipeline.getSlotFixture('optimizer')) {
         const optView = new LossSurfaceView();
@@ -908,7 +1443,7 @@ export class WorkstationController {
       }
       this.fixtureScheduler.register({
         id: 'optimizer',
-        minStepInterval: 5,
+        minStepInterval: 1,
         run: () => {
           const bridge = this.sidecarOptimizerBridge;
           const view = pipeline.getSlotFixture('optimizer');
@@ -932,7 +1467,8 @@ export class WorkstationController {
         run: () => {
           const view = pipeline.getSlotFixture('policy');
           if (view instanceof BanditGaugeView) {
-            view.apply(engine.getBanditTelemetry());
+            const live = this.simulation?.currentEngine;
+            view.apply((live instanceof Trainer ? live : engine).getBanditTelemetry());
           }
         },
       });
@@ -941,16 +1477,16 @@ export class WorkstationController {
       this.fixtureScheduler.unregister('policy');
     }
 
-    // 3. Embedding Probe slot: lazily mounted when a Wave 1-2 probe is selected
+    // 3. Embedding Probe slot: lazily mounted, fed by the embedding table of the trainer on stage
+    const feed = new LiveEmbeddingFeed(() => {
+      const live = this.simulation?.currentEngine;
+      return live instanceof Trainer ? live : engine;
+    });
     if (this.activeProbeId !== 'none' && this.registry.has(this.activeProbeId)) {
       if (this.mountedProbeId !== this.activeProbeId || !pipeline.getSlotFixture('probe')) {
         const entry = this.registry.get(this.activeProbeId);
-        const rawProbeEngine = entry.createEngine(this.baseSeed);
-        const probeEngine: AlgorithmEngine<unknown, unknown> = isBaselinePointCloudConsumer(
-          rawProbeEngine,
-        )
-          ? new LinkedProbeEngine(rawProbeEngine, new BaselineProbeBridge({ seed: this.baseSeed }))
-          : rawProbeEngine;
+        const probeEngine = entry.createEngine(this.baseSeed);
+        if (isBaselinePointCloudConsumer(probeEngine)) feed.push(probeEngine);
         const probeScene = entry.createScene(probeEngine);
         entry.applySnapshot(probeScene, probeEngine.snapshot());
         pipeline.mountSlot('probe', probeScene, 0.55);
@@ -960,12 +1496,13 @@ export class WorkstationController {
       }
       this.fixtureScheduler.register({
         id: 'probe',
-        minStepInterval: 5,
+        minStepInterval: 1,
         run: () => {
           const pEngine = this.sidecarProbeEngine;
           const pEntry = this.sidecarProbeEntry;
           const view = pipeline.getSlotFixture('probe');
           if (!pEngine || !pEntry || !view) return;
+          if (isBaselinePointCloudConsumer(pEngine)) feed.push(pEngine);
           pEngine.trainStep();
           pEntry.applySnapshot(view, pEngine.snapshot());
         },
@@ -979,6 +1516,18 @@ export class WorkstationController {
     }
 
     this.scene.syncDynamicBounds();
+
+    // Reframe when the set of mounted fixtures changes so a new one never lands off-screen.
+    const signature = pipeline
+      .getMountedSlotIds()
+      .filter((id) => id !== 'core' && id !== 'output')
+      .join('|');
+    if (signature !== this.sidecarSignature) {
+      this.sidecarSignature = signature;
+      if (signature === '' && !this.hasCorpusFixture()) this.scene.setView(this.activeView);
+      else if (this.activeView === 'embed') this.setView('embed');
+      else this.scene.frameSpanX(undefined, undefined, 1, this.freeViewportFraction());
+    }
   }
 
   private handleSnapshot(snapshot: unknown): void {
@@ -1010,9 +1559,11 @@ export class WorkstationController {
 
     this.applySceneWithComparison(snapshot);
     this.fixtureScheduler.tick(summary.step);
+    this.tickGame(engine, snapshot);
 
     if (Number.isFinite(summary.loss)) {
       this.lossHistory.push(summary.loss);
+      this.lossSampleTotal++;
       if (this.lossHistory.length > HISTORY_LIMIT) {
         this.lossHistory.splice(0, this.lossHistory.length - HISTORY_LIMIT);
       }
@@ -1028,7 +1579,7 @@ export class WorkstationController {
     this.setField('primaryVal', summary.primaryValue);
     this.setField('secondaryLabel', summary.secondaryLabel ?? 'WAVE');
     this.setField('secondaryVal', summary.secondaryValue ?? `W${this.activeEntry.descriptor.wave}`);
-    this.sparkline.draw(this.lossHistory);
+    this.renderMetricTrace();
 
     if (summary.prediction) {
       this.softmaxPanelEl.hidden = false;
@@ -1036,7 +1587,6 @@ export class WorkstationController {
       this.setField('target', `"${visible(summary.prediction.target)}"`);
       this.setField('targetP', summary.prediction.targetProbability.toFixed(3));
       this.renderTopK(summary.prediction.topK, summary.prediction.target);
-      this.setField('sample', summary.sample ?? '');
     } else {
       this.softmaxPanelEl.hidden = true;
     }
@@ -1083,6 +1633,7 @@ export class WorkstationController {
     this.renderComparison();
     this.updateBaselineLinkBanner(engine);
     this.updateStateBadge(this.simulation?.isRunning ?? false);
+    this.renderGame();
     this.persistence.onLiveSnapshot({ step: summary.step });
   }
 
@@ -1247,7 +1798,11 @@ export class WorkstationController {
     this.baselineLinkBarEl.hidden = false;
     if (id === 'char-mlp' && engine instanceof Trainer) {
       const policy =
-        engine.lrPolicy === 'bandit' ? `UCB1(${engine.activeBanditMultiplier}×)` : 'FIXED';
+        engine.lrPolicy === 'bandit'
+          ? `UCB1(${engine.activeBanditMultiplier}×)`
+          : engine.lrPolicy === 'fixed'
+            ? 'FIXED'
+            : `${engine.lrPolicy.toUpperCase()}(${engine.lrMultiplier.toFixed(2)}×)`;
       this.baselineLinkBarEl.textContent = `LINKED // ${engine.optimizer.toUpperCase()} · ${engine.activation.toUpperCase()} · ${policy}`;
     } else if (id === 'gradient-optimizers') {
       this.baselineLinkBarEl.textContent = 'LINKED // CHAR-MLP 2D LOSS SLICE';
@@ -1319,7 +1874,11 @@ export class WorkstationController {
       learningRate: lr,
       context: summary.prediction?.context ?? `${this.activeEntry.descriptor.shortName}@${summary.step}`,
       topPredictions: summary.prediction?.topK ?? [],
-      weights: this.simulation.getWeights(),
+      weights: withStageRecord(
+        this.simulation.getWeights(),
+        hyperparams,
+        isStageClocked(engine) ? engine.getStageClocks() : null,
+      ),
     };
   }
 
@@ -1335,22 +1894,53 @@ export class WorkstationController {
   ): void {
     this.simulation.pause();
     const engine = this.simulation.currentEngine;
+    const { weights, stage, clocks } = splitStageRecord(cp.weights);
+    // Remount the components recorded with the checkpoint before its weights load.
+    let stageChanged = false;
+    const mounted = engine.getHyperparameters();
+    for (const [key, value] of Object.entries(stage)) {
+      const spec = this.activeEntry.descriptor.hyperparameters.find((h) => h.key === key);
+      if (spec?.kind !== 'select' || !spec.options.some((o) => o.value === value)) continue;
+      if (mounted[key] === value) continue;
+      // A checkpoint saved in free play must not mount a component the campaign has not unlocked.
+      const slot = stageSlotForParamKey(key);
+      const progress = this.gameStore.progress;
+      if (
+        slot &&
+        progress.mode === 'campaign' &&
+        !isComponentAvailable(progress, slot.id, value, spec.defaultValue)
+      ) {
+        continue;
+      }
+      engine.setHyperparameter(key, value);
+      stageChanged = true;
+    }
+    if (stageChanged) {
+      this.stageMarkers.length = 0;
+      this.syncPipelineSidecars(engine);
+    }
     if (this.activeEntry.restoreCheckpoint) {
-      this.activeEntry.restoreCheckpoint(engine, cp, cp.step);
+      this.activeEntry.restoreCheckpoint(engine, { ...cp, weights }, cp.step);
     } else {
-      this.simulation.loadWeights(cp.weights);
+      this.simulation.loadWeights(weights);
       const hp = engine.getHyperparameters();
       if (Object.hasOwn(hp, 'learningRate') && cp.learningRate > 0) {
         engine.setHyperparameter('learningRate', cp.learningRate);
       }
     }
 
-    this.lossHistory.length = 0;
+    // A swap restarts the optimizer and schedule clocks, so they can trail the step.
+    if (clocks && isStageClocked(engine)) engine.setStageClocks(clocks);
+
+    // Loading saved weights would let an order or duel skip the training it measures.
+    this.activeMission = null;
+    this.clearLossHistory();
     if (lossHistoryPrefix) {
       for (const value of lossHistoryPrefix) {
         if (Number.isFinite(value)) this.lossHistory.push(value);
       }
     }
+    this.lossSampleTotal = this.lossHistory.length;
 
     this.syncHyperparamForm();
     const snap = engine.snapshot();
@@ -1508,6 +2098,7 @@ export class WorkstationController {
     } else {
       this.convergedHoldSec = 0;
     }
+    if (!this.toastEl.hidden && now >= this.toastUntil) this.toastEl.hidden = true;
     this.scene.update(dt);
     this.scene.render();
     this.rafId = requestAnimationFrame(this.onFrame);

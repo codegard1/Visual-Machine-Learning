@@ -89,15 +89,32 @@ export class CameraRig {
   }
 
   /** Smoothly centers the camera target on a specific X coordinate along the linear rail. */
-  focusX(x: number, zoom?: number): void {
-    this.goalTarget.set(
-      THREE.MathUtils.clamp(x, this.panMinX, this.panMaxX),
-      1.2,
-      0,
-    );
+  focusX(x: number, zoom?: number, y = 1.2, z = 0): void {
+    this.goalTarget.set(THREE.MathUtils.clamp(x, this.panMinX, this.panMaxX), y, z);
     if (zoom !== undefined) {
       this.goalZoom = THREE.MathUtils.clamp(zoom, MIN_ZOOM, MAX_ZOOM);
     }
+  }
+
+  /**
+   * Smoothly centers on an X span of the rail and zooms out just far enough to
+   * keep it in view (never zooming in past `maxZoom`). `visibleFraction` is the
+   * share of the viewport width not covered by HUD columns.
+   */
+  frameSpanX(
+    minX: number,
+    maxX: number,
+    maxZoom = 1,
+    visibleFraction = 0.6,
+    targetY?: number,
+    targetZ?: number,
+  ): void {
+    if (!Number.isFinite(minX) || !Number.isFinite(maxX)) return;
+    const span = Math.max(1, maxX - minX);
+    const worldWidth = (this.camera.right - this.camera.left) * visibleFraction;
+    // Rail length foreshortens with azimuth; depth and height add a fixed margin.
+    const projected = span * Math.max(0.35, Math.abs(Math.cos(this.goalAzimuth))) + 6;
+    this.focusX((minX + maxX) / 2, Math.min(maxZoom, worldWidth / projected), targetY, targetZ);
   }
 
   rotate(dAzimuth: number, dElevation: number): void {

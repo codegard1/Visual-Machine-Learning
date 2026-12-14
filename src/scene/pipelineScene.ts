@@ -14,9 +14,10 @@ import type {
   VisualizationSceneHandle,
 } from './types';
 
-export type PipelineSlotId = 'core' | 'output' | 'probe' | 'optimizer' | 'policy';
+export type PipelineSlotId = 'corpus' | 'core' | 'output' | 'probe' | 'optimizer' | 'policy';
 
-const SLOT_ORDER: readonly PipelineSlotId[] = ['core', 'output', 'probe', 'optimizer', 'policy'];
+/** Rail order. `corpus` stands upstream of the core; sidecars follow the output. */
+const SLOT_ORDER: readonly PipelineSlotId[] = ['corpus', 'core', 'output', 'probe', 'optimizer', 'policy'];
 const DEFAULT_SIDE_SCALE = 0.62;
 
 interface MountedSlot {
@@ -89,6 +90,24 @@ export class CompositePipelineScene implements VisualizationSceneHandle {
   /** Returns the current world-space X center of a mounted slot (for camera focusing). */
   getSlotCenterX(slotId: PipelineSlotId): number | null {
     return this.slots.get(slotId)?.currentX ?? null;
+  }
+
+  /** Returns the settled world-space X extent of a mounted slot (for camera framing). */
+  getSlotSpanX(slotId: PipelineSlotId): { readonly minX: number; readonly maxX: number } | null {
+    const slot = this.slots.get(slotId);
+    if (!slot) return null;
+    const scale = slot.fixture.root.scale.x;
+    const local = slot.fixture.getBounds?.();
+    if (local) {
+      return { minX: slot.targetX + local.minX * scale, maxX: slot.targetX + local.maxX * scale };
+    }
+    const half = this.readSlotFootprint(slot).widthX / 2;
+    return { minX: slot.targetX - half, maxX: slot.targetX + half };
+  }
+
+  /** IDs of every slot that currently has a fixture mounted. */
+  getMountedSlotIds(): PipelineSlotId[] {
+    return SLOT_ORDER.filter((id) => this.slots.has(id));
   }
 
   /**
