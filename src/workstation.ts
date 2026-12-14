@@ -125,7 +125,7 @@ export interface WorkstationHandle {
 type BooleanViewOption = 'grid' | 'links' | 'pulses' | 'orbit' | 'bloom' | 'manifold';
 
 /** World-X extent shown by the EMBED view (context column to embedding block). */
-const EMBED_SPAN_X: readonly [number, number] = [-9.6, -1.2];
+const EMBED_SPAN_X: readonly [number, number] = [-13.4, -1.2];
 const EMBED_MAX_ZOOM = 1.55;
 
 const VIEWS: readonly ViewPreset[] = ['iso', 'top', 'front', 'side', 'embed'];
@@ -627,7 +627,12 @@ export class WorkstationController {
     const free = this.freeViewportFraction();
     if (preset === 'front' || preset === 'top') this.scene.frameSpanX(undefined, undefined, 1, free);
     // The embedding close-up spans corpus stream to embedding block; keep it between the HUD columns.
-    else if (preset === 'embed') this.scene.frameSpanX(EMBED_SPAN_X[0], EMBED_SPAN_X[1], EMBED_MAX_ZOOM, free, 1.75, 0.2);
+    else if (preset === 'embed') {
+      // The core's berth moves when sidecar fixtures mount, so measure from where it stands now.
+      const core = this.activeScene instanceof CompositePipelineScene ? this.activeScene.getSlotSpanX('core') : null;
+      const minX = core?.minX ?? EMBED_SPAN_X[0];
+      this.scene.frameSpanX(minX, minX + (EMBED_SPAN_X[1] - EMBED_SPAN_X[0]), EMBED_MAX_ZOOM, free, 1.75, 0.2);
+    }
     this.scene.update(5);
     this.scene.render();
     this.syncControlButtons();
@@ -1301,7 +1306,7 @@ export class WorkstationController {
       }
     } else if (slotId === 'optimizer') target = span('optimizer');
     else if (slotId === 'lrPolicy') target = span('policy');
-    else if (slotId === 'corpus' && core) target = { minX: core.minX, maxX: core.minX + 7 };
+    else if (slotId === 'corpus' && core) target = { minX: core.minX, maxX: core.minX + 9 };
     else if (slotId === 'activation' && core) {
       target = { minX: core.minX + (core.maxX - core.minX) * 0.45, maxX: core.maxX };
     } else {

@@ -2,9 +2,12 @@ import * as THREE from 'three';
 import { FONT_STACK, PALETTE } from './palette';
 import { createTextSprite } from './textSprite';
 
-const COL_X = -9.55;
-const COL_Z = 3.9;
-const PANEL_W = 2.14;
+export const CORPUS_COLUMN_X = -9.55;
+const COL_X = CORPUS_COLUMN_X;
+export const CORPUS_COLUMN_Z = 3.9;
+const COL_Z = CORPUS_COLUMN_Z;
+export const CORPUS_PANEL_W = 2.14;
+const PANEL_W = CORPUS_PANEL_W;
 const PANEL_H = 3.5;
 const PANEL_BOT_Y = 0.38;
 const PANEL_TOP_Y = PANEL_BOT_Y + PANEL_H;
@@ -507,11 +510,11 @@ function writeSeg(
 
 const tmpSrgb = { r: 0, g: 0, b: 0 };
 
-function paletteHex(color: THREE.Color): string {
+export function paletteHex(color: THREE.Color): string {
   return `#${color.getHexString()}`;
 }
 
-function paletteRgba(color: THREE.Color, alpha: number): string {
+export function paletteRgba(color: THREE.Color, alpha: number): string {
   color.getRGB(tmpSrgb, THREE.SRGBColorSpace);
   const r = Math.round(tmpSrgb.r * 255);
   const g = Math.round(tmpSrgb.g * 255);
