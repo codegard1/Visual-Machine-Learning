@@ -1,4 +1,5 @@
 import type { HyperparameterSpec } from '../telemetry/types';
+import type { StageClocks } from './stageRecord';
 import { lrScheduleMultiplier, type TrainerOptimizerKind } from './trainer';
 
 /** Update rules a core can mount in the OPTIMIZER slot. */
@@ -117,6 +118,16 @@ export class SlotOptimizer {
     const s = Math.max(0, Math.round(step));
     this.#ruleSteps = s;
     this.#policySteps = s;
+  }
+
+  get clocks(): StageClocks {
+    return { ruleSteps: this.#ruleSteps, policySteps: this.#policySteps };
+  }
+
+  /** Restores clocks captured with a checkpoint, after `syncToStep`. */
+  setClocks(clocks: StageClocks): void {
+    this.#ruleSteps = Math.max(0, Math.round(clocks.ruleSteps));
+    this.#policySteps = Math.max(0, Math.round(clocks.policySteps));
   }
 
   /** Call once per training step, before the per-parameter updates. */

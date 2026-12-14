@@ -68,4 +68,23 @@ describe('CorpusStationView (#40)', () => {
     expect(pipeline.getSlotSpanX('corpus')!.maxX).toBeLessThanOrEqual(pipeline.getSlotSpanX('core')!.minX);
     pipeline.dispose();
   });
+
+  it('keeps the window frame on the panel when the read position jumps, and settles at once', () => {
+    const station = new CorpusStationView({ contextSize: 16 });
+    const text = 'the plotter draws the line and the pen lifts. '.repeat(120);
+    const rays = station.root.getObjectByName('corpus-stream-projections') as THREE.LineSegments;
+    const position = rays.geometry.getAttribute('position') as THREE.BufferAttribute;
+    for (const corpusPosition of [16, 4000, 900, 5200, 2500]) {
+      station.apply({ step: corpusPosition, corpusText: text, corpusPosition, sample: 'the pen' });
+      station.update(0.016);
+      for (let v = 0; v < rays.geometry.drawRange.count; v++) {
+        expect(position.getY(v)).toBeGreaterThan(0);
+        expect(position.getY(v)).toBeLessThan(4.6);
+      }
+    }
+    // Idle frames after the jump upload nothing.
+    const version = position.version;
+    for (let frame = 0; frame < 5; frame++) station.update(0.016);
+    expect(position.version).toBe(version);
+  });
 });

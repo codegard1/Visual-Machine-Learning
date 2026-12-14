@@ -188,6 +188,10 @@ export class CorpusStreamColumn {
       // Handle wrap-around at end of corpus cleanly without rewinding the whole column
       if (this.targetScrollRow > totalRows - 4 && nextRow < 4) {
         this.displayScrollRow = nextRow - 0.65;
+      } else if (Math.abs(nextRow - this.targetScrollRow) > VISIBLE_ROWS) {
+        // A jump (random batch window, checkpoint scrub) lands at once; easing across the
+        // corpus would leave the window frame off the panel and redraw the canvas every frame.
+        this.displayScrollRow = nextRow;
       }
       this.targetScrollRow = nextRow;
     }
@@ -208,10 +212,12 @@ export class CorpusStreamColumn {
       }
       this.dirty = true;
     }
+    const scrolled = this.dirty;
     if (this.dirty) {
       this.redrawCanvas();
     }
-    this.updateProjectionGeometry(activeSlot);
+    // Without context rays only the window frame is drawn, and it moves only with the scroll.
+    if (this.hasContextTarget || scrolled) this.updateProjectionGeometry(activeSlot);
   }
 
   clearTransient(): void {

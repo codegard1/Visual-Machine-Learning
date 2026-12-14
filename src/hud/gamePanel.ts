@@ -103,6 +103,10 @@ export class GamePanel {
     root.addEventListener('click', this.onClick);
   }
 
+  private listSignature = '';
+  private notesSignature = '';
+  private orderShell: { key: string; bar: HTMLElement; status: HTMLElement } | null = null;
+
   render(state: GamePanelState): void {
     // Rendering runs every snapshot; skip the DOM work when nothing visible changed.
     const signature = JSON.stringify([
@@ -139,8 +143,24 @@ export class GamePanel {
 
     this.renderDuel(state.duel);
     this.renderOrder(state);
-    this.renderList(state);
-    this.renderNotes(state.matchups ?? []);
+    // The list and notes hold buttons and tooltips, and change far less often than the step
+    // counter: rebuilding them every snapshot would swap a button out from under a click.
+    const listSignature = JSON.stringify([
+      state.mode,
+      state.missions.map((m) => [m.stars, m.available, m.bestSteps ?? 0]),
+      state.activeMission?.missionId ?? null,
+    ]);
+    if (listSignature !== this.listSignature) {
+      this.listSignature = listSignature;
+      this.renderList(state);
+    }
+    const notesSignature = JSON.stringify(
+      (state.matchups ?? []).slice(0, MAX_NOTE_ROWS).map((m) => [m.challenger, m.defender, m.won, m.lost, m.drawn, m.marginSum]),
+    );
+    if (notesSignature !== this.notesSignature) {
+      this.notesSignature = notesSignature;
+      this.renderNotes(state.matchups ?? []);
+    }
   }
 
   private renderNotes(matchups: readonly MatchupRecord[]): void {
@@ -218,6 +238,7 @@ export class GamePanel {
     const row = run ? state.missions.find((m) => m.mission.id === run.missionId) : undefined;
     if (state.mode !== 'campaign' || !run || !row) {
       this.orderEl.hidden = true;
+      this.orderShell = null;
       return;
     }
     this.orderEl.hidden = false;
@@ -244,11 +265,20 @@ export class GamePanel {
     }
     else if (run.phase === 'failed') status = 'OUT OF STEPS · RETRY';
 
+    const barWidth = `${(Math.max(0, Math.min(1, fraction)) * 100).toFixed(1)}%`;
+    // While the order and its phase are unchanged only the progress moves; keep the buttons in place.
+    const shellKey = `${mission.id}|${run.phase}`;
+    if (this.orderShell?.key === shellKey) {
+      this.orderShell.bar.style.width = barWidth;
+      this.orderShell.status.textContent = status;
+      return;
+    }
+
     const track = document.createElement('div');
     track.className = 'game-order-track';
     const bar = document.createElement('span');
     bar.className = `game-order-bar is-${run.phase}`;
-    bar.style.width = `${(Math.max(0, Math.min(1, fraction)) * 100).toFixed(1)}%`;
+    bar.style.width = barWidth;
     track.appendChild(bar);
 
     const actions = document.createElement('div');
@@ -256,8 +286,10 @@ export class GamePanel {
     if (run.phase !== 'active') actions.appendChild(button('RETRY', { gameStart: mission.id }));
     actions.appendChild(button(run.phase === 'active' ? 'ABANDON' : 'CLOSE', { gameAbandon: 'true' }));
 
+    const statusEl = textDiv('game-order-status', status);
     this.orderEl.className = `game-order is-${run.phase}`;
-    this.orderEl.replaceChildren(title, brief, goal, track, textDiv('game-order-status', status), actions);
+    this.orderEl.replaceChildren(title, brief, goal, track, statusEl, actions);
+    this.orderShell = { key: shellKey, bar, status: statusEl };
   }
 
   private renderList(state: GamePanelState): void {

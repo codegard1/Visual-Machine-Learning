@@ -246,7 +246,6 @@ export class PipelineConfigurator {
   private readonly onChange = (e: Event): void => {
     const select = e.target;
     if (!(select instanceof HTMLSelectElement) || !select.dataset.stageSlot) return;
-    select.blur();
     this.actions.onSwap(select.dataset.stageSlot as StageSlotId, select.value);
   };
 }

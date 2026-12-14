@@ -1,3 +1,4 @@
+import type { StageClocks } from './stageRecord';
 import type {
   LayerTelemetry,
   NetworkTopology,
@@ -593,6 +594,20 @@ export class Trainer implements AlgorithmEngine<TrainingSnapshot, NetworkTopolog
   /** Steps trained since the current LR policy was mounted (drives the schedules). */
   get lrPolicySteps(): number {
     return this.policySteps;
+  }
+
+  /** Text of the corpus currently being trained on (follows CORPUS swaps, unlike `config.corpus`). */
+  get corpusText(): string {
+    return this.activeCorpus;
+  }
+
+  getStageClocks(): StageClocks {
+    return { ruleSteps: this.optStep, policySteps: this.policySteps };
+  }
+
+  /** Restores the schedule clock saved with a checkpoint. Restores clear the optimizer buffers, so its clock stays reset. */
+  setStageClocks(clocks: StageClocks): void {
+    this.setLrPolicySteps(clocks.policySteps);
   }
 
   /** Aligns the schedule clock, e.g. when a duel ghost is forked mid-schedule. */

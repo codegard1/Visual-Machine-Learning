@@ -62,6 +62,7 @@ import {
   SwapDuel,
   STAGE_SLOTS,
   stageSlotForParamKey,
+  isStageClocked,
   splitStageRecord,
   withStageRecord,
   type StageSlotId,
@@ -951,6 +952,8 @@ export class WorkstationController {
       a.key === 'corpus' ? -2 : b.key === 'corpus' ? 2 : a.key === 'hiddenLayers' ? -1 : b.key === 'hiddenLayers' ? 1 : 0,
     );
     let topologyChanged = false;
+    // Cores other than the Char-MLP apply a structural slot (e.g. CORPUS) only when the engine is rebuilt.
+    let needsRebuild = false;
     for (const spec of orderedSpecs) {
       const raw = config[spec.key];
       if (raw === undefined) continue;
@@ -967,6 +970,15 @@ export class WorkstationController {
         }
         const prevCorpus = engine instanceof Trainer ? engine.corpusId : null;
         const prevHidden = engine instanceof Trainer ? engine.hiddenLayers : null;
+        const slot = stageSlotForParamKey(spec.key);
+        if (
+          !(engine instanceof Trainer) &&
+          slot &&
+          !slot.hotSwappable &&
+          engine.getHyperparameters()[spec.key] !== strVal
+        ) {
+          needsRebuild = true;
+        }
         this.simulation.setHyperparameter(spec.key, strVal);
         if (
           engine instanceof Trainer &&
@@ -985,6 +997,11 @@ export class WorkstationController {
       const nextScene = this.activeEntry.createScene(engine);
       this.activeScene = nextScene;
       this.scene.mountScene(nextScene);
+    }
+    if (needsRebuild) {
+      // Rebuilds the engine from its hyperparameters; onEngineChanged remounts the scene and form.
+      this.simulation.reset();
+      return;
     }
     this.syncPipelineSidecars(engine);
     this.syncHyperparamForm(engine);
@@ -1508,6 +1525,7 @@ export class WorkstationController {
     if (signature !== this.sidecarSignature) {
       this.sidecarSignature = signature;
       if (signature === '' && !this.hasCorpusFixture()) this.scene.setView(this.activeView);
+      else if (this.activeView === 'embed') this.setView('embed');
       else this.scene.frameSpanX(undefined, undefined, 1, this.freeViewportFraction());
     }
   }
@@ -1856,7 +1874,11 @@ export class WorkstationController {
       learningRate: lr,
       context: summary.prediction?.context ?? `${this.activeEntry.descriptor.shortName}@${summary.step}`,
       topPredictions: summary.prediction?.topK ?? [],
-      weights: withStageRecord(this.simulation.getWeights(), hyperparams),
+      weights: withStageRecord(
+        this.simulation.getWeights(),
+        hyperparams,
+        isStageClocked(engine) ? engine.getStageClocks() : null,
+      ),
     };
   }
 
@@ -1872,7 +1894,7 @@ export class WorkstationController {
   ): void {
     this.simulation.pause();
     const engine = this.simulation.currentEngine;
-    const { weights, stage } = splitStageRecord(cp.weights);
+    const { weights, stage, clocks } = splitStageRecord(cp.weights);
     // Remount the components recorded with the checkpoint before its weights load.
     let stageChanged = false;
     const mounted = engine.getHyperparameters();
@@ -1880,6 +1902,16 @@ export class WorkstationController {
       const spec = this.activeEntry.descriptor.hyperparameters.find((h) => h.key === key);
       if (spec?.kind !== 'select' || !spec.options.some((o) => o.value === value)) continue;
       if (mounted[key] === value) continue;
+      // A checkpoint saved in free play must not mount a component the campaign has not unlocked.
+      const slot = stageSlotForParamKey(key);
+      const progress = this.gameStore.progress;
+      if (
+        slot &&
+        progress.mode === 'campaign' &&
+        !isComponentAvailable(progress, slot.id, value, spec.defaultValue)
+      ) {
+        continue;
+      }
       engine.setHyperparameter(key, value);
       stageChanged = true;
     }
@@ -1896,6 +1928,9 @@ export class WorkstationController {
         engine.setHyperparameter('learningRate', cp.learningRate);
       }
     }
+
+    // A swap restarts the optimizer and schedule clocks, so they can trail the step.
+    if (clocks && isStageClocked(engine)) engine.setStageClocks(clocks);
 
     // Loading saved weights would let an order or duel skip the training it measures.
     this.activeMission = null;

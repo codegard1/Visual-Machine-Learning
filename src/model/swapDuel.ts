@@ -63,6 +63,9 @@ export class SwapDuel {
 
     const ghost = new Trainer({
       ...live.config,
+      // `config` keeps the corpus the trainer was built with; a CORPUS swap changes these two.
+      corpusId: live.corpusId,
+      corpus: live.corpusText,
       seed: (live.config.seed ^ 0x5bd1e995) >>> 0,
       hiddenLayers: live.hiddenLayers,
       learningRate: live.learningRate,
@@ -129,8 +132,12 @@ export class SwapDuel {
     if (done || elapsed - this.#lastEvalStep >= this.#evalEvery) this.evaluate(live, elapsed);
     if (!done) return null;
 
+    // A side whose loss blew up loses; NaN would otherwise fail both comparisons and read as a draw.
+    const challengerOk = Number.isFinite(this.#challengerLoss);
+    const defenderOk = Number.isFinite(this.#defenderLoss);
     const margin = this.#defenderLoss - this.#challengerLoss;
-    this.#verdict = margin > this.#drawMargin ? 'won' : margin < -this.#drawMargin ? 'lost' : 'draw';
+    if (!challengerOk || !defenderOk) this.#verdict = challengerOk ? 'won' : defenderOk ? 'lost' : 'draw';
+    else this.#verdict = margin > this.#drawMargin ? 'won' : margin < -this.#drawMargin ? 'lost' : 'draw';
     return this.#verdict;
   }
 

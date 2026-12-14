@@ -1,3 +1,4 @@
+import type { StageClocks } from '../stageRecord';
 import type {
   AlgorithmDescriptor,
   EllipsoidDescriptor,
@@ -579,6 +580,14 @@ export class VaeEngine implements AlgorithmEngine<VaeSnapshot, AlgorithmDescript
       out[key] = arr.slice();
     }
     return out;
+  }
+
+  getStageClocks(): StageClocks {
+    return this.#opt.clocks;
+  }
+
+  setStageClocks(clocks: StageClocks): void {
+    this.#opt.setClocks(clocks);
   }
 
   loadWeights(weights: AlgorithmWeights): void {

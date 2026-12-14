@@ -1,3 +1,4 @@
+import type { StageClocks } from '../stageRecord';
 import type {
   AlgorithmDescriptor,
   HyperparameterValue,
@@ -387,6 +388,14 @@ export class CnnEngine implements AlgorithmEngine<CnnSnapshot, AlgorithmDescript
       adamM: this.#adamM.slice(),
       adamV: this.#adamV.slice(),
     };
+  }
+
+  getStageClocks(): StageClocks {
+    return this.#opt.clocks;
+  }
+
+  setStageClocks(clocks: StageClocks): void {
+    this.#opt.setClocks(clocks);
   }
 
   loadWeights(weights: AlgorithmWeights): void {

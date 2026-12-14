@@ -12,6 +12,34 @@ export const STAGE_RECORD_KEY = 'meta.stage';
 /** Weight-map keys with this prefix are metadata, not model parameters. */
 export const WEIGHT_META_PREFIX = 'meta.';
 
+/** Step counters of the mounted update rule and LR policy, which restart at a hot swap. */
+export const STAGE_CLOCKS_KEY = 'meta.clocks';
+
+export interface StageClocks {
+  /** Updates applied since the update rule was mounted. */
+  readonly ruleSteps: number;
+  /** Updates applied since the LR policy was mounted. */
+  readonly policySteps: number;
+}
+
+/** Engines whose optimizer or schedule clocks can differ from the global step after a hot swap. */
+export interface StageClocked {
+  getStageClocks(): StageClocks;
+  setStageClocks(clocks: StageClocks): void;
+}
+
+export function isStageClocked(engine: unknown): engine is StageClocked {
+  const candidate = engine as Partial<StageClocked> | null;
+  return typeof candidate?.getStageClocks === 'function' && typeof candidate.setStageClocks === 'function';
+}
+
+function decodeStageClocks(tensor: unknown): StageClocks | null {
+  if (!(tensor instanceof Float32Array) || tensor.length !== 2) return null;
+  const [ruleSteps, policySteps] = tensor;
+  const valid = (n: number | undefined): n is number => n !== undefined && Number.isInteger(n) && n >= 0;
+  return valid(ruleSteps) && valid(policySteps) ? { ruleSteps, policySteps } : null;
+}
+
 const MAX_RECORD_CHARS = 512;
 const SAFE_TOKEN = /^[A-Za-z0-9_.-]{1,48}$/;
 
@@ -49,23 +77,33 @@ export function decodeStageRecord(tensor: unknown): Record<string, string> {
   return out;
 }
 
-/** Returns `weights` with the stage record attached (or unchanged when there is nothing to record). */
+/** Returns `weights` with the stage record (and clocks, when given) attached. */
 export function withStageRecord<T extends Readonly<Record<string, Float32Array>>>(
   weights: T,
   values: Readonly<Record<string, unknown>>,
+  clocks?: StageClocks | null,
 ): Record<string, Float32Array> {
+  const out: Record<string, Float32Array> = { ...weights };
   const record = encodeStageRecord(values);
-  return record ? { ...weights, [STAGE_RECORD_KEY]: record } : { ...weights };
+  if (record) out[STAGE_RECORD_KEY] = record;
+  if (clocks) out[STAGE_CLOCKS_KEY] = new Float32Array([clocks.ruleSteps, clocks.policySteps]);
+  return out;
 }
 
 /** Separates model parameters from checkpoint metadata. */
 export function splitStageRecord(weights: Readonly<Record<string, Float32Array>>): {
   weights: Record<string, Float32Array>;
   stage: Record<string, string>;
+  /** Null for checkpoints saved before clocks were recorded. */
+  clocks: StageClocks | null;
 } {
   const params: Record<string, Float32Array> = {};
   for (const [key, tensor] of Object.entries(weights)) {
     if (!key.startsWith(WEIGHT_META_PREFIX)) params[key] = tensor;
   }
-  return { weights: params, stage: decodeStageRecord(weights[STAGE_RECORD_KEY]) };
+  return {
+    weights: params,
+    stage: decodeStageRecord(weights[STAGE_RECORD_KEY]),
+    clocks: decodeStageClocks(weights[STAGE_CLOCKS_KEY]),
+  };
 }

@@ -64,4 +64,20 @@ describe('SwapDuel (#40)', () => {
     }
     expect(verdict).toBe('draw');
   });
+
+  it('forks the ghost on the corpus the live run swapped to', () => {
+    // 'names' has a different vocabulary size; 'observatory' has the same size but different text.
+    for (const corpus of ['names', 'observatory'] as const) {
+      const live = new Trainer({ seed: 4 });
+      live.setHyperparameter('corpus', corpus);
+      for (let i = 0; i < 5; i++) live.trainStep();
+      const duel = new SwapDuel(live, { horizon: 10 });
+      live.setHyperparameter('optimizer', 'adam');
+      duel.begin(live, 'OPT ADAM', 'OPT SGD');
+      const start = duel.status();
+      expect(Number.isFinite(start.defenderLoss)).toBe(true);
+      // Same weights on the same corpus score the same; a ghost on the wrong corpus would not.
+      expect(start.challengerLoss).toBeCloseTo(start.defenderLoss, 6);
+    }
+  });
 });

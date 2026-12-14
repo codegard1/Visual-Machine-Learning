@@ -3,6 +3,7 @@ import { AlgorithmRegistry } from './registry';
 import { SlotOptimizer } from './slotOptimizer';
 import { decodeStageRecord, encodeStageRecord, splitStageRecord, STAGE_RECORD_KEY, withStageRecord } from './stageRecord';
 import { LR_STEP_EVERY } from './trainer';
+import { MlpEngine } from './wave3/mlp';
 import { TransformerEngine } from './wave3/transformer';
 
 const CORES = ['mlp-space-folding', 'tiny-cnn-2d', 'tiny-transformer', 'autoencoder-vae'] as const;
@@ -103,5 +104,32 @@ describe('checkpoint stage record (#40)', () => {
     expect(decodeStageRecord(new Float32Array(600).fill(65))).toEqual({});
     const text = 'optimizer=<script>;bogus=adam;lrPolicy=cosine';
     expect(decodeStageRecord(Float32Array.from(text, (c) => c.charCodeAt(0)))).toEqual({ lrPolicy: 'cosine' });
+  });
+
+  it('restores the rule and schedule clocks of a mid-run swap with a checkpoint', () => {
+    const run = (): MlpEngine => {
+      const engine = new MlpEngine({ seed: 9, optimizer: 'sgd' });
+      for (let i = 0; i < 40; i++) engine.trainStep();
+      engine.setHyperparameter('optimizer', 'adam');
+      engine.setHyperparameter('lrPolicy', 'cosine');
+      for (let i = 0; i < 5; i++) engine.trainStep();
+      return engine;
+    };
+    const source = run();
+    expect(source.getStageClocks()).toEqual({ ruleSteps: 5, policySteps: 5 });
+    const saved = withStageRecord(source.getWeights(), source.getHyperparameters(), source.getStageClocks());
+
+    const { weights, clocks } = splitStageRecord(saved);
+    expect(clocks).toEqual({ ruleSteps: 5, policySteps: 5 });
+    const restored = new MlpEngine({ seed: 9, optimizer: 'adam', lrPolicy: 'cosine' });
+    restored.loadWeights(weights as ReturnType<MlpEngine['getWeights']>);
+    restored.setStageClocks(clocks!);
+    source.trainStep();
+    restored.trainStep();
+    expect(restored.getWeights()).toEqual(source.getWeights());
+
+    // Checkpoints from before clocks were recorded, or with a damaged record, fall back to the step.
+    expect(splitStageRecord(source.getWeights()).clocks).toBeNull();
+    expect(splitStageRecord({ 'meta.clocks': new Float32Array([1.5, -2]) }).clocks).toBeNull();
   });
 });
