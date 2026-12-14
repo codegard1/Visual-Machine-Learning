@@ -45,10 +45,13 @@ rest of the pipeline keeps running.
 | Backward | OPTIMIZER   | Hot swap; mounts a loss-slice race on the stage corpus/hidden unit |
 | Backward | LR POLICY   | Hot swap: fixed, warmup, cosine, step decay, or the UCB1 bandit    |
 
-- The Char-MLP stage has a `MODEL // SAMPLE` panel next to `CORPUS // STREAM`:
-  the newest generated text on top, older samples fading below, with words that
-  also occur in the corpus lit. A dashed floor rail runs back to it from the
-  softmax layer.
+- Cores that train on text show a `MODEL // SAMPLE` panel next to
+  `CORPUS // STREAM`: the newest generated text on top, older samples fading
+  below, with words that also occur in the corpus lit. On the Char-MLP the two
+  panels are part of the network view and a dashed floor rail runs back to the
+  sample panel from the softmax layer. Other cores mount them as a
+  `CorpusStationView` in the pipeline's `corpus` slot (the Transformer does);
+  a core only has to supply its corpus text, read position and latest sample.
 - Hot swaps drop a marker on the metric trace, and the `SWAP ... Δ` readout
   shows the change in smoothed loss since the swap.
 - Click a slot label to frame its fixture; the camera also reframes whenever a

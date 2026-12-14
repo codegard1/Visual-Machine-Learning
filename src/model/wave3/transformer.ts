@@ -68,6 +68,13 @@ export interface TransformerSnapshot extends AttentionArcPayload {
   readonly headEntropies: readonly number[];
   readonly prediction: PredictionTelemetry;
   readonly sample: string;
+  /** Corpus the model trains on and the probe window shown by the attention arcs. */
+  readonly corpus: {
+    readonly text: string;
+    readonly label: string;
+    /** Index just past the probe window within `text`. */
+    readonly position: number;
+  };
   readonly attentionHeatmap: MatrixHeatmapPayload;
   readonly outputProbs: Float32Array;
   readonly targetIndex: number;
@@ -92,6 +99,10 @@ export interface TransformerGradients {
   readonly dWlm: Float32Array;
   readonly dblm: Float32Array;
 }
+
+/** Steps between regenerated text samples, and their length in characters. */
+const SAMPLE_EVERY = 10;
+const SAMPLE_LENGTH = 54;
 
 export const TRANSFORMER_DESCRIPTOR: AlgorithmDescriptor = {
   id: 'tiny-transformer',
@@ -207,6 +218,10 @@ export class TransformerEngine
   readonly #opt: SlotOptimizer;
   /** Corpus requested for the next rebuild; the model keeps its vocabulary until then. */
   #corpusId: CorpusId;
+  readonly #corpusLabel: string;
+  #sampleText = '';
+  #sampleStep = -1;
+  #sampleTemperature = Number.NaN;
 
   #learningRate: number;
   #activeHead: number;
@@ -223,6 +238,7 @@ export class TransformerEngine
       corpus: config.corpus ?? getCorpusEntry(config.corpusId).text,
     };
     this.#corpusId = this.#config.corpusId;
+    this.#corpusLabel = config.corpus === undefined ? getCorpusEntry(this.#config.corpusId).label : 'Custom Corpus';
     this.#opt = new SlotOptimizer(this.#config.optimizer, this.#config.lrPolicy);
     const {
       corpus,
@@ -301,6 +317,11 @@ export class TransformerEngine
     const probe = this.probeBatch();
     this.#lastLoss = this.evaluateLoss(probe.inputs, probe.targets, 1);
     this.#smoothedLoss = this.#lastLoss;
+  }
+
+  /** Tokens in the attention window. */
+  get blockSize(): number {
+    return this.#config.blockSize;
   }
 
   get step(): number {
@@ -650,7 +671,8 @@ export class TransformerEngine
       gradientNorm: this.#lastGradientNorm,
       headEntropies,
       prediction,
-      sample: this.generateSample(inputs, 20),
+      sample: this.currentSample(inputs),
+      corpus: { text: this.#config.corpus, label: this.#corpusLabel, position: T },
       attentionHeatmap,
       outputProbs: Float32Array.from(scaledProbs),
       targetIndex: targetTok,
@@ -746,6 +768,7 @@ export class TransformerEngine
     }
 
     this.#step = weights.step[0];
+    this.#sampleStep = -1;
     this.#opt.syncToStep(this.#step);
     this.#lastLoss = weights.scalars[0];
     this.#smoothedLoss = weights.scalars[1];
@@ -796,6 +819,18 @@ export class TransformerEngine
       targets.set(this.#encoded.subarray(start + 1, start + T + 1), b * T);
     }
     return { inputs, targets };
+  }
+
+  /** Sampling runs many forward passes, so the text is refreshed every few steps, not every snapshot. */
+  private currentSample(seedContext: Int32Array): string {
+    const stale =
+      this.#sampleStep < 0 || this.#step < this.#sampleStep || this.#step - this.#sampleStep >= SAMPLE_EVERY;
+    if (stale || this.#sampleTemperature !== this.#temperature) {
+      this.#sampleText = this.generateSample(seedContext, SAMPLE_LENGTH);
+      this.#sampleStep = this.#step;
+      this.#sampleTemperature = this.#temperature;
+    }
+    return this.#sampleText;
   }
 
   private generateSample(seedContext: Int32Array, length: number): string {

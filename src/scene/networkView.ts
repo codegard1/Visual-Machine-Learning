@@ -135,7 +135,9 @@ export class NetworkView implements VisualizationScene<NetworkPayload> {
           NODE_SIZE,
         );
         this.root.add(this.embeddingStage.root);
-        this.sampleColumn = new SampleOutputColumn(this.layers[this.layers.length - 1]?.baseX ?? 0);
+        this.sampleColumn = new SampleOutputColumn({
+          railSourceX: this.layers[this.layers.length - 1]?.baseX ?? 0,
+        });
         this.root.add(this.sampleColumn.root);
       }
     }

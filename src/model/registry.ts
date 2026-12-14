@@ -1,6 +1,7 @@
 import {
   AttentionArcView,
   CompositePipelineScene,
+  CorpusStationView,
   GridWorldView,
   LossSurfaceView,
   MatrixHeatmapView,
@@ -675,6 +676,7 @@ function createBuiltInEntries(): readonly AlgorithmEntry[] {
     },
     createScene: (engine) => {
       const pipeline = new CompositePipelineScene(new AttentionArcView());
+      pipeline.mountSlot('corpus', new CorpusStationView({ contextSize: engine.blockSize }), 1.0);
       pipeline.mountSlot('output', new SoftmaxOutputView(engine.vocab.tokens), 1.0);
       return pipeline;
     },
@@ -682,6 +684,16 @@ function createBuiltInEntries(): readonly AlgorithmEntry[] {
       if (scene instanceof CompositePipelineScene) {
         const core = scene.getSlotFixture('core');
         if (core instanceof AttentionArcView) core.apply(snapshot as AttentionArcPayload);
+        const station = scene.getSlotFixture('corpus');
+        if (station instanceof CorpusStationView) {
+          station.apply({
+            step: snapshot.step,
+            corpusText: snapshot.corpus.text,
+            corpusPosition: snapshot.corpus.position,
+            corpusLabel: snapshot.corpus.label,
+            sample: snapshot.sample,
+          });
+        }
         const out = scene.getSlotFixture('output');
         if (out instanceof SoftmaxOutputView) {
           out.apply({ probabilities: snapshot.outputProbs, targetIndex: snapshot.targetIndex });

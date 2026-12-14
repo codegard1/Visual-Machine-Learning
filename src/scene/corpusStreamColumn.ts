@@ -2,10 +2,9 @@ import * as THREE from 'three';
 import { FONT_STACK, PALETTE } from './palette';
 import { createTextSprite } from './textSprite';
 
+/** Default berth beside the Char-MLP context stand. */
 export const CORPUS_COLUMN_X = -9.55;
-const COL_X = CORPUS_COLUMN_X;
 export const CORPUS_COLUMN_Z = 3.9;
-const COL_Z = CORPUS_COLUMN_Z;
 export const CORPUS_PANEL_W = 2.14;
 const PANEL_W = CORPUS_PANEL_W;
 const PANEL_H = 3.5;
@@ -27,10 +26,26 @@ const ROW_H_PX = BODY_H_PX / VISIBLE_ROWS;
 const PAD_X_PX = 24;
 const CELL_W_PX = (CANVAS_W - PAD_X_PX * 2) / CHARS_PER_ROW;
 
+export interface CorpusStreamColumnOptions {
+  /** Characters in the highlighted reading window. */
+  readonly contextSize: number;
+  /** Panel center X (default: the Char-MLP berth). */
+  readonly x?: number;
+  /** Panel Z (default: the Char-MLP berth). */
+  readonly z?: number;
+  /**
+   * Where the highlighted letters project to: one Y per context slot. Omit for
+   * architectures with no context stand; the reading window is still framed.
+   */
+  readonly contextTarget?: { readonly x: number; readonly z: number; readonly slotYs: readonly number[] };
+}
+
 /**
  * 3D CAD fixture displaying a continuous scrolling column of the active corpus
  * text, with a moving highlight window tracking the exact context letters being
- * projected into the adjacent `CONTEXT` stand.
+ * projected into the adjacent `CONTEXT` stand. It is architecture-agnostic: any
+ * core that reads a character corpus can show it, either embedded in its own
+ * view (Char-MLP) or through `CorpusStationView` in the pipeline's corpus slot.
  *
  * All GPU resources are pre-allocated in the constructor and released cleanly by
  * `disposeObject(root)`.
@@ -39,6 +54,10 @@ export class CorpusStreamColumn {
   readonly root = new THREE.Group();
 
   private readonly contextSize: number;
+  private readonly colX: number;
+  private readonly colZ: number;
+  /** Whether highlighted letters project into a context stand. */
+  private readonly hasContextTarget: boolean;
   private readonly contextX: number;
   private readonly contextZ: number;
   private readonly contextSlotYs: Float32Array;
@@ -61,17 +80,16 @@ export class CorpusStreamColumn {
   private linksVisible = true;
   private pulseIntensity = 0.55;
 
-  constructor(
-    contextSize: number,
-    contextX: number,
-    contextZ: number,
-    contextSlotYs: readonly number[],
-  ) {
+  constructor(options: CorpusStreamColumnOptions) {
     this.root.name = 'corpus-stream-column';
-    this.contextSize = Math.max(1, contextSize);
-    this.contextX = contextX;
-    this.contextZ = contextZ;
-    this.contextSlotYs = Float32Array.from(contextSlotYs);
+    this.contextSize = Math.max(1, options.contextSize);
+    this.colX = options.x ?? CORPUS_COLUMN_X;
+    this.colZ = options.z ?? CORPUS_COLUMN_Z;
+    const target = options.contextTarget ?? null;
+    this.hasContextTarget = target !== null;
+    this.contextX = target?.x ?? 0;
+    this.contextZ = target?.z ?? 0;
+    this.contextSlotYs = Float32Array.from(target?.slotYs ?? []);
 
     // 1. Pre-allocated high-DPI canvas & CanvasTexture for the scrolling text column
     if (typeof document === 'undefined') {
@@ -100,7 +118,7 @@ export class CorpusStreamColumn {
     });
     const panelMesh = new THREE.Mesh(panelGeom, panelMat);
     panelMesh.name = 'corpus-stream-panel';
-    panelMesh.position.set(COL_X, PANEL_CENTER_Y, COL_Z);
+    panelMesh.position.set(this.colX, PANEL_CENTER_Y, this.colZ);
     panelMesh.renderOrder = 3;
     this.root.add(panelMesh);
 
@@ -108,7 +126,7 @@ export class CorpusStreamColumn {
     this.buildStandFrame();
 
     const title = createTextSprite('CORPUS // STREAM', PALETTE.phosphor, 0.28);
-    title.position.set(COL_X, PANEL_TOP_Y + 0.32, COL_Z);
+    title.position.set(this.colX, PANEL_TOP_Y + 0.32, this.colZ);
     this.root.add(title);
 
     // 3. Projection rays (N rays from highlighted letters -> CONTEXT slots)
@@ -204,11 +222,11 @@ export class CorpusStreamColumn {
   }
 
   private buildStandFrame(): void {
-    const x0 = COL_X - PANEL_W / 2 - 0.05;
-    const x1 = COL_X + PANEL_W / 2 + 0.05;
+    const x0 = this.colX - PANEL_W / 2 - 0.05;
+    const x1 = this.colX + PANEL_W / 2 + 0.05;
     const y0 = PANEL_BOT_Y - 0.05;
     const y1 = PANEL_TOP_Y + 0.05;
-    const z = COL_Z;
+    const z = this.colZ;
     const foot = 0.24;
 
     const framePts = [
@@ -402,7 +420,7 @@ export class CorpusStreamColumn {
 
     const totalRows = Math.max(1, Math.ceil(len / CHARS_PER_ROW));
     const ctxStart = (this.targetPos - this.contextSize + len) % len;
-    const zFront = COL_Z + 0.03;
+    const zFront = this.colZ + 0.03;
 
     const charWorldPos = (charIdx: number): { x: number; y: number } => {
       const logicalRow = Math.floor(charIdx / CHARS_PER_ROW);
@@ -417,13 +435,13 @@ export class CorpusStreamColumn {
       const u = px / CANVAS_W;
       const v = 1 - py / CANVAS_H;
       return {
-        x: COL_X - PANEL_W / 2 + u * PANEL_W,
+        x: this.colX - PANEL_W / 2 + u * PANEL_W,
         y: PANEL_BOT_Y + v * PANEL_H,
       };
     };
 
     // Draw 3D projection rays from each highlighted context character -> its CONTEXT slot
-    if (this.linksVisible) {
+    if (this.linksVisible && this.hasContextTarget) {
       for (let n = 0; n < this.contextSize; n++) {
         const charIdx = (ctxStart + n) % len;
         const src = charWorldPos(charIdx);

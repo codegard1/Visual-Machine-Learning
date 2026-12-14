@@ -19,7 +19,7 @@ describe('SampleOutputColumn (#40)', () => {
   });
 
   it('logs new samples newest first, caps the log, and restarts when the step rewinds or the corpus changes', () => {
-    const column = new SampleOutputColumn(6);
+    const column = new SampleOutputColumn({ railSourceX: 6 });
     column.apply('aaa bbb', 0, 'aaa ccc');
     column.apply('aaa bbb', 5, 'aaa ccc');
     expect(column.shownEntries).toHaveLength(1);

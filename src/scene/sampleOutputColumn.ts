@@ -16,10 +16,10 @@ const PANEL_TOP_Y = PANEL_BOT_Y + PANEL_H;
 const PANEL_GAP = 0.42;
 /** The sample panel stands beside the corpus column, on the side away from the network. */
 export const SAMPLE_COLUMN_X = CORPUS_COLUMN_X - PANEL_W - PANEL_GAP;
-const COL_X = SAMPLE_COLUMN_X;
-const COL_Z = CORPUS_COLUMN_Z;
-/** Floor lane the return rail runs along, in front of the pipeline. */
-const RAIL_Z = COL_Z + 1.25;
+/** Center-to-center distance between a sample panel and the corpus panel it stands beside. */
+export const SAMPLE_PANEL_PITCH = PANEL_W + PANEL_GAP;
+/** How far in front of the panel the return rail's floor lane runs. */
+const RAIL_LANE_OFFSET_Z = 1.25;
 const RAIL_Y = 0.03;
 
 const CANVAS_W = 512;
@@ -78,6 +78,17 @@ export function scoreSample(text: string, step: number, words: ReadonlySet<strin
  * in the corpus are lit, so the panel brightens as training takes hold. A
  * dashed return rail runs along the floor from the output layer to the panel.
  */
+export interface SampleOutputColumnOptions {
+  /** Panel center X (default: beside the Char-MLP corpus column). */
+  readonly x?: number;
+  /** Panel Z (default: the corpus column's). */
+  readonly z?: number;
+  /** Local X of the output layer the return rail starts from; omit for no rail. */
+  readonly railSourceX?: number | null;
+  /** Minimum steps between log entries (default 1: every distinct sample is logged). */
+  readonly logEvery?: number;
+}
+
 export class SampleOutputColumn {
   readonly root = new THREE.Group();
 
@@ -85,14 +96,27 @@ export class SampleOutputColumn {
   private readonly texture: THREE.Texture;
   private readonly railPosAttr: THREE.BufferAttribute;
   private readonly rail: THREE.Line;
+  private readonly hasRail: boolean;
+
+  private readonly colX: number;
+  private readonly colZ: number;
+  private readonly railZ: number;
+  private readonly logEvery: number;
+  /** Step at which the top entry was opened (it is refreshed in place until `logEvery` steps pass). */
+  private topOpenedAt = 0;
 
   private entries: SampleEntry[] = [];
   private words: ReadonlySet<string> = new Set();
   private wordsSource = '';
   private sourceX = Number.NaN;
 
-  constructor(sourceX: number) {
+  constructor(options: SampleOutputColumnOptions = {}) {
     this.root.name = 'sample-output-column';
+    this.colX = options.x ?? SAMPLE_COLUMN_X;
+    this.colZ = options.z ?? CORPUS_COLUMN_Z;
+    this.railZ = this.colZ + RAIL_LANE_OFFSET_Z;
+    this.logEvery = Math.max(1, Math.round(options.logEvery ?? 1));
+    const sourceX = options.railSourceX ?? null;
 
     if (typeof document === 'undefined') {
       this.ctx = null;
@@ -121,14 +145,14 @@ export class SampleOutputColumn {
       }),
     );
     panel.name = 'sample-output-panel';
-    panel.position.set(COL_X, (PANEL_BOT_Y + PANEL_TOP_Y) / 2, COL_Z);
+    panel.position.set(this.colX, (PANEL_BOT_Y + PANEL_TOP_Y) / 2, this.colZ);
     panel.renderOrder = 3;
     this.root.add(panel);
 
     this.buildStandFrame();
 
     const title = createTextSprite('MODEL // SAMPLE', PALETTE.amber, 0.28);
-    title.position.set(COL_X, PANEL_TOP_Y + 0.32, COL_Z);
+    title.position.set(this.colX, PANEL_TOP_Y + 0.32, this.colZ);
     this.root.add(title);
 
     // Return rail: output layer -> front lane -> sample panel (4 points, updated in place).
@@ -149,8 +173,10 @@ export class SampleOutputColumn {
     );
     this.rail.name = 'sample-output-rail';
     this.rail.frustumCulled = false;
+    this.rail.visible = sourceX !== null;
+    this.hasRail = sourceX !== null;
     this.root.add(this.rail);
-    this.setSourceX(sourceX);
+    if (sourceX !== null) this.setSourceX(sourceX);
 
     this.redraw();
   }
@@ -165,13 +191,13 @@ export class SampleOutputColumn {
     if (!Number.isFinite(x) || x === this.sourceX) return;
     this.sourceX = x;
     const arr = this.railPosAttr.array as Float32Array;
-    arr.set([x, RAIL_Y, 0, x, RAIL_Y, RAIL_Z, COL_X, RAIL_Y, RAIL_Z, COL_X, RAIL_Y, COL_Z]);
+    arr.set([x, RAIL_Y, 0, x, RAIL_Y, this.railZ, this.colX, RAIL_Y, this.railZ, this.colX, RAIL_Y, this.colZ]);
     this.railPosAttr.needsUpdate = true;
     this.rail.computeLineDistances();
   }
 
   setLinksVisible(visible: boolean): void {
-    this.rail.visible = visible;
+    this.rail.visible = visible && this.hasRail;
   }
 
   /** Feeds the latest sampled text. A step that goes backwards starts a new log. */
@@ -191,8 +217,13 @@ export class SampleOutputColumn {
     const text = sample.replace(/\s/g, ' ');
     if (text.length > 0 && text !== this.entries[0]?.text) {
       const entry = scoreSample(text, step, this.words);
-      if (this.entries[0]?.step === step) this.entries[0] = entry;
-      else this.entries.unshift(entry);
+      const top = this.entries[0];
+      // A core that resamples every step refreshes the top entry until `logEvery` steps pass.
+      if (top && step - this.topOpenedAt < this.logEvery) this.entries[0] = entry;
+      else {
+        this.entries.unshift(entry);
+        this.topOpenedAt = step;
+      }
       if (this.entries.length > MAX_ENTRIES) this.entries.length = MAX_ENTRIES;
       dirty = true;
     }
@@ -200,11 +231,11 @@ export class SampleOutputColumn {
   }
 
   private buildStandFrame(): void {
-    const x0 = COL_X - PANEL_W / 2 - 0.05;
-    const x1 = COL_X + PANEL_W / 2 + 0.05;
+    const x0 = this.colX - PANEL_W / 2 - 0.05;
+    const x1 = this.colX + PANEL_W / 2 + 0.05;
     const y0 = PANEL_BOT_Y - 0.05;
     const y1 = PANEL_TOP_Y + 0.05;
-    const z = COL_Z;
+    const z = this.colZ;
     const foot = 0.24;
     const yLink = PANEL_TOP_Y - 0.3;
     const pts = [

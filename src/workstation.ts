@@ -329,10 +329,6 @@ export class WorkstationController {
         <span>P</span><code data-field="targetP"></code>
       </div>
       <ol class="topk"></ol>
-      <div data-role="sampleReadout">
-        <h3>MODEL SAMPLE</h3>
-        <pre class="sample" data-field="sample"></pre>
-      </div>
     `;
     const compareRoot = document.createElement('section');
     const scrubberRoot = document.createElement('section');
@@ -614,6 +610,21 @@ export class WorkstationController {
     this.scene.render();
   }
 
+  /** Applies the active view preset, widened to take in an upstream corpus station if one is mounted. */
+  private frameMountedScene(): void {
+    if (this.activeView === 'embed' && this.activeEntry.descriptor.id !== 'char-mlp') this.activeView = 'iso';
+    this.setView(this.activeView);
+    if (this.hasCorpusFixture() && this.activeView !== 'embed') {
+      this.scene.frameSpanX(undefined, undefined, 1, this.freeViewportFraction());
+    }
+  }
+
+  /** True when the scene carries corpus and sample panels upstream of the core (own slot, or built into Char-MLP). */
+  private hasCorpusFixture(): boolean {
+    if (this.activeEntry.descriptor.id === 'char-mlp') return true;
+    return this.activeScene instanceof CompositePipelineScene && this.activeScene.getSlotFixture('corpus') !== null;
+  }
+
   /** Share of the viewport width left between the two HUD columns. */
   private freeViewportFraction(): number {
     const total = this.viewportEl.clientWidth;
@@ -761,9 +772,6 @@ export class WorkstationController {
     const isCharMlp = desc.id === 'char-mlp';
     this.inspectRowEl.hidden = !isCharMlp;
     this.embedViewBtn.hidden = !isCharMlp;
-    // The Char-MLP shows its samples on the MODEL // SAMPLE stage fixture instead.
-    const sampleReadout = this.softmaxPanelEl.querySelector<HTMLElement>('[data-role="sampleReadout"]');
-    if (sampleReadout) sampleReadout.hidden = isCharMlp;
     this.manifoldToggleBtn.hidden = !isCharMlp;
     this.setInspectionTarget(null);
     const onStage = isPipelineCore(desc.id);
@@ -795,7 +803,7 @@ export class WorkstationController {
         stepsPerTick: entry.defaultStepsPerTick,
         stepIntervalSec: entry.defaultStepIntervalSec ?? 0,
         hooks: {
-          onEngineChanged: (engine) => {
+          onEngineChanged: (engine, reason) => {
             // A fresh engine is a fresh attempt at the active order.
             const mission = missionById(this.activeMission?.missionId);
             if (mission && this.activeMission?.phase === 'active') {
@@ -818,6 +826,8 @@ export class WorkstationController {
             this.activeScene = nextScene;
             this.scene.mountScene(nextScene);
             this.syncPipelineSidecars(engine);
+            // A newly selected core starts from a clean framing; a reset keeps the operator's camera.
+            if (reason === 'initial') this.frameMountedScene();
             this.clearLossHistory();
             this.seriesHistories.clear();
             this.pinnedBaseline = null;
@@ -1299,7 +1309,7 @@ export class WorkstationController {
       this.setView('iso');
       return;
     }
-    const span = (id: 'core' | 'probe' | 'optimizer' | 'policy') => pipeline.getSlotSpanX(id);
+    const span = (id: 'corpus' | 'core' | 'probe' | 'optimizer' | 'policy') => pipeline.getSlotSpanX(id);
     const core = span('core');
     let target: { readonly minX: number; readonly maxX: number } | null = null;
     let maxZoom = 1.15;
@@ -1311,7 +1321,10 @@ export class WorkstationController {
       }
     } else if (slotId === 'optimizer') target = span('optimizer');
     else if (slotId === 'lrPolicy') target = span('policy');
-    else if (slotId === 'corpus' && core) target = { minX: core.minX, maxX: core.minX + 9 };
+    else if (slotId === 'corpus' && span('corpus')) {
+      target = span('corpus');
+      maxZoom = 1.5;
+    } else if (slotId === 'corpus' && core) target = { minX: core.minX, maxX: core.minX + 9 };
     else if (slotId === 'activation' && core) {
       target = { minX: core.minX + (core.maxX - core.minX) * 0.45, maxX: core.maxX };
     } else {
@@ -1494,7 +1507,7 @@ export class WorkstationController {
       .join('|');
     if (signature !== this.sidecarSignature) {
       this.sidecarSignature = signature;
-      if (signature === '') this.scene.setView(this.activeView);
+      if (signature === '' && !this.hasCorpusFixture()) this.scene.setView(this.activeView);
       else this.scene.frameSpanX(undefined, undefined, 1, this.freeViewportFraction());
     }
   }
@@ -1556,7 +1569,6 @@ export class WorkstationController {
       this.setField('target', `"${visible(summary.prediction.target)}"`);
       this.setField('targetP', summary.prediction.targetProbability.toFixed(3));
       this.renderTopK(summary.prediction.topK, summary.prediction.target);
-      this.setField('sample', summary.sample ?? '');
     } else {
       this.softmaxPanelEl.hidden = true;
     }

@@ -122,4 +122,19 @@ describe('TransformerEngine (Wave 3 Tiny Causal Transformer)', () => {
     expect(restored.snapshot().activeHead).toBe(1);
     expect(restored.snapshot().attentionHeatmap.label).toContain('2/2');
   });
+
+  it('exposes its corpus window and a cached sample for the corpus station (#40)', () => {
+    const engine = new TransformerEngine({ seed: 5, corpusId: 'names', blockSize: 8 });
+    const first = engine.snapshot();
+    expect(first.corpus.text.length).toBeGreaterThan(8);
+    expect(first.corpus.position).toBe(engine.blockSize);
+    expect(first.corpus.label.length).toBeGreaterThan(0);
+    expect(first.sample.length).toBeGreaterThan(20);
+
+    // The sample is regenerated every 10 steps, not on every snapshot.
+    for (let i = 0; i < 3; i++) engine.trainStep();
+    expect(engine.snapshot().sample).toBe(first.sample);
+    for (let i = 0; i < 10; i++) engine.trainStep();
+    expect(engine.snapshot().sample).not.toBe(first.sample);
+  });
 });

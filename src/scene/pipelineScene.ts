@@ -14,9 +14,10 @@ import type {
   VisualizationSceneHandle,
 } from './types';
 
-export type PipelineSlotId = 'core' | 'output' | 'probe' | 'optimizer' | 'policy';
+export type PipelineSlotId = 'corpus' | 'core' | 'output' | 'probe' | 'optimizer' | 'policy';
 
-const SLOT_ORDER: readonly PipelineSlotId[] = ['core', 'output', 'probe', 'optimizer', 'policy'];
+/** Rail order. `corpus` stands upstream of the core; sidecars follow the output. */
+const SLOT_ORDER: readonly PipelineSlotId[] = ['corpus', 'core', 'output', 'probe', 'optimizer', 'policy'];
 const DEFAULT_SIDE_SCALE = 0.62;
 
 interface MountedSlot {

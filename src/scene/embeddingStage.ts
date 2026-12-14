@@ -156,7 +156,10 @@ export class EmbeddingStage {
     // 1. Context rail stand + corpus snippet + continuous scrolling corpus column
     this.snippetSprite = this.buildContextStand(N);
     const contextSlotYs = Array.from({ length: N }, (_, n) => this.contextSlotY(n));
-    this.corpusColumn = new CorpusStreamColumn(N, CONTEXT_X, CONTEXT_Z, contextSlotYs);
+    this.corpusColumn = new CorpusStreamColumn({
+      contextSize: N,
+      contextTarget: { x: CONTEXT_X, z: CONTEXT_Z, slotYs: contextSlotYs },
+    });
     this.root.add(this.corpusColumn.root);
 
     // 2. Table C floor drafting plate + user selection/hover brackets + 3D Cluster Manifold
