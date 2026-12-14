@@ -68,7 +68,7 @@ export interface TransformerSnapshot extends AttentionArcPayload {
   readonly headEntropies: readonly number[];
   readonly prediction: PredictionTelemetry;
   readonly sample: string;
-  /** Corpus the model trains on and the probe window shown by the attention arcs. */
+  /** Corpus the model trains on and the window the last step read, shown by the attention arcs. */
   readonly corpus: {
     readonly text: string;
     readonly label: string;
@@ -646,6 +646,9 @@ export class TransformerEngine
       topK,
     };
 
+    // The shown window moves every step, so report the batch loss, not this one window's.
+    const loss = this.#step === 0 ? cache.loss : this.#lastLoss;
+
     const activeHeadOffset = this.#activeHead * T * T;
     const attentionHeatmap: MatrixHeatmapPayload = {
       kind: 'matrix-heatmap',
@@ -665,14 +668,14 @@ export class TransformerEngine
       headCount: H,
       activeHead: this.#activeHead,
       weights,
-      loss: cache.loss,
+      loss,
       smoothedLoss: this.#step === 0 ? cache.loss : this.#smoothedLoss,
-      perplexity: Math.exp(Math.min(20, cache.loss)),
+      perplexity: Math.exp(Math.min(20, loss)),
       gradientNorm: this.#lastGradientNorm,
       headEntropies,
       prediction,
       sample: this.currentSample(inputs),
-      corpus: { text: this.#config.corpus, label: this.#corpusLabel, position: T },
+      corpus: { text: this.#config.corpus, label: this.#corpusLabel, position: this.probeStart() + T },
       attentionHeatmap,
       outputProbs: Float32Array.from(scaledProbs),
       targetIndex: targetTok,
@@ -799,11 +802,24 @@ export class TransformerEngine
     ];
   }
 
+  /**
+   * Start of the window shown on stage: the first sequence of the batch the
+   * last step trained on (the head of the corpus before any training). Derived
+   * from the step alone, so it survives checkpoint restores.
+   */
+  private probeStart(): number {
+    if (this.#step === 0) return 0;
+    const T = this.#config.blockSize;
+    const rng = new Rng((this.#config.seed + (this.#step - 1) * STEP_RNG_STRIDE) >>> 0);
+    return rng.int(this.#encoded.length - T);
+  }
+
   private probeBatch(): { inputs: Int32Array; targets: Int32Array } {
     const T = this.#config.blockSize;
+    const start = this.probeStart();
     return {
-      inputs: this.#encoded.slice(0, T),
-      targets: this.#encoded.slice(1, T + 1),
+      inputs: this.#encoded.slice(start, start + T),
+      targets: this.#encoded.slice(start + 1, start + T + 1),
     };
   }
 
