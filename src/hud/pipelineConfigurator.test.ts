@@ -99,7 +99,7 @@ describe('PipelineConfigurator (#40)', () => {
       slots: describeStage(mlp, mlp.defaultHyperparams, cores),
       activeId: mlp.id,
     });
-    const fixed = root.querySelector<HTMLSelectElement>('select[data-stage-slot="optimizer"]')!;
+    const fixed = root.querySelector<HTMLSelectElement>('select[data-stage-slot="corpus"]')!;
     expect(fixed.disabled).toBe(true);
     expect(fixed.options[0].textContent).toBe('FIXED IN THIS MODEL');
     expect(root.querySelector<HTMLSelectElement>('select[data-stage-slot="model"]')!.value).toBe(mlp.id);

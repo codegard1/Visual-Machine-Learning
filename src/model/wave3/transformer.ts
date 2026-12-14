@@ -6,12 +6,29 @@ import type {
   PredictionTelemetry,
   TokenProbability,
 } from '../../telemetry/types';
-import { DEFAULT_CORPUS, Vocabulary } from '../corpus';
+import {
+  CORPUS_CATALOG,
+  DEFAULT_CORPUS,
+  DEFAULT_CORPUS_ID,
+  getCorpusEntry,
+  isCorpusId,
+  Vocabulary,
+  type CorpusId,
+} from '../corpus';
 import type { AlgorithmEngine, AlgorithmWeights } from '../engine';
 import { Rng } from '../rng';
+import {
+  SLOT_OPTIMIZER_DEFAULTS,
+  SLOT_OPTIMIZER_SPECS,
+  SlotOptimizer,
+  type SlotLrPolicy,
+  type SlotOptimizerKind,
+} from '../slotOptimizer';
 
 export interface TransformerEngineConfig {
   readonly seed: number;
+  /** Catalog corpus mounted in the CORPUS slot; supplies `corpus` unless that is given. */
+  readonly corpusId: CorpusId;
   readonly corpus: string;
   readonly blockSize: number;
   readonly embedDim: number;
@@ -19,12 +36,17 @@ export interface TransformerEngineConfig {
   readonly ffnDim: number;
   readonly batchSize: number;
   readonly learningRate: number;
+  /** Update rule mounted in the OPTIMIZER slot (default Adam). */
+  readonly optimizer: SlotOptimizerKind;
+  /** Schedule mounted in the LR POLICY slot (default fixed). */
+  readonly lrPolicy: SlotLrPolicy;
   readonly activeHead: number;
   readonly temperature: number;
 }
 
 export const DEFAULT_TRANSFORMER_CONFIG: TransformerEngineConfig = {
   seed: 3003,
+  corpusId: DEFAULT_CORPUS_ID,
   corpus: DEFAULT_CORPUS,
   blockSize: 8,
   embedDim: 12,
@@ -32,6 +54,8 @@ export const DEFAULT_TRANSFORMER_CONFIG: TransformerEngineConfig = {
   ffnDim: 16,
   batchSize: 8,
   learningRate: 0.025,
+  optimizer: 'adam',
+  lrPolicy: 'fixed',
   activeHead: 0,
   temperature: 1.0,
 };
@@ -75,9 +99,16 @@ export const TRANSFORMER_DESCRIPTOR: AlgorithmDescriptor = {
   shortName: 'Transformer',
   wave: 3,
   category: 'language',
-  description: 'Single-block pre-LN GPT causal self-attention language model trained on DEFAULT_CORPUS.',
+  description: 'Single-block pre-LN GPT causal self-attention character language model.',
   supportedViews: ['attention-arc', 'matrix-heatmap'],
   hyperparameters: [
+    {
+      kind: 'select',
+      key: 'corpus',
+      label: 'Corpus',
+      options: CORPUS_CATALOG.map((c) => ({ value: c.id, label: c.label })),
+      defaultValue: DEFAULT_CORPUS_ID,
+    },
     {
       kind: 'number',
       key: 'learningRate',
@@ -106,17 +137,17 @@ export const TRANSFORMER_DESCRIPTOR: AlgorithmDescriptor = {
       step: 0.05,
       defaultValue: DEFAULT_TRANSFORMER_CONFIG.temperature,
     },
+    ...SLOT_OPTIMIZER_SPECS,
   ],
   defaultHyperparams: {
+    corpus: DEFAULT_CORPUS_ID,
+    ...SLOT_OPTIMIZER_DEFAULTS,
     learningRate: DEFAULT_TRANSFORMER_CONFIG.learningRate,
     activeHead: DEFAULT_TRANSFORMER_CONFIG.activeHead,
     temperature: DEFAULT_TRANSFORMER_CONFIG.temperature,
   },
 };
 
-const ADAM_BETA1 = 0.9;
-const ADAM_BETA2 = 0.999;
-const ADAM_EPS = 1e-8;
 const LN_EPS = 1e-5;
 const STEP_RNG_STRIDE = 2654435761;
 
@@ -173,6 +204,9 @@ export class TransformerEngine
 
   readonly #adamM: Float32Array;
   readonly #adamV: Float32Array;
+  readonly #opt: SlotOptimizer;
+  /** Corpus requested for the next rebuild; the model keeps its vocabulary until then. */
+  #corpusId: CorpusId;
 
   #learningRate: number;
   #activeHead: number;
@@ -183,7 +217,13 @@ export class TransformerEngine
   #lastGradientNorm = 0;
 
   constructor(config: Partial<TransformerEngineConfig> = {}) {
-    this.#config = { ...DEFAULT_TRANSFORMER_CONFIG, ...config };
+    this.#config = {
+      ...DEFAULT_TRANSFORMER_CONFIG,
+      ...config,
+      corpus: config.corpus ?? getCorpusEntry(config.corpusId).text,
+    };
+    this.#corpusId = this.#config.corpusId;
+    this.#opt = new SlotOptimizer(this.#config.optimizer, this.#config.lrPolicy);
     const {
       corpus,
       blockSize,
@@ -522,8 +562,7 @@ export class TransformerEngine
     ];
 
     this.#step++;
-    const bias1 = 1 - Math.pow(ADAM_BETA1, this.#step);
-    const bias2 = 1 - Math.pow(ADAM_BETA2, this.#step);
+    this.#opt.beginStep(this.#learningRate);
 
     let normSq = 0;
     let offset = 0;
@@ -531,13 +570,7 @@ export class TransformerEngine
       for (let i = 0; i < param.length; i++) {
         const g = grad[i];
         normSq += g * g;
-        const m = ADAM_BETA1 * this.#adamM[offset] + (1 - ADAM_BETA1) * g;
-        const v = ADAM_BETA2 * this.#adamV[offset] + (1 - ADAM_BETA2) * g * g;
-        this.#adamM[offset] = m;
-        this.#adamV[offset] = v;
-        const mHat = m / bias1;
-        const vHat = v / bias2;
-        param[i] -= (this.#learningRate * mHat) / (Math.sqrt(vHat) + ADAM_EPS);
+        param[i] -= this.#opt.delta(offset, g, this.#adamM, this.#adamV);
         offset++;
       }
     }
@@ -630,13 +663,23 @@ export class TransformerEngine
 
   getHyperparameters(): Readonly<Record<string, HyperparameterValue>> {
     return {
+      corpus: this.#corpusId,
       learningRate: this.#learningRate,
+      optimizer: this.#opt.kind,
+      lrPolicy: this.#opt.lrPolicy,
       activeHead: this.#activeHead,
       temperature: this.#temperature,
     };
   }
 
   setHyperparameter(key: string, value: HyperparameterValue): void {
+    if (this.#opt.setHyperparameter(key, value, this.#adamM, this.#adamV)) return;
+    if (key === 'corpus') {
+      // Structural: the vocabulary and weight shapes change, so this takes effect on the next reset.
+      if (!isCorpusId(value)) throw new Error(`Unknown corpus "${String(value)}"`);
+      this.#corpusId = value;
+      return;
+    }
     if (key === 'learningRate') {
       if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) {
         throw new Error('learningRate must be positive and finite');
@@ -703,6 +746,7 @@ export class TransformerEngine
     }
 
     this.#step = weights.step[0];
+    this.#opt.syncToStep(this.#step);
     this.#lastLoss = weights.scalars[0];
     this.#smoothedLoss = weights.scalars[1];
     this.#lastGradientNorm = weights.scalars[2];

@@ -7,6 +7,13 @@ import type {
 } from '../../telemetry/types';
 import type { AlgorithmEngine, AlgorithmWeights } from '../engine';
 import { Rng } from '../rng';
+import {
+  SLOT_OPTIMIZER_DEFAULTS,
+  SLOT_OPTIMIZER_SPECS,
+  SlotOptimizer,
+  type SlotLrPolicy,
+  type SlotOptimizerKind,
+} from '../slotOptimizer';
 
 export type AutoencoderMode = 'autoencoder' | 'vae';
 
@@ -18,6 +25,10 @@ export interface VaeEngineConfig {
   readonly hiddenDim: number;
   readonly latentDim: number;
   readonly learningRate: number;
+  /** Update rule mounted in the OPTIMIZER slot (default Adam). */
+  readonly optimizer: SlotOptimizerKind;
+  /** Schedule mounted in the LR POLICY slot (default fixed). */
+  readonly lrPolicy: SlotLrPolicy;
   readonly beta: number;
   readonly probeX: number;
   readonly probeY: number;
@@ -31,6 +42,8 @@ export const DEFAULT_VAE_CONFIG: VaeEngineConfig = {
   hiddenDim: 6,
   latentDim: 2,
   learningRate: 0.03,
+  optimizer: 'adam',
+  lrPolicy: 'fixed',
   beta: 0.15,
   probeX: 0,
   probeY: 0,
@@ -116,8 +129,10 @@ export const VAE_DESCRIPTOR: AlgorithmDescriptor = {
       step: 0.05,
       defaultValue: DEFAULT_VAE_CONFIG.probeY,
     },
+    ...SLOT_OPTIMIZER_SPECS,
   ],
   defaultHyperparams: {
+    ...SLOT_OPTIMIZER_DEFAULTS,
     learningRate: DEFAULT_VAE_CONFIG.learningRate,
     beta: DEFAULT_VAE_CONFIG.beta,
     probeX: DEFAULT_VAE_CONFIG.probeX,
@@ -125,9 +140,6 @@ export const VAE_DESCRIPTOR: AlgorithmDescriptor = {
   },
 };
 
-const ADAM_BETA1 = 0.9;
-const ADAM_BETA2 = 0.999;
-const ADAM_EPS = 1e-8;
 const LOGVAR_BOUND = 4;
 const STEP_RNG_STRIDE = 2654435761;
 const CLUSTER_COUNT = 3;
@@ -170,6 +182,7 @@ export class VaeEngine implements AlgorithmEngine<VaeSnapshot, AlgorithmDescript
 
   readonly #adamM: Float32Array;
   readonly #adamV: Float32Array;
+  readonly #opt: SlotOptimizer;
 
   #learningRate: number;
   #beta: number;
@@ -180,6 +193,7 @@ export class VaeEngine implements AlgorithmEngine<VaeSnapshot, AlgorithmDescript
 
   constructor(config: Partial<VaeEngineConfig> = {}) {
     this.#config = { ...DEFAULT_VAE_CONFIG, ...config };
+    this.#opt = new SlotOptimizer(this.#config.optimizer, this.#config.lrPolicy);
     const {
       mode,
       sampleCount,
@@ -394,8 +408,7 @@ export class VaeEngine implements AlgorithmEngine<VaeSnapshot, AlgorithmDescript
     ];
 
     this.#step++;
-    const bias1 = 1 - Math.pow(ADAM_BETA1, this.#step);
-    const bias2 = 1 - Math.pow(ADAM_BETA2, this.#step);
+    this.#opt.beginStep(this.#learningRate);
 
     let normSq = 0;
     let offset = 0;
@@ -403,13 +416,7 @@ export class VaeEngine implements AlgorithmEngine<VaeSnapshot, AlgorithmDescript
       for (let i = 0; i < param.length; i++) {
         const g = grad[i];
         normSq += g * g;
-        const m = ADAM_BETA1 * this.#adamM[offset] + (1 - ADAM_BETA1) * g;
-        const v = ADAM_BETA2 * this.#adamV[offset] + (1 - ADAM_BETA2) * g * g;
-        this.#adamM[offset] = m;
-        this.#adamV[offset] = v;
-        const mHat = m / bias1;
-        const vHat = v / bias2;
-        param[i] -= (this.#learningRate * mHat) / (Math.sqrt(vHat) + ADAM_EPS);
+        param[i] -= this.#opt.delta(offset, g, this.#adamM, this.#adamV);
         offset++;
       }
     }
@@ -527,6 +534,8 @@ export class VaeEngine implements AlgorithmEngine<VaeSnapshot, AlgorithmDescript
   getHyperparameters(): Readonly<Record<string, HyperparameterValue>> {
     return {
       learningRate: this.#learningRate,
+      optimizer: this.#opt.kind,
+      lrPolicy: this.#opt.lrPolicy,
       beta: this.#beta,
       probeX: this.#probeX,
       probeY: this.#probeY,
@@ -534,6 +543,7 @@ export class VaeEngine implements AlgorithmEngine<VaeSnapshot, AlgorithmDescript
   }
 
   setHyperparameter(key: string, value: HyperparameterValue): void {
+    if (this.#opt.setHyperparameter(key, value, this.#adamM, this.#adamV)) return;
     if (typeof value !== 'number' || !Number.isFinite(value)) {
       throw new Error(`${key} must be a finite number`);
     }
@@ -595,6 +605,7 @@ export class VaeEngine implements AlgorithmEngine<VaeSnapshot, AlgorithmDescript
     }
 
     this.#step = weights.step[0];
+    this.#opt.syncToStep(this.#step);
     this.#lastGradientNorm = weights.scalars[0];
     for (const [key, dest] of expected) {
       if (dest) dest.set(weights[key]);

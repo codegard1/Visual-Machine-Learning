@@ -63,8 +63,22 @@ describe('pipeline stage contract (#40)', () => {
     const slots = describeStage(mlp, mlp.defaultHyperparams, cores);
     const byId = new Map(slots.map((s) => [s.id, s]));
     expect(byId.get('activation')?.supported).toBe(true);
-    expect(byId.get('optimizer')?.supported).toBe(false);
+    expect(byId.get('optimizer')?.supported).toBe(true);
+    expect(byId.get('optimizer')?.value).toBe('adam');
+    expect(byId.get('lrPolicy')?.supported).toBe(true);
     expect(byId.get('corpus')?.supported).toBe(false);
+    expect(byId.get('init')?.supported).toBe(false);
+
+    const transformer = registry.get('tiny-transformer').descriptor;
+    const tSlots = new Map(describeStage(transformer, transformer.defaultHyperparams, cores).map((s) => [s.id, s]));
+    expect(tSlots.get('corpus')?.supported).toBe(true);
+    expect(tSlots.get('optimizer')?.supported).toBe(true);
+    for (const id of ['tiny-cnn-2d', 'autoencoder-vae']) {
+      const d = registry.get(id).descriptor;
+      const s = new Map(describeStage(d, d.defaultHyperparams, cores).map((x) => [x.id, x]));
+      expect(s.get('optimizer')?.supported).toBe(true);
+      expect(s.get('lrPolicy')?.supported).toBe(true);
+    }
     expect(byId.get('model')?.value).toBe('mlp-space-folding');
     expect(byId.get('model')?.swapped).toBe(true);
   });

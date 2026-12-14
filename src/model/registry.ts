@@ -32,6 +32,12 @@ import {
   type TrainerLrPolicy,
   type TrainerOptimizerKind,
 } from './trainer';
+import {
+  SLOT_LR_POLICIES,
+  SLOT_OPTIMIZER_KINDS,
+  type SlotLrPolicy,
+  type SlotOptimizerKind,
+} from './slotOptimizer';
 import { CHAR_INITS, type CharActivation, type CharInit } from './charModel';
 import {
   CLUSTERING_DESCRIPTOR,
@@ -259,6 +265,20 @@ const BANDIT_COLORS: Record<string, PaletteColorKey> = {
   ucb1: 'cyan',
   thompson: 'phosphor',
 };
+
+/** OPTIMIZER and LR POLICY slot values for the cores trained by `SlotOptimizer`. */
+function slotOptimizerParams(
+  params: Readonly<Record<string, HyperparameterValue>> | undefined,
+): { optimizer?: SlotOptimizerKind; lrPolicy?: SlotLrPolicy } {
+  const optimizer = strParam(params, 'optimizer');
+  const lrPolicy = strParam(params, 'lrPolicy');
+  return {
+    ...(SLOT_OPTIMIZER_KINDS.includes(optimizer as SlotOptimizerKind)
+      ? { optimizer: optimizer as SlotOptimizerKind }
+      : {}),
+    ...(SLOT_LR_POLICIES.includes(lrPolicy as SlotLrPolicy) ? { lrPolicy: lrPolicy as SlotLrPolicy } : {}),
+  };
+}
 
 function createBuiltInEntries(): readonly AlgorithmEntry[] {
   const charMlp: AlgorithmEntry<TrainingSnapshot, NetworkTopology, Trainer> = {
@@ -586,6 +606,7 @@ function createBuiltInEntries(): readonly AlgorithmEntry[] {
       const activation = strParam(params, 'activation');
       return new MlpEngine({
         seed,
+        ...slotOptimizerParams(params),
         ...(learningRate !== undefined ? { learningRate } : {}),
         ...(activation === 'relu' || activation === 'tanh' || activation === 'gelu'
           ? { activation }
@@ -614,6 +635,7 @@ function createBuiltInEntries(): readonly AlgorithmEntry[] {
       const activeFilter = numParam(params, 'activeFilter');
       return new CnnEngine({
         seed,
+        ...slotOptimizerParams(params),
         ...(learningRate !== undefined ? { learningRate } : {}),
         ...(activeFilter !== undefined ? { activeFilter: Math.round(activeFilter) } : {}),
       });
@@ -642,8 +664,11 @@ function createBuiltInEntries(): readonly AlgorithmEntry[] {
     createEngine: (seed, params) => {
       const learningRate = numParam(params, 'learningRate');
       const activeHead = numParam(params, 'activeHead');
+      const transformerCorpus = strParam(params, 'corpus');
       return new TransformerEngine({
         seed,
+        ...(isCorpusId(transformerCorpus) ? { corpusId: transformerCorpus } : {}),
+        ...slotOptimizerParams(params),
         ...(learningRate !== undefined ? { learningRate } : {}),
         ...(activeHead !== undefined ? { activeHead: Math.round(activeHead) } : {}),
       });
@@ -686,6 +711,7 @@ function createBuiltInEntries(): readonly AlgorithmEntry[] {
       const mode = strParam(params, 'mode');
       return new VaeEngine({
         seed,
+        ...slotOptimizerParams(params),
         ...(learningRate !== undefined ? { learningRate } : {}),
         ...(beta !== undefined ? { beta } : {}),
         ...(mode === 'autoencoder' || mode === 'vae' ? { mode } : {}),

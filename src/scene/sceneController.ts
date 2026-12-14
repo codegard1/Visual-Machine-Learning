@@ -137,12 +137,19 @@ export class SceneController {
   }
 
   /** Frames an X span of the mounted scene (defaults to its full bounds). */
-  frameSpanX(minX?: number, maxX?: number, maxZoom = 1): void {
+  frameSpanX(
+    minX?: number,
+    maxX?: number,
+    maxZoom = 1,
+    visibleFraction?: number,
+    targetY?: number,
+    targetZ?: number,
+  ): void {
     const bounds = this.mounted?.getBounds?.();
     const lo = minX ?? bounds?.minX;
     const hi = maxX ?? bounds?.maxX;
     if (lo === undefined || hi === undefined) return;
-    this.rig.frameSpanX(lo, hi, maxZoom);
+    this.rig.frameSpanX(lo, hi, maxZoom, visibleFraction, targetY, targetZ);
   }
 
   /** (Re)build the network geometry, disposing the previous one. */

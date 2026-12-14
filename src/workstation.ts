@@ -61,6 +61,9 @@ import {
   STAGE_PARAM_KEYS,
   SwapDuel,
   STAGE_SLOTS,
+  stageSlotForParamKey,
+  splitStageRecord,
+  withStageRecord,
   type StageSlotId,
   type StageSwapMarker,
   Trainer,
@@ -120,6 +123,10 @@ export interface WorkstationHandle {
 }
 
 type BooleanViewOption = 'grid' | 'links' | 'pulses' | 'orbit' | 'bloom' | 'manifold';
+
+/** World-X extent shown by the EMBED view (context column to embedding block). */
+const EMBED_SPAN_X: readonly [number, number] = [-9.6, -1.2];
+const EMBED_MAX_ZOOM = 1.55;
 
 const VIEWS: readonly ViewPreset[] = ['iso', 'top', 'front', 'side', 'embed'];
 const TOGGLES: readonly BooleanViewOption[] = ['grid', 'links', 'pulses', 'orbit', 'bloom', 'manifold'];
@@ -605,11 +612,22 @@ export class WorkstationController {
     this.scene.render();
   }
 
+  /** Share of the viewport width left between the two HUD columns. */
+  private freeViewportFraction(): number {
+    const total = this.viewportEl.clientWidth;
+    const covered = this.leftColEl.offsetWidth + this.rightColEl.offsetWidth;
+    if (!(total > 0) || !(covered > 0)) return 0.6;
+    return Math.max(0.3, Math.min(1, (total - covered - 48) / total));
+  }
+
   setView(preset: ViewPreset): void {
     this.activeView = preset;
     this.scene.setView(preset);
     // Orthographic presets assume the whole viewport; fit the rail between the HUD columns.
-    if (preset === 'front' || preset === 'top') this.scene.frameSpanX();
+    const free = this.freeViewportFraction();
+    if (preset === 'front' || preset === 'top') this.scene.frameSpanX(undefined, undefined, 1, free);
+    // The embedding close-up spans corpus stream to embedding block; keep it between the HUD columns.
+    else if (preset === 'embed') this.scene.frameSpanX(EMBED_SPAN_X[0], EMBED_SPAN_X[1], EMBED_MAX_ZOOM, free, 1.75, 0.2);
     this.scene.update(5);
     this.scene.render();
     this.syncControlButtons();
@@ -836,6 +854,7 @@ export class WorkstationController {
 
     const prevStep = this.simulation.currentEngine.step;
     this.simulation.setHyperparameter(key, value);
+    if (this.rebuildForStructuralSwap(key)) return;
     const engine = this.simulation.currentEngine;
     const corpusChanged = engine instanceof Trainer && key === 'corpus';
     const topologyChanged = engine instanceof Trainer && (key === 'corpus' || key === 'hiddenLayers');
@@ -879,6 +898,25 @@ export class WorkstationController {
       this.scene.update(0.25);
       this.scene.render();
     }
+  }
+
+  /**
+   * Cores other than the Char-MLP cannot re-initialize in place: a structural
+   * stage swap (e.g. the corpus) is stored on the engine and applied by
+   * rebuilding it, which restarts the run.
+   */
+  private rebuildForStructuralSwap(key: string): boolean {
+    const slot = stageSlotForParamKey(key);
+    if (!slot || slot.hotSwappable || this.simulation.currentEngine instanceof Trainer) return false;
+    if (!this.activeEntry.descriptor.hyperparameters.some((h) => h.key === key && h.kind === 'select')) {
+      return false;
+    }
+    const wasRunning = this.simulation.isRunning;
+    this.setInspectionTarget(null);
+    this.reset();
+    if (wasRunning) this.simulation.play();
+    this.syncHyperparamForm();
+    return true;
   }
 
   private applyRunConfig(config: Readonly<Record<string, unknown>>): void {
@@ -1271,7 +1309,7 @@ export class WorkstationController {
       maxZoom = 1;
     }
     if (!target) return;
-    this.scene.frameSpanX(target.minX, target.maxX, maxZoom);
+    this.scene.frameSpanX(target.minX, target.maxX, maxZoom, this.freeViewportFraction());
     this.scene.update(5);
     this.scene.render();
   }
@@ -1447,7 +1485,7 @@ export class WorkstationController {
     if (signature !== this.sidecarSignature) {
       this.sidecarSignature = signature;
       if (signature === '') this.scene.setView(this.activeView);
-      else this.scene.frameSpanX();
+      else this.scene.frameSpanX(undefined, undefined, 1, this.freeViewportFraction());
     }
   }
 
@@ -1796,7 +1834,7 @@ export class WorkstationController {
       learningRate: lr,
       context: summary.prediction?.context ?? `${this.activeEntry.descriptor.shortName}@${summary.step}`,
       topPredictions: summary.prediction?.topK ?? [],
-      weights: this.simulation.getWeights(),
+      weights: withStageRecord(this.simulation.getWeights(), hyperparams),
     };
   }
 
@@ -1812,10 +1850,25 @@ export class WorkstationController {
   ): void {
     this.simulation.pause();
     const engine = this.simulation.currentEngine;
+    const { weights, stage } = splitStageRecord(cp.weights);
+    // Remount the components recorded with the checkpoint before its weights load.
+    let stageChanged = false;
+    const mounted = engine.getHyperparameters();
+    for (const [key, value] of Object.entries(stage)) {
+      const spec = this.activeEntry.descriptor.hyperparameters.find((h) => h.key === key);
+      if (spec?.kind !== 'select' || !spec.options.some((o) => o.value === value)) continue;
+      if (mounted[key] === value) continue;
+      engine.setHyperparameter(key, value);
+      stageChanged = true;
+    }
+    if (stageChanged) {
+      this.stageMarkers.length = 0;
+      this.syncPipelineSidecars(engine);
+    }
     if (this.activeEntry.restoreCheckpoint) {
-      this.activeEntry.restoreCheckpoint(engine, cp, cp.step);
+      this.activeEntry.restoreCheckpoint(engine, { ...cp, weights }, cp.step);
     } else {
-      this.simulation.loadWeights(cp.weights);
+      this.simulation.loadWeights(weights);
       const hp = engine.getHyperparameters();
       if (Object.hasOwn(hp, 'learningRate') && cp.learningRate > 0) {
         engine.setHyperparameter('learningRate', cp.learningRate);
