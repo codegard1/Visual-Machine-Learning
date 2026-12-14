@@ -88,12 +88,17 @@ export class LossSurfaceView implements VisualizationScene<LossSurfacePayload> {
 
   apply(payload: LossSurfacePayload): void {
     const surfaceChanged = !matchesSurfaceCache(this.surfaceCache, payload);
+    const nextScale = computeScale(payload);
+    const scaleChanged =
+      surfaceChanged ||
+      Math.abs(nextScale.hMin - this.scale.hMin) > 1e-4 ||
+      Math.abs(nextScale.hSpan - this.scale.hSpan) > 1e-4;
     if (payload.step === 0 || surfaceChanged) {
       this.prevPositions.clear();
     }
-    if (surfaceChanged) {
+    if (scaleChanged) {
       this.surfaceCache = snapshotSurfaceCache(payload);
-      this.scale = computeScale(payload);
+      this.scale = nextScale;
       this.rebuildSurface(payload, this.scale);
     }
     this.rebuildTrajectories(payload, this.scale);
@@ -138,6 +143,14 @@ export class LossSurfaceView implements VisualizationScene<LossSurfacePayload> {
       }
       cached.copy(hs.curr);
     }
+  }
+
+  getFootprint() {
+    return { widthX: 10.5, depthZ: 10.5, heightY: 5.5 };
+  }
+
+  getBounds() {
+    return { minX: -5.25, maxX: 5.25, minZ: -5.25, maxZ: 5.25, maxY: 5.5 };
   }
 
   dispose(): void {
@@ -434,6 +447,15 @@ function computeScale(payload: LossSurfacePayload): SurfaceScale {
     if (!Number.isFinite(h)) continue;
     if (h < hMin) hMin = h;
     if (h > hMax) hMax = h;
+  }
+  // Include trajectory losses so optimizers descending below a 2D slice never clamp to the floor.
+  for (const traj of payload.trajectories) {
+    for (let i = 1; i < traj.points.length; i += 3) {
+      const h = traj.points[i];
+      if (!Number.isFinite(h)) continue;
+      if (h < hMin) hMin = h;
+      if (h > hMax) hMax = h;
+    }
   }
   if (!Number.isFinite(hMin)) {
     return { xMin, xSpan, zMin, zSpan, hMin: 0, hSpan: 1, flat: true, heightScale };

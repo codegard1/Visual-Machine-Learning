@@ -27,6 +27,8 @@ export interface TrainerConfig {
   readonly contextSize: number;
   readonly embedDim: number;
   readonly hiddenSize: number;
+  /** Number of hidden layers before softmax (1..3, default 1). */
+  readonly hiddenLayers: number;
   readonly batchSize: number;
   readonly learningRate: number;
   readonly optimizer: TrainerOptimizerKind;
@@ -55,6 +57,7 @@ export const DEFAULT_TRAINER_CONFIG: TrainerConfig = {
   contextSize: 3,
   embedDim: 6,
   hiddenSize: 24,
+  hiddenLayers: 1,
   batchSize: 32,
   learningRate: 0.2,
   optimizer: 'sgd',
@@ -90,6 +93,7 @@ export class Trainer implements AlgorithmEngine<TrainingSnapshot, NetworkTopolog
   optimizer: TrainerOptimizerKind;
   activation: CharActivation;
   lrPolicy: TrainerLrPolicy;
+  hiddenLayers: number;
 
   private activeCorpus: string;
   private corpusLabel: string;
@@ -112,13 +116,7 @@ export class Trainer implements AlgorithmEngine<TrainingSnapshot, NetworkTopolog
   /** Token used to left-pad contexts at the start of the corpus. */
   private padToken = 0;
 
-  private optBuffers!: {
-    readonly C: OptimizerTensorBuffers;
-    readonly W1: OptimizerTensorBuffers;
-    readonly b1: OptimizerTensorBuffers;
-    readonly W2: OptimizerTensorBuffers;
-    readonly b2: OptimizerTensorBuffers;
-  };
+  private optBuffers!: Record<string, OptimizerTensorBuffers>;
   private readonly banditPulls = new Int32Array(BANDIT_LR_MULTIPLIERS.length);
   private readonly banditRewardSum = new Float64Array(BANDIT_LR_MULTIPLIERS.length);
   private banditTotalPulls = 0;
@@ -137,6 +135,7 @@ export class Trainer implements AlgorithmEngine<TrainingSnapshot, NetworkTopolog
     this.optimizer = this.config.optimizer;
     this.activation = this.config.activation;
     this.lrPolicy = this.config.lrPolicy;
+    this.hiddenLayers = Math.max(1, Math.min(3, Math.trunc(this.config.hiddenLayers ?? 1)));
     this.initCorpusAndModel(corpus);
   }
 
@@ -162,17 +161,16 @@ export class Trainer implements AlgorithmEngine<TrainingSnapshot, NetworkTopolog
         contextSize,
         embedDim: this.config.embedDim,
         hiddenSize: this.config.hiddenSize,
+        hiddenLayers: this.hiddenLayers,
       },
       this.rng,
       this.activation,
     );
-    this.optBuffers = {
-      C: allocBuffers(this.model.C.length),
-      W1: allocBuffers(this.model.W1.length),
-      b1: allocBuffers(this.model.b1.length),
-      W2: allocBuffers(this.model.W2.length),
-      b2: allocBuffers(this.model.b2.length),
-    };
+    const optBuffers: Record<string, OptimizerTensorBuffers> = {};
+    for (const [name, tensor] of Object.entries(this.model.getNamedParameters())) {
+      optBuffers[name] = allocBuffers(tensor.length);
+    }
+    this.optBuffers = optBuffers;
     this.probeContext = new Int32Array(contextSize);
     this.fillExample(contextSize, this.probeContext, 0);
     this.probeTarget = this.data[contextSize];
@@ -196,17 +194,36 @@ export class Trainer implements AlgorithmEngine<TrainingSnapshot, NetworkTopolog
   topology(): NetworkTopology {
     const { contextSize: N, embedDim: E, hiddenSize: H } = this.config;
     const V = this.vocab.size;
+    const k = this.hiddenLayers;
+    const actLabel = this.activation.toUpperCase();
+
+    const layers: NetworkTopology['layers'][number][] = [
+      { id: 'embed', label: `EMBED ${N}x${E}`, size: N * E, kind: 'input', rows: N, cols: E },
+    ];
+    const connections: NetworkTopology['connections'][number][] = [];
+
+    for (let l = 0; l < k; l++) {
+      const id = k === 1 ? 'hidden' : `hidden-${l + 1}`;
+      const label = k === 1 ? `${actLabel} ${H}` : `${actLabel} L${l + 1} · ${H}`;
+      layers.push({ id, label, size: H, kind: 'hidden' });
+      const fromLayer = l === 0 ? 'embed' : `hidden-${l}`;
+      const rows = l === 0 ? N * E : H;
+      connections.push({ id: `W${l + 1}`, fromLayer, toLayer: id, rows, cols: H });
+    }
+
+    layers.push({ id: 'output', label: `SOFTMAX ${V}`, size: V, kind: 'output' });
+    connections.push({
+      id: `W${k + 1}`,
+      fromLayer: k === 1 ? 'hidden' : `hidden-${k}`,
+      toLayer: 'output',
+      rows: H,
+      cols: V,
+    });
+
     return {
       vocab: this.vocab.tokens,
-      layers: [
-        { id: 'embed', label: `EMBED ${N}x${E}`, size: N * E, kind: 'input', rows: N, cols: E },
-        { id: 'hidden', label: `${this.activation.toUpperCase()} ${H}`, size: H, kind: 'hidden' },
-        { id: 'output', label: `SOFTMAX ${V}`, size: V, kind: 'output' },
-      ],
-      connections: [
-        { id: 'W1', fromLayer: 'embed', toLayer: 'hidden', rows: N * E, cols: H },
-        { id: 'W2', fromLayer: 'hidden', toLayer: 'output', rows: H, cols: V },
-      ],
+      layers,
+      connections,
       embedding: {
         layerId: 'embed',
         contextSize: N,
@@ -219,6 +236,7 @@ export class Trainer implements AlgorithmEngine<TrainingSnapshot, NetworkTopolog
   getHyperparameters(): Readonly<Record<string, HyperparameterValue>> {
     return {
       corpus: this.corpusId,
+      hiddenLayers: this.hiddenLayers,
       learningRate: this.learningRate,
       optimizer: this.optimizer,
       activation: this.activation,
@@ -272,6 +290,17 @@ export class Trainer implements AlgorithmEngine<TrainingSnapshot, NetworkTopolog
       }
       return;
     }
+    if (key === 'hiddenLayers') {
+      const parsed = typeof value === 'string' ? Number(value) : value;
+      if (typeof parsed !== 'number' || !Number.isInteger(parsed) || parsed < 1 || parsed > 3) {
+        throw new Error(`Invalid trainer hiddenLayers "${String(value)}" (must be 1..3)`);
+      }
+      if (parsed !== this.hiddenLayers) {
+        this.hiddenLayers = parsed;
+        this.initCorpusAndModel(this.activeCorpus);
+      }
+      return;
+    }
     if (key === 'lrPolicy') {
       if (value !== 'fixed' && value !== 'bandit') {
         throw new Error(`Invalid trainer lrPolicy "${String(value)}"`);
@@ -291,28 +320,19 @@ export class Trainer implements AlgorithmEngine<TrainingSnapshot, NetworkTopolog
    * persisted alongside weights as external checkpoint metadata in `StorageRepository`.
    */
   getWeights(): AlgorithmWeights {
-    return {
-      C: this.model.C.slice(),
-      W1: this.model.W1.slice(),
-      b1: this.model.b1.slice(),
-      W2: this.model.W2.slice(),
-      b2: this.model.b2.slice(),
-    };
+    const out: Record<string, Float32Array> = {};
+    for (const [name, tensor] of Object.entries(this.model.getNamedParameters())) {
+      out[name] = tensor.slice();
+    }
+    return out;
   }
 
   /**
-   * Atomically hydrates parameter tensors (`C`, `W1`, `b1`, `W2`, `b2`) without
+   * Atomically hydrates parameter tensors (`C`, `W1`, `b1`, ..., `W{k+1}`, `b{k+1}`) without
    * mutating `stepCount` or PRNG state.
    */
   loadWeights(weights: AlgorithmWeights): void {
-    const destinations: Readonly<Record<string, Float32Array>> = {
-      C: this.model.C,
-      W1: this.model.W1,
-      b1: this.model.b1,
-      W2: this.model.W2,
-      b2: this.model.b2,
-    };
-
+    const destinations = this.model.getNamedParameters();
     const expectedKeys = Object.keys(destinations);
     const providedKeys = Object.keys(weights);
     if (
@@ -343,7 +363,7 @@ export class Trainer implements AlgorithmEngine<TrainingSnapshot, NetworkTopolog
     const out: Record<string, Float32Array> = {
       optMeta: new Float32Array([this.stepCount, this.optStep, this.lastLoss, this.smoothed]),
     };
-    const paramNames = ['C', 'W1', 'b1', 'W2', 'b2'] as const;
+    const paramNames = Object.keys(this.optBuffers);
     if (this.optimizer === 'momentum') {
       for (const p of paramNames) out[`vel.${p}`] = this.optBuffers[p].vel.slice();
     } else if (this.optimizer === 'rmsprop') {
@@ -369,7 +389,7 @@ export class Trainer implements AlgorithmEngine<TrainingSnapshot, NetworkTopolog
     this.lastLoss = meta[2];
     this.smoothed = meta[3];
 
-    const paramNames = ['C', 'W1', 'b1', 'W2', 'b2'] as const;
+    const paramNames = Object.keys(this.optBuffers);
     const copyInto = (key: string, dst: Float32Array): void => {
       const src = state[key];
       if (!(src instanceof Float32Array) || src.length !== dst.length) {
@@ -520,22 +540,50 @@ export class Trainer implements AlgorithmEngine<TrainingSnapshot, NetworkTopolog
     return this.lrPolicy === 'bandit' ? BANDIT_LR_MULTIPLIERS[this.lastBanditArm] : 1;
   }
 
+  /** Live UCB1 bandit arm telemetry for the 3D `BanditGaugeView` policy slot. */
+  getBanditTelemetry(): {
+    readonly multipliers: readonly number[];
+    readonly pulls: readonly number[];
+    readonly meanRewards: readonly number[];
+    readonly activeArm: number;
+    readonly totalPulls: number;
+  } {
+    const pulls = Array.from(this.banditPulls);
+    const meanRewards = pulls.map((p, i) => (p > 0 ? this.banditRewardSum[i] / p : 0));
+    return {
+      multipliers: BANDIT_LR_MULTIPLIERS,
+      pulls,
+      meanRewards,
+      activeArm: this.lastBanditArm,
+      totalPulls: this.banditTotalPulls,
+    };
+  }
+
   /** Packages the current model state as telemetry (allocates copies). */
   snapshot(): TrainingSnapshot {
     const cache = this.model.forward(this.probeContext, 1);
     const V = this.vocab.size;
+    const k = this.hiddenLayers;
     const ranked: TokenProbability[] = [];
-    for (let k = 0; k < V; k++) {
-      ranked.push({ token: this.vocab.tokens[k], index: k, probability: cache.probs[k] });
+    for (let out = 0; out < V; out++) {
+      ranked.push({ token: this.vocab.tokens[out], index: out, probability: cache.probs[out] });
     }
     ranked.sort((a, b) => b.probability - a.probability);
 
-    const layers: LayerTelemetry[] = [
-      { id: 'embed', activations: cache.x },
-      { id: 'hidden', activations: cache.h },
-      { id: 'output', activations: cache.probs },
-    ];
-    const weights: WeightTelemetry[] = [weightStats('W1', this.model.W1), weightStats('W2', this.model.W2)];
+    const layers: LayerTelemetry[] = [{ id: 'embed', activations: cache.x }];
+    for (let l = 0; l < k; l++) {
+      layers.push({
+        id: k === 1 ? 'hidden' : `hidden-${l + 1}`,
+        activations: cache.hiddenActs[l],
+      });
+    }
+    layers.push({ id: 'output', activations: cache.probs });
+
+    const weights: WeightTelemetry[] = [];
+    for (let l = 0; l < k; l++) {
+      weights.push(weightStats(`W${l + 1}`, this.model.hiddenWeights[l]));
+    }
+    weights.push(weightStats(`W${k + 1}`, this.model.outW));
     const context = this.vocab.decode(this.probeContext);
     const table = this.model.C.slice();
     let tableMaxAbs = 0;
@@ -595,9 +643,9 @@ export class Trainer implements AlgorithmEngine<TrainingSnapshot, NetworkTopolog
       },
       layerMath: {
         hiddenPreAct: cache.hPre,
-        hiddenBias: this.model.b1.slice(),
+        hiddenBias: this.model.hiddenBiases[0].slice(),
         logits: cache.logits,
-        outputBias: this.model.b2.slice(),
+        outputBias: this.model.outB.slice(),
         logitMax,
         expSum,
         targetIndex: this.probeTarget,
@@ -736,13 +784,13 @@ export class Trainer implements AlgorithmEngine<TrainingSnapshot, NetworkTopolog
     grads: ReturnType<CharModel['gradients']>,
     lr: number,
   ): void {
-    const pairs: readonly [Float32Array, Float32Array, OptimizerTensorBuffers][] = [
-      [this.model.C, grads.dC, this.optBuffers.C],
-      [this.model.W1, grads.dW1, this.optBuffers.W1],
-      [this.model.b1, grads.db1, this.optBuffers.b1],
-      [this.model.W2, grads.dW2, this.optBuffers.W2],
-      [this.model.b2, grads.db2, this.optBuffers.b2],
-    ];
+    const params = this.model.getNamedParameters();
+    const pairs: [Float32Array, Float32Array, OptimizerTensorBuffers][] = [];
+    for (const [name, param] of Object.entries(params)) {
+      const grad = grads.byName[name];
+      const buf = this.optBuffers[name];
+      if (grad && buf) pairs.push([param, grad, buf]);
+    }
     if (this.optimizer === 'momentum') {
       for (const [param, grad, buf] of pairs) {
         for (let i = 0; i < param.length; i++) {

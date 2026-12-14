@@ -691,6 +691,28 @@ pre {
   margin: 2px 0 4px;
 }
 
+.picker-mode-tabs {
+  display: flex;
+  gap: 4px;
+}
+
+.picker-mode-tabs button {
+  font: inherit;
+  font-size: 9px;
+  letter-spacing: 0.08em;
+  padding: 2px 6px;
+  color: var(--line);
+  background: transparent;
+  border: 1px solid var(--dim);
+  cursor: pointer;
+}
+
+.picker-mode-tabs button.active {
+  color: var(--bg);
+  background: var(--phosphor);
+  border-color: var(--phosphor);
+}
+
 .algo-desc,
 .hyperparam-empty {
   margin-top: 6px;

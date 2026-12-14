@@ -92,8 +92,8 @@ export class HyperparamForm {
         }
         binding.input.disabled = isLocked;
         binding.output.textContent = formatNumber(val);
-      } else if (binding.kind === 'select' && typeof val === 'string') {
-        binding.select.value = val;
+      } else if (binding.kind === 'select' && (typeof val === 'string' || typeof val === 'number')) {
+        binding.select.value = String(val);
         binding.select.disabled = isLocked;
       } else if (binding.kind === 'boolean' && typeof val === 'boolean') {
         binding.button.classList.toggle('active', val);

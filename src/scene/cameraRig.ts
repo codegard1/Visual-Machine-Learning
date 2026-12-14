@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import type { PipelineBounds } from './types';
 
 export type ViewPreset = 'iso' | 'top' | 'front' | 'side' | 'embed';
 
@@ -46,6 +47,10 @@ export class CameraRig {
   private readonly panUp = new THREE.Vector3();
   private goalZoom = 1;
   private readonly viewSize: number;
+  private panMinX = -PAN_LIMIT_XZ;
+  private panMaxX = PAN_LIMIT_XZ;
+  private panMinZ = -PAN_LIMIT_XZ;
+  private panMaxZ = PAN_LIMIT_XZ;
 
   /** `viewSize` is the vertical extent of the view in world units at zoom 1. */
   constructor(viewSize = 18) {
@@ -73,6 +78,26 @@ export class CameraRig {
     this.goalElevation = p.elevation;
     this.goalTarget.set(p.target[0], p.target[1], p.target[2]);
     this.goalZoom = p.zoom;
+  }
+
+  /** Updates pan limits dynamically to match an expanded pipeline's world bounds. */
+  setPanBounds(bounds: PipelineBounds): void {
+    this.panMinX = Math.min(-PAN_LIMIT_XZ, bounds.minX - 10);
+    this.panMaxX = Math.max(PAN_LIMIT_XZ, bounds.maxX + 10);
+    this.panMinZ = Math.min(-PAN_LIMIT_XZ, bounds.minZ - 10);
+    this.panMaxZ = Math.max(PAN_LIMIT_XZ, bounds.maxZ + 10);
+  }
+
+  /** Smoothly centers the camera target on a specific X coordinate along the linear rail. */
+  focusX(x: number, zoom?: number): void {
+    this.goalTarget.set(
+      THREE.MathUtils.clamp(x, this.panMinX, this.panMaxX),
+      1.2,
+      0,
+    );
+    if (zoom !== undefined) {
+      this.goalZoom = THREE.MathUtils.clamp(zoom, MIN_ZOOM, MAX_ZOOM);
+    }
   }
 
   rotate(dAzimuth: number, dElevation: number): void {
@@ -105,9 +130,9 @@ export class CameraRig {
 
     this.goalTarget.addScaledVector(this.panRight, moveRight);
     this.goalTarget.addScaledVector(this.panUp, moveUp);
-    this.goalTarget.x = THREE.MathUtils.clamp(this.goalTarget.x, -PAN_LIMIT_XZ, PAN_LIMIT_XZ);
+    this.goalTarget.x = THREE.MathUtils.clamp(this.goalTarget.x, this.panMinX, this.panMaxX);
     this.goalTarget.y = THREE.MathUtils.clamp(this.goalTarget.y, PAN_MIN_Y, PAN_MAX_Y);
-    this.goalTarget.z = THREE.MathUtils.clamp(this.goalTarget.z, -PAN_LIMIT_XZ, PAN_LIMIT_XZ);
+    this.goalTarget.z = THREE.MathUtils.clamp(this.goalTarget.z, this.panMinZ, this.panMaxZ);
   }
 
   zoomBy(factor: number): void {

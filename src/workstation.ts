@@ -27,6 +27,7 @@ import {
   formatSpeedLabel,
   isBaselinePointCloudConsumer,
   LinkedProbeEngine,
+  SecondaryFixtureScheduler,
   ShadowBaselineComparator,
   type ShadowBaselineComparison,
   SimulationLoop,
@@ -35,7 +36,10 @@ import {
   Trainer,
 } from './model';
 import {
+  BanditGaugeView,
+  CompositePipelineScene,
   DEFAULT_VIEW_OPTIONS,
+  LossSurfaceView,
   type RendererStats,
   SceneController,
   type ViewOptions,
@@ -97,7 +101,7 @@ const TOGGLE_KEYS: Record<string, BooleanViewOption> = {
 const HISTORY_LIMIT = 400;
 const CONVERGED_HOLD_DURATION_SEC = 2.5;
 /** Hyperparameters that may be adjusted live on a resumed/saved run without invalidating prior weights. */
-const LIVE_TUNABLE_HYPERPARAMS: ReadonlySet<string> = new Set(['learningRate']);
+const LIVE_TUNABLE_HYPERPARAMS: ReadonlySet<string> = new Set(['learningRate', 'probe']);
 
 /**
  * Unified Multi-Algorithm Workstation composition root.
@@ -176,6 +180,12 @@ export class WorkstationController {
   private convergedHoldSec = 0;
   private shadowBaseline: ShadowBaselineComparator | null = null;
   private probeBridge: BaselineProbeBridge | null = null;
+  private activeProbeId = 'none';
+  private readonly fixtureScheduler = new SecondaryFixtureScheduler({ maxFrameBudgetMs: 2.0 });
+  private sidecarOptimizerBridge: BaselineOptimizerBridge | null = null;
+  private sidecarProbeEngine: AlgorithmEngine<unknown, unknown> | null = null;
+  private sidecarProbeEntry: AlgorithmEntry | null = null;
+  private mountedProbeId = 'none';
   private latestShadowComparison: ShadowBaselineComparison | null = null;
   private latestSnapshot: unknown = null;
   private latestSummary: AlgorithmTelemetrySummary | null = null;
@@ -628,6 +638,8 @@ export class WorkstationController {
     this.latestShadowComparison = null;
     this.shadowBaseline = null;
     this.probeBridge = null;
+    this.activeProbeId = 'none';
+    this.clearPipelineSidecars();
     this.convergedHoldSec = 0;
     this.rateSample = null;
     this.stepsPerSecond = 0;
@@ -695,6 +707,7 @@ export class WorkstationController {
             const nextScene = entry.createScene(engine);
             this.activeScene = nextScene;
             this.scene.mountScene(nextScene);
+            this.syncPipelineSidecars(engine);
             this.lossHistory.length = 0;
             this.seriesHistories.clear();
             this.pinnedBaseline = null;
@@ -726,17 +739,31 @@ export class WorkstationController {
       return;
     }
 
+    if (key === 'probe') {
+      const nextProbe = typeof value === 'string' ? value : 'none';
+      if (nextProbe !== this.activeProbeId) {
+        this.activeProbeId = nextProbe;
+        const engine = this.activeEngine ?? this.simulation?.currentEngine;
+        if (engine) this.syncPipelineSidecars(engine);
+        this.syncHyperparamForm();
+        this.scene.update(0.25);
+        this.scene.render();
+      }
+      return;
+    }
+
     const prevStep = this.simulation.currentEngine.step;
     this.simulation.setHyperparameter(key, value);
     const engine = this.simulation.currentEngine;
     const corpusChanged = engine instanceof Trainer && key === 'corpus';
-    const structuralReset = (engine.step === 0 && prevStep > 0) || corpusChanged;
+    const topologyChanged = engine instanceof Trainer && (key === 'corpus' || key === 'hiddenLayers');
+    const structuralReset = (engine.step === 0 && prevStep > 0) || topologyChanged;
     const modifierChange =
       engine instanceof Trainer &&
       (key === 'optimizer' || key === 'activation' || key === 'lrPolicy');
-    if (corpusChanged) {
+    if (topologyChanged) {
       this.setInspectionTarget(null);
-      if (this.linkBaseline) {
+      if (corpusChanged && this.linkBaseline) {
         this.shadowBaseline = new ShadowBaselineComparator({
           seed: this.baseSeed,
           learningRate: engine.learningRate,
@@ -744,9 +771,13 @@ export class WorkstationController {
         });
       }
       this.latestShadowComparison = null;
+      this.clearPipelineSidecars();
       const nextScene = this.activeEntry.createScene(engine);
       this.activeScene = nextScene;
       this.scene.mountScene(nextScene);
+    }
+    if (topologyChanged || modifierChange) {
+      this.syncPipelineSidecars(engine);
     }
     if (structuralReset) {
       this.lossHistory.length = 0;
@@ -775,11 +806,11 @@ export class WorkstationController {
       engine instanceof BaselineOptimizerBridge
         ? engine.topology().hyperparameters
         : this.activeEntry.descriptor.hyperparameters;
-    // Apply `corpus` first so vocabulary/tensor dimensions match before restoring weights.
+    // Apply `corpus` and `hiddenLayers` first so vocabulary & layer count match before restoring weights.
     const orderedSpecs = [...specs].sort((a, b) =>
-      a.key === 'corpus' ? -1 : b.key === 'corpus' ? 1 : 0,
+      a.key === 'corpus' ? -2 : b.key === 'corpus' ? 2 : a.key === 'hiddenLayers' ? -1 : b.key === 'hiddenLayers' ? 1 : 0,
     );
-    let corpusChanged = false;
+    let topologyChanged = false;
     for (const spec of orderedSpecs) {
       const raw = config[spec.key];
       if (raw === undefined) continue;
@@ -787,23 +818,35 @@ export class WorkstationController {
         if (raw >= spec.min && raw <= spec.max) {
           this.simulation.setHyperparameter(spec.key, raw);
         }
-      } else if (spec.kind === 'select' && typeof raw === 'string') {
-        if (!spec.options.some((opt) => opt.value === raw)) continue;
+      } else if (spec.kind === 'select') {
+        const strVal = typeof raw === 'number' ? String(raw) : raw;
+        if (typeof strVal !== 'string' || !spec.options.some((opt) => opt.value === strVal)) continue;
+        if (spec.key === 'probe') {
+          this.activeProbeId = strVal;
+          continue;
+        }
         const prevCorpus = engine instanceof Trainer ? engine.corpusId : null;
-        this.simulation.setHyperparameter(spec.key, raw);
-        if (spec.key === 'corpus' && engine instanceof Trainer && engine.corpusId !== prevCorpus) {
-          corpusChanged = true;
+        const prevHidden = engine instanceof Trainer ? engine.hiddenLayers : null;
+        this.simulation.setHyperparameter(spec.key, strVal);
+        if (
+          engine instanceof Trainer &&
+          ((spec.key === 'corpus' && engine.corpusId !== prevCorpus) ||
+            (spec.key === 'hiddenLayers' && engine.hiddenLayers !== prevHidden))
+        ) {
+          topologyChanged = true;
         }
       } else if (spec.kind === 'boolean' && typeof raw === 'boolean') {
         this.simulation.setHyperparameter(spec.key, raw);
       }
     }
-    if (corpusChanged && engine instanceof Trainer) {
+    if (topologyChanged && engine instanceof Trainer) {
       this.setInspectionTarget(null);
+      this.clearPipelineSidecars();
       const nextScene = this.activeEntry.createScene(engine);
       this.activeScene = nextScene;
       this.scene.mountScene(nextScene);
     }
+    this.syncPipelineSidecars(engine);
     this.syncHyperparamForm(engine);
   }
 
@@ -819,12 +862,123 @@ export class WorkstationController {
     const lockedKeys = hasActiveSavedRun
       ? new Set(specs.filter((s) => !LIVE_TUNABLE_HYPERPARAMS.has(s.key)).map((s) => s.key))
       : undefined;
+    const baseValues = engine.getHyperparameters();
+    const values =
+      engine instanceof Trainer ? { ...baseValues, probe: this.activeProbeId } : baseValues;
     this.hyperparams.render({
       specs,
-      values: engine.getHyperparameters(),
+      values,
       lockedKeys,
       lockNote: lockedKeys && lockedKeys.size > 0 ? 'LOCKED · RESET FOR NEW RUN' : undefined,
     });
+  }
+
+  private clearPipelineSidecars(): void {
+    this.fixtureScheduler.clear();
+    this.sidecarOptimizerBridge = null;
+    this.sidecarProbeEngine = null;
+    this.sidecarProbeEntry = null;
+    this.mountedProbeId = 'none';
+  }
+
+  private syncPipelineSidecars(engine: AlgorithmEngine<unknown, unknown>): void {
+    if (!(engine instanceof Trainer) || !(this.activeScene instanceof CompositePipelineScene)) {
+      this.clearPipelineSidecars();
+      return;
+    }
+    const pipeline = this.activeScene;
+
+    // 1. Optimizer slot: hidden on default SGD, lazily mounted on Momentum / RMSProp / Adam
+    if (engine.optimizer === 'sgd') {
+      pipeline.mountSlot('optimizer', null);
+      this.sidecarOptimizerBridge = null;
+      this.fixtureScheduler.unregister('optimizer');
+    } else {
+      const optEntry = this.registry.get('gradient-optimizers');
+      if (!this.sidecarOptimizerBridge) {
+        this.sidecarOptimizerBridge = new BaselineOptimizerBridge({
+          seed: this.baseSeed,
+          learningRate: engine.learningRate,
+        });
+      }
+      if (!pipeline.getSlotFixture('optimizer')) {
+        const optView = new LossSurfaceView();
+        pipeline.mountSlot('optimizer', optView, 0.52);
+        optEntry.applySnapshot(optView, this.sidecarOptimizerBridge.snapshot());
+      }
+      this.fixtureScheduler.register({
+        id: 'optimizer',
+        minStepInterval: 5,
+        run: () => {
+          const bridge = this.sidecarOptimizerBridge;
+          const view = pipeline.getSlotFixture('optimizer');
+          if (!bridge || !(view instanceof LossSurfaceView)) return;
+          bridge.trainStep();
+          optEntry.applySnapshot(view, bridge.snapshot());
+        },
+      });
+    }
+
+    // 2. LR Policy slot: lazily mounted when Bandit UCB1 is selected
+    if (engine.lrPolicy === 'bandit') {
+      if (!pipeline.getSlotFixture('policy')) {
+        const gauge = new BanditGaugeView();
+        pipeline.mountSlot('policy', gauge, 0.9);
+        gauge.apply(engine.getBanditTelemetry());
+      }
+      this.fixtureScheduler.register({
+        id: 'policy',
+        minStepInterval: 1,
+        run: () => {
+          const view = pipeline.getSlotFixture('policy');
+          if (view instanceof BanditGaugeView) {
+            view.apply(engine.getBanditTelemetry());
+          }
+        },
+      });
+    } else {
+      pipeline.mountSlot('policy', null);
+      this.fixtureScheduler.unregister('policy');
+    }
+
+    // 3. Embedding Probe slot: lazily mounted when a Wave 1-2 probe is selected
+    if (this.activeProbeId !== 'none' && this.registry.has(this.activeProbeId)) {
+      if (this.mountedProbeId !== this.activeProbeId || !pipeline.getSlotFixture('probe')) {
+        const entry = this.registry.get(this.activeProbeId);
+        const rawProbeEngine = entry.createEngine(this.baseSeed);
+        const probeEngine: AlgorithmEngine<unknown, unknown> = isBaselinePointCloudConsumer(
+          rawProbeEngine,
+        )
+          ? new LinkedProbeEngine(rawProbeEngine, new BaselineProbeBridge({ seed: this.baseSeed }))
+          : rawProbeEngine;
+        const probeScene = entry.createScene(probeEngine);
+        entry.applySnapshot(probeScene, probeEngine.snapshot());
+        pipeline.mountSlot('probe', probeScene, 0.55);
+        this.sidecarProbeEngine = probeEngine;
+        this.sidecarProbeEntry = entry;
+        this.mountedProbeId = this.activeProbeId;
+      }
+      this.fixtureScheduler.register({
+        id: 'probe',
+        minStepInterval: 5,
+        run: () => {
+          const pEngine = this.sidecarProbeEngine;
+          const pEntry = this.sidecarProbeEntry;
+          const view = pipeline.getSlotFixture('probe');
+          if (!pEngine || !pEntry || !view) return;
+          pEngine.trainStep();
+          pEntry.applySnapshot(view, pEngine.snapshot());
+        },
+      });
+    } else {
+      pipeline.mountSlot('probe', null);
+      this.sidecarProbeEngine = null;
+      this.sidecarProbeEntry = null;
+      this.mountedProbeId = 'none';
+      this.fixtureScheduler.unregister('probe');
+    }
+
+    this.scene.syncDynamicBounds();
   }
 
   private handleSnapshot(snapshot: unknown): void {
@@ -855,6 +1009,7 @@ export class WorkstationController {
     }
 
     this.applySceneWithComparison(snapshot);
+    this.fixtureScheduler.tick(summary.step);
 
     if (Number.isFinite(summary.loss)) {
       this.lossHistory.push(summary.loss);
@@ -1132,7 +1287,12 @@ export class WorkstationController {
     if (engine instanceof Trainer) {
       // Omit raw corpus text from engine.config so only the compact corpus ID from getHyperparameters() is stored.
       const { corpus: _rawCorpusText, ...trainerConfig } = engine.config;
-      config = { ...trainerConfig, ...this.simulation.getHyperparameters(), algorithmId: desc.id };
+      config = {
+        ...trainerConfig,
+        ...this.simulation.getHyperparameters(),
+        probe: this.activeProbeId,
+        algorithmId: desc.id,
+      };
     } else {
       config = { ...this.simulation.getHyperparameters(), algorithmId: desc.id };
     }

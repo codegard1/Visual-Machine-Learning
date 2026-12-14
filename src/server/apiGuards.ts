@@ -41,6 +41,17 @@ export const ALLOWED_ALGORITHM_IDS: ReadonlySet<string> = new Set([
   'gridworld-rl',
 ]);
 
+/** Known embedding probe IDs accepted in persisted pipeline run configs. */
+export const ALLOWED_PROBE_IDS: ReadonlySet<string> = new Set([
+  'none',
+  'pca-svd',
+  'kmeans-gmm',
+  'knn-dbscan',
+  'logistic-softmax',
+  'svm-kernels',
+  'tree-forest',
+]);
+
 /** Hard schema, payload, quota, and rate-limit bounds protecting Atlas M0 free tier. */
 export const API_LIMITS = {
   MAX_BODY_BYTES: 512 * 1024,
@@ -210,6 +221,26 @@ export function validateStrictConfig(value: unknown, field = 'config'): Training
   if (value.algorithmId !== undefined) {
     if (typeof value.algorithmId !== 'string' || !ALLOWED_ALGORITHM_IDS.has(value.algorithmId)) {
       throw new StorageValidationError(`Unsupported algorithmId "${String(value.algorithmId)}"`);
+    }
+  }
+  if (value.hiddenLayers !== undefined) {
+    if (
+      typeof value.hiddenLayers !== 'number' ||
+      !Number.isInteger(value.hiddenLayers) ||
+      value.hiddenLayers < 1 ||
+      value.hiddenLayers > 3
+    ) {
+      throw new StorageValidationError('config.hiddenLayers must be an integer between 1 and 3');
+    }
+  }
+  if (value.probe !== undefined) {
+    if (typeof value.probe !== 'string' || !ALLOWED_PROBE_IDS.has(value.probe)) {
+      throw new StorageValidationError(`Unsupported config.probe "${String(value.probe)}"`);
+    }
+  }
+  if (value.architecture !== undefined) {
+    if (typeof value.architecture !== 'string' || !ALLOWED_ALGORITHM_IDS.has(value.architecture)) {
+      throw new StorageValidationError(`Unsupported config.architecture "${String(value.architecture)}"`);
     }
   }
   return JSON.parse(serialized) as TrainingRunConfig;

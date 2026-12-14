@@ -45,6 +45,8 @@ export interface TransformerSnapshot extends AttentionArcPayload {
   readonly prediction: PredictionTelemetry;
   readonly sample: string;
   readonly attentionHeatmap: MatrixHeatmapPayload;
+  readonly outputProbs: Float32Array;
+  readonly targetIndex: number;
 }
 
 export interface TransformerGradients {
@@ -617,6 +619,8 @@ export class TransformerEngine
       prediction,
       sample: this.generateSample(inputs, 20),
       attentionHeatmap,
+      outputProbs: Float32Array.from(scaledProbs),
+      targetIndex: targetTok,
     };
   }
 

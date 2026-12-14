@@ -11,7 +11,7 @@ import { disposeObject } from './dispose';
 import { EmbeddingStage, type EmbeddingUpdateResult } from './embeddingStage';
 import { PALETTE } from './palette';
 import { createTextSprite } from './textSprite';
-import type { ViewOptions, VisualizationScene } from './types';
+import type { FixtureFootprint, PipelineBounds, ViewOptions, VisualizationScene } from './types';
 
 const LAYER_SPACING = 6;
 const EMBED_LAYOUT_START_X = -1.8;
@@ -27,11 +27,17 @@ const ACTIVATION_SMOOTHING = 10;
 
 interface LayerView {
   readonly desc: LayerDescriptor;
+  readonly group: THREE.Group;
   readonly mesh: THREE.InstancedMesh;
   readonly frameMaterial: THREE.LineBasicMaterial;
   readonly cols: number;
-  /** World-space node centres (xyz triples). */
+  readonly baseX: number;
+  /** Local node centres relative to `group`. */
+  readonly basePositions: Float32Array;
+  /** World-space node centres (xyz triples, updated on reflow). */
   readonly positions: Float32Array;
+  /** Current X offset applied to `group` during dynamic wider-berth reflow. */
+  shiftX: number;
   /** Smoothed, normalised activations in [-1, 1] currently displayed. */
   readonly display: Float32Array;
   /** Latest normalised target activations. */
@@ -45,6 +51,7 @@ interface ConnectionView {
   readonly from: LayerView;
   readonly to: LayerView;
   readonly lines: THREE.LineSegments;
+  readonly positions: THREE.BufferAttribute;
   readonly colors: THREE.BufferAttribute;
   /** Latest signed weights (rows x cols), used to pick pulse paths. */
   weights: Float32Array;
@@ -77,6 +84,9 @@ export class NetworkView implements VisualizationScene<NetworkPayload> {
   private readonly topology: NetworkTopology;
   private readonly embeddingStage: EmbeddingStage | null = null;
   private readonly embedLayerId: string | null;
+  private manifoldSpread = 1;
+  private targetBerthShift = 0;
+  private currentBerthShift = 0;
 
   // Staged slow-mo sequencing state
   private stepIntervalSec = 0;
@@ -312,7 +322,84 @@ export class NetworkView implements VisualizationScene<NetworkPayload> {
     if (key === 'links') this.setLinksVisible(Boolean(value));
     else if (key === 'pulses') this.setPulsesVisible(Boolean(value));
     else if (key === 'manifold') this.embeddingStage?.setManifoldMode(Boolean(value));
-    else if (key === 'manifoldSpread') this.embeddingStage?.setManifoldSpread(Number(value));
+    else if (key === 'manifoldSpread') {
+      const spread = Math.max(1, Math.min(3, Number(value) || 1));
+      this.manifoldSpread = spread;
+      this.targetBerthShift = (spread - 1) * 2.4;
+      this.embeddingStage?.setManifoldSpread(spread);
+    }
+  }
+
+  /** Reports dynamic world-space bounds including all hidden layers and expanded manifold berth. */
+  getBounds(): PipelineBounds {
+    let minX = this.embeddingStage ? -9.5 - this.currentBerthShift * 0.45 : Infinity;
+    let maxX = -Infinity;
+    let maxHalfZ = this.embeddingStage ? 3.5 + (this.manifoldSpread - 1) * 2.0 : 2.5;
+    let maxY = 5.5;
+
+    for (const layer of this.layers) {
+      const x = layer.baseX + layer.shiftX;
+      if (x - 1.2 < minX) minX = x - 1.2;
+      if (x + 1.4 > maxX) maxX = x + 1.4;
+      const layerHalfZ = (layer.cols * NODE_GAP) / 2 + 0.6;
+      if (layerHalfZ > maxHalfZ) maxHalfZ = layerHalfZ;
+      const rows = Math.ceil(layer.desc.size / Math.max(1, layer.cols));
+      const topY = PANEL_BASE_Y + rows * NODE_GAP + 1.2;
+      if (topY > maxY) maxY = topY;
+    }
+
+    if (!Number.isFinite(minX)) minX = -5;
+    if (!Number.isFinite(maxX)) maxX = 5;
+    return {
+      minX,
+      maxX,
+      minZ: -maxHalfZ,
+      maxZ: maxHalfZ,
+      maxY,
+    };
+  }
+
+  getFootprint(): FixtureFootprint {
+    const b = this.getBounds();
+    return {
+      widthX: Math.max(4, b.maxX - b.minX),
+      depthZ: Math.max(4, b.maxZ - b.minZ),
+      heightY: b.maxY,
+    };
+  }
+
+  private applyLinearReflow(berthShift: number): void {
+    this.currentBerthShift = berthShift;
+    if (this.embeddingStage) {
+      this.embeddingStage.root.position.x = -berthShift * 0.45;
+    }
+    const layerShift = berthShift * 0.7;
+    for (const layer of this.layers) {
+      layer.shiftX = layerShift;
+      layer.group.position.x = layerShift;
+      for (let i = 0; i < layer.desc.size; i++) {
+        layer.positions[i * 3] = layer.basePositions[i * 3] + layerShift;
+      }
+    }
+    for (const conn of this.connections) {
+      const { rows, cols } = conn.desc;
+      const arr = conn.positions.array as Float32Array;
+      for (let i = 0; i < rows; i++) {
+        const fx = conn.from.positions[i * 3];
+        for (let j = 0; j < cols; j++) {
+          const o = (i * cols + j) * 6;
+          arr[o] = fx;
+          arr[o + 3] = conn.to.positions[j * 3];
+        }
+      }
+      conn.positions.needsUpdate = true;
+    }
+    if (this.selectedTarget && this.selectedTarget.kind !== 'embedding') {
+      this.syncNodeBracket(this.selectedNodeBracket, this.selectedTarget);
+    }
+    if (this.hoveredTarget && this.hoveredTarget.kind !== 'embedding') {
+      this.syncHoverNodeBracket();
+    }
   }
 
   /** Feed a new telemetry snapshot or NetworkPayload. Cheap: only updates typed arrays/attributes. */
@@ -423,6 +510,12 @@ export class NetworkView implements VisualizationScene<NetworkPayload> {
     }
 
     const k = 1 - Math.exp(-dt * ACTIVATION_SMOOTHING);
+    if (Math.abs(this.targetBerthShift - this.currentBerthShift) > 1e-4) {
+      const nextShift =
+        this.currentBerthShift + (this.targetBerthShift - this.currentBerthShift) * Math.min(1, k * 1.4);
+      this.applyLinearReflow(Math.abs(this.targetBerthShift - nextShift) < 1e-3 ? this.targetBerthShift : nextShift);
+    }
+
     const color = new THREE.Color();
     const matrix = new THREE.Matrix4();
     for (const layer of this.layers) {
@@ -443,7 +536,11 @@ export class NetworkView implements VisualizationScene<NetworkPayload> {
         const mag = docked ? Math.min(1, Math.abs(a)) : 0;
         const s = docked ? NODE_SIZE * (0.25 + 0.75 * mag) : NODE_SIZE * 0.14;
         matrix.makeScale(s, s, s);
-        matrix.setPosition(layer.positions[i * 3], layer.positions[i * 3 + 1], layer.positions[i * 3 + 2]);
+        matrix.setPosition(
+          layer.positions[i * 3],
+          layer.positions[i * 3 + 1],
+          layer.positions[i * 3 + 2],
+        );
         layer.mesh.setMatrixAt(i, matrix);
         if (!docked) {
           color.copy(PALETTE.dim).multiplyScalar(0.45);
@@ -496,6 +593,10 @@ export class NetworkView implements VisualizationScene<NetworkPayload> {
   }
 
   private buildLayer(desc: LayerDescriptor, x: number): LayerView {
+    const group = new THREE.Group();
+    group.name = `layer-${desc.id}`;
+    this.root.add(group);
+
     const hasExplicitGrid =
       desc.rows !== undefined &&
       desc.cols !== undefined &&
@@ -504,16 +605,17 @@ export class NetworkView implements VisualizationScene<NetworkPayload> {
       desc.rows * desc.cols === desc.size;
     const cols = hasExplicitGrid ? desc.cols! : Math.max(1, Math.ceil(Math.sqrt(desc.size)));
     const rows = hasExplicitGrid ? desc.rows! : Math.max(1, Math.ceil(desc.size / cols));
-    const positions = new Float32Array(desc.size * 3);
+    const basePositions = new Float32Array(desc.size * 3);
     for (let i = 0; i < desc.size; i++) {
       const c = i % cols;
       const r = Math.floor(i / cols);
-      positions[i * 3] = x;
-      positions[i * 3 + 1] = PANEL_BASE_Y + (rows - 1 - r) * NODE_GAP;
-      positions[i * 3 + 2] = hasExplicitGrid
+      basePositions[i * 3] = x;
+      basePositions[i * 3 + 1] = PANEL_BASE_Y + (rows - 1 - r) * NODE_GAP;
+      basePositions[i * 3 + 2] = hasExplicitGrid
         ? ((cols - 1) / 2 - c) * NODE_GAP
         : (c - (cols - 1) / 2) * NODE_GAP;
     }
+    const positions = basePositions.slice();
 
     const mesh = new THREE.InstancedMesh(
       new THREE.BoxGeometry(1, 1, 1),
@@ -536,15 +638,15 @@ export class NetworkView implements VisualizationScene<NetworkPayload> {
     for (let i = 0; i < desc.size; i++) {
       for (let v = 0; v < edgePos.length; v += 3) {
         const o = i * edgePos.length + v;
-        merged[o] = edgePos[v] + positions[i * 3];
-        merged[o + 1] = edgePos[v + 1] + positions[i * 3 + 1];
-        merged[o + 2] = edgePos[v + 2] + positions[i * 3 + 2];
+        merged[o] = edgePos[v] + basePositions[i * 3];
+        merged[o + 1] = edgePos[v + 1] + basePositions[i * 3 + 1];
+        merged[o + 2] = edgePos[v + 2] + basePositions[i * 3 + 2];
       }
     }
     cellEdges.dispose();
     const cellGeom = new THREE.BufferGeometry();
     cellGeom.setAttribute('position', new THREE.BufferAttribute(merged, 3));
-    this.root.add(
+    group.add(
       new THREE.LineSegments(cellGeom, new THREE.LineBasicMaterial({ color: PALETTE.dim })),
     );
 
@@ -566,29 +668,33 @@ export class NetworkView implements VisualizationScene<NetworkPayload> {
     const frameGeom = new THREE.BufferGeometry();
     frameGeom.setAttribute('position', new THREE.Float32BufferAttribute(frame, 3));
     const frameMaterial = new THREE.LineBasicMaterial({ color: PALETTE.frame });
-    this.root.add(new THREE.LineSegments(frameGeom, frameMaterial));
+    group.add(new THREE.LineSegments(frameGeom, frameMaterial));
 
     const labelOffset = desc.id === this.embedLayerId ? 0.78 : 0.5;
     const label = createTextSprite(desc.label, PALETTE.phosphor, 0.32);
     label.position.set(x, top + labelOffset, 0);
-    this.root.add(label);
+    group.add(label);
 
     if (desc.kind === 'output') {
       // Token glyphs next to each output node.
       for (let i = 0; i < desc.size; i++) {
         const tok = this.topology.vocab[i] ?? '?';
         const glyph = createTextSprite(tok === ' ' ? '␣' : tok, PALETTE.amber, 0.22);
-        glyph.position.set(x + 0.35, positions[i * 3 + 1] + 0.12, positions[i * 3 + 2] + 0.12);
-        this.root.add(glyph);
+        glyph.position.set(x + 0.35, basePositions[i * 3 + 1] + 0.12, basePositions[i * 3 + 2] + 0.12);
+        group.add(glyph);
       }
     }
 
     return {
       desc,
+      group,
       mesh,
       frameMaterial,
       cols,
+      baseX: x,
+      basePositions,
       positions,
+      shiftX: 0,
       display: new Float32Array(desc.size),
       target: new Float32Array(desc.size),
       raw: new Float32Array(desc.size),
@@ -606,7 +712,9 @@ export class NetworkView implements VisualizationScene<NetworkPayload> {
       }
     }
     const geom = new THREE.BufferGeometry();
-    geom.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    const posAttr = new THREE.BufferAttribute(pos, 3);
+    posAttr.setUsage(THREE.DynamicDrawUsage);
+    geom.setAttribute('position', posAttr);
     const colors = new THREE.BufferAttribute(new Float32Array(count * 6), 3);
     colors.setUsage(THREE.DynamicDrawUsage);
     geom.setAttribute('color', colors);
@@ -620,7 +728,7 @@ export class NetworkView implements VisualizationScene<NetworkPayload> {
       }),
     );
     this.linksGroup.add(lines);
-    return { desc, from, to, lines, colors, weights: new Float32Array(count) };
+    return { desc, from, to, lines, positions: posAttr, colors, weights: new Float32Array(count) };
   }
 
   /** Launch forward pulses along the connections with the largest |activation × weight|. */

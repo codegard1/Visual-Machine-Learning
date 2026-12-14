@@ -5,9 +5,9 @@ import type {
   TrainingSnapshot,
 } from '../telemetry/types';
 import { CameraRig, type ViewPreset } from './cameraRig';
-import { createCadGrid } from './cadGrid';
-import { disposeObject } from './dispose';
+import { DynamicCadGrid } from './cadGrid';
 import { NetworkView } from './networkView';
+import { CompositePipelineScene } from './pipelineScene';
 import { PALETTE } from './palette';
 import { CadPostProcessor } from './postProcessing';
 import {
@@ -43,6 +43,7 @@ export class SceneController {
   readonly renderer: THREE.WebGLRenderer;
   private readonly scene = new THREE.Scene();
   private readonly rig = new CameraRig();
+  private readonly dynamicGrid: DynamicCadGrid;
   private readonly grid: THREE.Group;
   private readonly container: HTMLElement;
   private readonly resizeObserver: ResizeObserver;
@@ -72,7 +73,8 @@ export class SceneController {
     this.renderer.domElement.classList.add('viewport-canvas');
     container.appendChild(this.renderer.domElement);
 
-    this.grid = createCadGrid();
+    this.dynamicGrid = new DynamicCadGrid();
+    this.grid = this.dynamicGrid.root;
     this.scene.add(this.grid);
 
     this.resizeObserver = new ResizeObserver(() => this.resize());
@@ -97,7 +99,12 @@ export class SceneController {
       this.mounted.root.removeFromParent();
     }
     this.mounted = view;
-    this.network = view instanceof NetworkView ? view : null;
+    this.network =
+      view instanceof NetworkView
+        ? view
+        : view instanceof CompositePipelineScene
+          ? view.getNetworkView()
+          : null;
     if (this.selectedTarget !== null) {
       this.selectedTarget = null;
       this.onInspectTargetSelect?.(null);
@@ -108,7 +115,25 @@ export class SceneController {
       view.setOption?.('manifold', this.options.manifold);
       view.setOption?.('manifoldSpread', this.options.manifoldSpread);
       this.scene.add(view.root);
+      this.syncDynamicBounds();
+    } else {
+      this.dynamicGrid.reset();
     }
+  }
+
+  /** Syncs `DynamicCadGrid` and `CameraRig` pan limits to the mounted scene's live bounds. */
+  syncDynamicBounds(): void {
+    const bounds = this.mounted?.getBounds?.();
+    if (bounds) {
+      this.dynamicGrid.fitBounds(bounds);
+      this.rig.setPanBounds(bounds);
+    } else {
+      this.dynamicGrid.reset();
+    }
+  }
+
+  focusSlotX(x: number, zoom?: number): void {
+    this.rig.focusX(x, zoom);
   }
 
   /** (Re)build the network geometry, disposing the previous one. */
@@ -166,6 +191,9 @@ export class SceneController {
       this.syncPostProcessor(Boolean(value));
     }
     this.mounted?.setOption?.(key, value);
+    if (key === 'manifold' || key === 'manifoldSpread') {
+      this.syncDynamicBounds();
+    }
   }
 
   getStats(): RendererStats {
@@ -183,6 +211,9 @@ export class SceneController {
   update(dt: number): void {
     this.rig.update(dt);
     this.mounted?.update(dt);
+    if (this.mounted?.getBounds) {
+      this.syncDynamicBounds();
+    }
   }
 
   render(): void {
@@ -211,7 +242,7 @@ export class SceneController {
       this.mounted = null;
     }
     this.network = null;
-    disposeObject(this.grid);
+    this.dynamicGrid.dispose();
     this.renderer.dispose();
     canvas.remove();
   }

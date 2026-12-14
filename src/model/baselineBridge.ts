@@ -364,14 +364,21 @@ export class BaselineOptimizerBridge
 
     const template = new Trainer({ seed: this.#seed, learningRate: this.#learningRate });
     this.#theta0 = flattenTrainerWeights(template);
-    const { dir1, dir2 } = buildOrthonormalDirections(template, this.#seed ^ 0x85ebca6b);
-    this.#dir1 = dir1;
-    this.#dir2 = dir2;
 
     const probeBatch = this.#batchSampler.sampleBatch();
     const probeCount = Math.min(PROBE_BATCH_SIZE, this.#batchSampler.config.batchSize);
     const probeCtx = probeBatch.contexts.slice(0, probeCount * template.config.contextSize);
     const probeTgt = probeBatch.targets.slice(0, probeCount);
+
+    const { dir1, dir2 } = buildDescentOrthonormalDirections(
+      template,
+      probeCtx,
+      probeTgt,
+      probeCount,
+      this.#seed ^ 0x85ebca6b,
+    );
+    this.#dir1 = dir1;
+    this.#dir2 = dir2;
 
     this.#heights = precomputeCrossEntropySurface(
       template,
@@ -615,8 +622,11 @@ function flattenInto(trainer: Trainer, out: Float32Array): void {
   out.set(b2, off);
 }
 
-function buildOrthonormalDirections(
+function buildDescentOrthonormalDirections(
   trainer: Trainer,
+  probeCtx: Int32Array,
+  probeTgt: Int32Array,
+  probeCount: number,
   seed: number,
 ): { readonly dir1: Float32Array; readonly dir2: Float32Array } {
   const rng = new Rng(seed);
@@ -626,21 +636,36 @@ function buildOrthonormalDirections(
   const dir1 = new Float32Array(totalLen);
   const dir2 = new Float32Array(totalLen);
 
+  // Align dir1 with the true initial descent direction (-grad at theta0) so the 2D slice
+  // captures the real training valley rather than a random high-loss plateau.
+  const cache = trainer.model.forward(probeCtx, probeCount);
+  const grads = trainer.model.gradients(cache, probeCtx, probeTgt);
+  const gradTensors = [grads.dC, grads.dW1, grads.db1, grads.dW2, grads.db2];
+
   let off = 0;
-  for (const t of tensors) {
+  for (let ti = 0; ti < tensors.length; ti++) {
+    const t = tensors[ti];
+    const g = gradTensors[ti];
     let sq = 0;
     for (let i = 0; i < t.length; i++) sq += t[i] * t[i];
     const scale = Math.max(0.05, Math.sqrt(sq / Math.max(1, t.length)));
     for (let i = 0; i < t.length; i++) {
-      dir1[off + i] = rng.gaussian() * scale;
+      dir1[off + i] = -g[i];
       dir2[off + i] = rng.gaussian() * scale;
     }
     off += t.length;
   }
 
-  // Gram-Schmidt orthonormalization
+  // Fallback to seeded random direction if initial gradient is degenerate
   let n1 = 0;
   for (let i = 0; i < totalLen; i++) n1 += dir1[i] * dir1[i];
+  if (n1 < 1e-12) {
+    for (let i = 0; i < totalLen; i++) {
+      dir1[i] = rng.gaussian();
+      n1 += dir1[i] * dir1[i];
+    }
+  }
+  // Gram-Schmidt orthonormalization
   n1 = Math.sqrt(Math.max(n1, 1e-12));
   for (let i = 0; i < totalLen; i++) dir1[i] /= n1;
 

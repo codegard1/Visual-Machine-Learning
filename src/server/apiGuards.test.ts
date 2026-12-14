@@ -57,6 +57,35 @@ describe('API strict schema and rate-limit guards', () => {
         config: { algorithmId: 'unknown-algo' },
       }),
     ).toThrow(StorageValidationError);
+
+    // Valid pipeline slot keys accepted
+    const multiLayer = validateCreateRunPayload({
+      name: '3-Layer Run',
+      corpusName: 'cad-manual',
+      vocabSize: 27,
+      config: { algorithmId: 'char-mlp', hiddenLayers: 3, probe: 'pca-svd' },
+    });
+    expect(multiLayer.config.hiddenLayers).toBe(3);
+    expect(multiLayer.config.probe).toBe('pca-svd');
+
+    // Out-of-range hiddenLayers or unsupported probe rejected
+    expect(() =>
+      validateCreateRunPayload({
+        name: 'Bad Layers',
+        corpusName: 'cad-manual',
+        vocabSize: 27,
+        config: { algorithmId: 'char-mlp', hiddenLayers: 99 },
+      }),
+    ).toThrow(StorageValidationError);
+
+    expect(() =>
+      validateCreateRunPayload({
+        name: 'Bad Probe',
+        corpusName: 'cad-manual',
+        vocabSize: 27,
+        config: { algorithmId: 'char-mlp', probe: 'invalid-probe' },
+      }),
+    ).toThrow(StorageValidationError);
   });
 
   it('enforces checkpoint weight byte limits and rejects mismatched runId', () => {
