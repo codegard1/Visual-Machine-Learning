@@ -329,8 +329,10 @@ export class WorkstationController {
         <span>P</span><code data-field="targetP"></code>
       </div>
       <ol class="topk"></ol>
-      <h3>MODEL SAMPLE</h3>
-      <pre class="sample" data-field="sample"></pre>
+      <div data-role="sampleReadout">
+        <h3>MODEL SAMPLE</h3>
+        <pre class="sample" data-field="sample"></pre>
+      </div>
     `;
     const compareRoot = document.createElement('section');
     const scrubberRoot = document.createElement('section');
@@ -759,6 +761,9 @@ export class WorkstationController {
     const isCharMlp = desc.id === 'char-mlp';
     this.inspectRowEl.hidden = !isCharMlp;
     this.embedViewBtn.hidden = !isCharMlp;
+    // The Char-MLP shows its samples on the MODEL // SAMPLE stage fixture instead.
+    const sampleReadout = this.softmaxPanelEl.querySelector<HTMLElement>('[data-role="sampleReadout"]');
+    if (sampleReadout) sampleReadout.hidden = isCharMlp;
     this.manifoldToggleBtn.hidden = !isCharMlp;
     this.setInspectionTarget(null);
     const onStage = isPipelineCore(desc.id);
