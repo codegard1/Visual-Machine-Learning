@@ -19,11 +19,9 @@
   "devDependencies": {
     "@netlify/functions": "^6.1.2",
     "@playwright/test": "^1.65.1",
-    "@types/better-sqlite3": "^9.6.0",
     "@types/netlify-identity-widget": "^1.9.7",
     "@types/node": "^26.6.11",
     "@types/three": "^0.187.0",
-    "better-sqlite3": "^13.2.0",
     "happy-dom": "^21.0.4",
     "tsx": "^4.23.15",
     "typescript": "~7.0.2",
@@ -37,7 +35,6 @@
   },
   "description": "Real-time isometric 3D telemetry dashboard for a tiny character-level language model, in a 1980s CAD workstation aesthetic.",
   "allowScripts": {
-    "better-sqlite3@13.2.0": true,
     "esbuild@0.28.2": true
   }
 }

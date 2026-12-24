@@ -27,6 +27,7 @@
     "src/storage/mongoRepository.ts",
     "src/storage/mongoRepository.test.ts",
     "src/storage/storage.test.ts",
+    "src/hud/persistenceController.test.ts",
     "src/server",
     "netlify"
   ]

@@ -4,6 +4,15 @@
     "lib": ["ES2023", "DOM"],
     "types": ["node"]
   },
-  "include": ["vite.config.ts", "playwright.config.ts", "src/storage", "src/server", "netlify", "scripts", "e2e"],
+  "include": [
+    "vite.config.ts",
+    "playwright.config.ts",
+    "src/storage",
+    "src/hud/persistenceController.test.ts",
+    "src/server",
+    "netlify",
+    "scripts",
+    "e2e"
+  ],
   "exclude": []
 }
