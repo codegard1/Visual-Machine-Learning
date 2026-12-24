@@ -30,7 +30,7 @@ export class ApiClientError extends Error {
 /**
  * Browser-safe HTTP client for the storage API (`/api/*`, backed by either
  * the Vite dev SQLite middleware or Netlify Functions + MongoDB Atlas).
- * Never imports Node, `better-sqlite3`, or `mongodb`.
+ * Never imports Node, `node:sqlite`, or `mongodb`.
  */
 export class StorageApiClient {
   private readonly baseUrl: string;
