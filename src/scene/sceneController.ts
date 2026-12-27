@@ -58,7 +58,8 @@ export class SceneController {
     startY: number;
     moved: boolean;
     id: number;
-    mode: 'rotate' | 'pan';
+    mode: 'rotate' | 'pan' | 'handle';
+    handleId?: string;
   } | null = null;
   private readonly raycaster = new THREE.Raycaster();
   private readonly pointerNdc = new THREE.Vector2();
@@ -134,6 +135,11 @@ export class SceneController {
 
   focusSlotX(x: number, zoom?: number): void {
     this.rig.focusX(x, zoom);
+  }
+
+  /** Smoothly centers the camera target on a 3D world point with optional zoom. */
+  focusPoint(x: number, y: number, z: number, zoom?: number): void {
+    this.rig.focusX(x, zoom, y, z);
   }
 
   /** Frames an X span of the mounted scene (defaults to its full bounds). */
@@ -288,19 +294,47 @@ export class SceneController {
     this.postProcessor?.setSize(w, h, this.renderer.getPixelRatio());
   }
 
-  private pickTargetAtClient(clientX: number, clientY: number): NetworkInspectionTarget | null {
-    if (!this.network) return null;
+  private updateRayFromClient(clientX: number, clientY: number): boolean {
     const rect = this.renderer.domElement.getBoundingClientRect();
-    if (rect.width <= 0 || rect.height <= 0) return null;
+    if (rect.width <= 0 || rect.height <= 0) return false;
     this.pointerNdc.set(
       ((clientX - rect.left) / rect.width) * 2 - 1,
       -((clientY - rect.top) / rect.height) * 2 + 1,
     );
     this.raycaster.setFromCamera(this.pointerNdc, this.rig.camera);
+    return true;
+  }
+
+  private pickTargetAtClient(clientX: number, clientY: number): NetworkInspectionTarget | null {
+    if (!this.network || !this.updateRayFromClient(clientX, clientY)) return null;
     return this.network.pickTarget(this.raycaster.ray);
   }
 
+  private pickHandleAtClient(clientX: number, clientY: number): string | null {
+    if (!this.mounted?.pickHandle || !this.updateRayFromClient(clientX, clientY)) return null;
+    return this.mounted.pickHandle(this.raycaster.ray);
+  }
+
   private readonly onPointerDown = (e: PointerEvent): void => {
+    if (e.button === 0 && !e.shiftKey) {
+      const handleId = this.pickHandleAtClient(e.clientX, e.clientY);
+      if (handleId !== null) {
+        e.preventDefault();
+        this.dragging = {
+          x: e.clientX,
+          y: e.clientY,
+          startX: e.clientX,
+          startY: e.clientY,
+          moved: false,
+          id: e.pointerId,
+          mode: 'handle',
+          handleId,
+        };
+        this.renderer.domElement.setPointerCapture(e.pointerId);
+        this.renderer.domElement.style.cursor = 'grabbing';
+        return;
+      }
+    }
     const mode: 'rotate' | 'pan' =
       e.button === 1 || e.button === 2 || e.shiftKey ? 'pan' : 'rotate';
     if (mode === 'pan') e.preventDefault();
@@ -318,6 +352,16 @@ export class SceneController {
 
   private readonly onPointerMove = (e: PointerEvent): void => {
     if (this.dragging && this.dragging.id === e.pointerId) {
+      if (this.dragging.mode === 'handle' && this.dragging.handleId) {
+        this.dragging.moved = true;
+        this.dragging.x = e.clientX;
+        this.dragging.y = e.clientY;
+        if (this.updateRayFromClient(e.clientX, e.clientY)) {
+          this.mounted?.dragHandle?.(this.dragging.handleId, this.raycaster.ray);
+        }
+        this.renderer.domElement.style.cursor = 'grabbing';
+        return;
+      }
       if (
         !this.dragging.moved &&
         Math.hypot(e.clientX - this.dragging.startX, e.clientY - this.dragging.startY) > 4
@@ -344,6 +388,13 @@ export class SceneController {
       return;
     }
     if (this.dragging) return;
+    const hoveredHandle = this.pickHandleAtClient(e.clientX, e.clientY);
+    this.mounted?.setHoveredHandle?.(hoveredHandle);
+    if (hoveredHandle !== null) {
+      this.network?.setHoveredTarget(null);
+      this.renderer.domElement.style.cursor = 'grab';
+      return;
+    }
     const hit = this.pickTargetAtClient(e.clientX, e.clientY);
     this.network?.setHoveredTarget(hit);
     this.renderer.domElement.style.cursor = hit !== null ? 'pointer' : '';
@@ -351,6 +402,15 @@ export class SceneController {
 
   private readonly onPointerUp = (e: PointerEvent): void => {
     if (!this.dragging || this.dragging.id !== e.pointerId) return;
+    if (this.dragging.mode === 'handle') {
+      const handleId = this.dragging.handleId;
+      this.dragging = null;
+      if (handleId) this.mounted?.endDragHandle?.(handleId);
+      const hoveredHandle = this.pickHandleAtClient(e.clientX, e.clientY);
+      this.mounted?.setHoveredHandle?.(hoveredHandle);
+      this.renderer.domElement.style.cursor = hoveredHandle !== null ? 'grab' : '';
+      return;
+    }
     const wasClick =
       this.dragging.mode === 'rotate' && !this.dragging.moved && e.type === 'pointerup' && e.button === 0;
     this.dragging = null;
@@ -376,6 +436,7 @@ export class SceneController {
   };
 
   private readonly onPointerLeave = (): void => {
+    this.mounted?.setHoveredHandle?.(null);
     this.network?.setHoveredTarget(null);
     this.renderer.domElement.style.cursor = '';
   };

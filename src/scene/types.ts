@@ -70,6 +70,14 @@ export interface VisualizationSceneHandle {
   getFootprint?(): FixtureFootprint;
   /** Optional expansion toggle/multiplier for fixtures that request wider berth along the rail. */
   setExpanded?(expanded: boolean | number): void;
+  /** Optional ray-picking hook for interactive 3D manipulation handles (returns handle ID or null). */
+  pickHandle?(ray: THREE.Ray): string | null;
+  /** Optional hover feedback hook when the pointer moves over/off a 3D handle. */
+  setHoveredHandle?(handleId: string | null): void;
+  /** Optional drag update hook receiving world-space pointer rays while a handle is captured. */
+  dragHandle?(handleId: string, ray: THREE.Ray): void;
+  /** Optional release hook invoked when an active handle drag completes or cancels. */
+  endDragHandle?(handleId: string): void;
   /** Release GPU resources (geometries, materials, textures) and detach `root`; `SceneController` also ensures detachment on unmount. */
   dispose(): void;
 }

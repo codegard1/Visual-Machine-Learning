@@ -1813,3 +1813,370 @@ pre {
   margin-top: 6px;
   font-size: 9px;
 }
+
+/* ==========================================================================
+   Monograph Mode — Chapter 01 (DWG-001 // The Perceptron & The XOR Wall)
+   ========================================================================== */
+
+.chapter-nav {
+  top: 14px;
+  left: 16px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 10px;
+  max-width: calc(100% - 280px);
+}
+
+.chapter-brand {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding-right: 10px;
+  border-right: 1px solid var(--dim);
+}
+
+.chapter-brand .brand-vml {
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  color: var(--phosphor);
+  text-shadow: 0 0 6px rgba(57, 255, 156, 0.35);
+}
+
+.chapter-brand .brand-dwg {
+  font-size: 10px;
+  letter-spacing: 0.1em;
+  color: var(--amber);
+}
+
+.chapter-beats {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.chapter-beats button,
+.chapter-mode-switch button,
+.chapter-card button,
+.chapter-toybar button {
+  font: inherit;
+  font-size: 10px;
+  letter-spacing: 0.09em;
+  color: var(--phosphor);
+  background: transparent;
+  border: 1px solid var(--line);
+  padding: 4px 8px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.chapter-beats button:hover:not(:disabled):not(.active),
+.chapter-mode-switch button:hover:not(:disabled):not(.active),
+.chapter-card button:hover:not(:disabled):not(.active),
+.chapter-toybar button:hover:not(:disabled):not(.active) {
+  background: rgba(57, 255, 156, 0.09);
+}
+
+.chapter-beats button.active,
+.chapter-mode-switch button.active,
+.chapter-toybar button.active {
+  color: var(--bg);
+  background: var(--phosphor);
+  border-color: var(--phosphor);
+}
+
+.chapter-beats button .beat-num {
+  color: var(--amber);
+  margin-right: 5px;
+}
+
+.chapter-beats button.active .beat-num {
+  color: var(--bg);
+  font-weight: 700;
+}
+
+.chapter-mode-switch {
+  top: 14px;
+  right: 16px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px;
+}
+
+.chapter-mode-switch .open-lab-btn,
+.title-block .open-monograph-btn {
+  color: var(--amber);
+  border-color: var(--amber);
+  font-weight: 600;
+}
+
+.chapter-mode-switch .open-lab-btn:hover,
+.title-block .open-monograph-btn:hover {
+  background: rgba(255, 176, 46, 0.14);
+}
+
+.title-block-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.title-block .open-monograph-btn {
+  font: inherit;
+  font-size: 9px;
+  letter-spacing: 0.09em;
+  background: transparent;
+  border: 1px solid var(--amber);
+  padding: 2px 6px;
+  cursor: pointer;
+}
+
+.chapter-card {
+  top: 64px;
+  left: 16px;
+  width: min(332px, calc(100% - 32px));
+  padding: 10px 12px;
+}
+
+.chapter-card-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  border-bottom: 1px dashed var(--dim);
+  padding-bottom: 4px;
+  margin-bottom: 6px;
+}
+
+.chapter-era {
+  font-size: 9.5px;
+  letter-spacing: 0.13em;
+  color: var(--cyan);
+}
+
+.chapter-collapse-btn {
+  padding: 0 6px !important;
+  font-size: 12px !important;
+  line-height: 16px;
+  color: var(--line) !important;
+  border-color: var(--dim) !important;
+}
+
+.chapter-title {
+  margin: 0 0 7px;
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: 0.11em;
+  color: var(--amber);
+}
+
+.chapter-card-body[hidden] {
+  display: none;
+}
+
+.chapter-equation {
+  display: block;
+  margin-bottom: 8px;
+  padding: 5px 7px;
+  font-size: 11px;
+  color: var(--cyan);
+  background: rgba(60, 230, 255, 0.06);
+  border: 1px solid var(--dim);
+  border-left: 2px solid var(--cyan);
+  white-space: nowrap;
+  overflow-x: auto;
+}
+
+.chapter-prose p {
+  margin: 0 0 7px;
+  font-size: 11.5px;
+  line-height: 1.48;
+  color: var(--text);
+}
+
+.chapter-prompt {
+  margin: 8px 0 10px;
+  padding: 6px 8px;
+  font-size: 10.5px;
+  line-height: 1.42;
+  color: var(--amber);
+  background: rgba(255, 176, 46, 0.06);
+  border: 1px dashed rgba(255, 176, 46, 0.45);
+}
+
+.chapter-card-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 6px;
+  border-top: 1px dashed var(--dim);
+}
+
+.chapter-card-footer button:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
+.chapter-card-footer .next-beat-btn.is-ready {
+  color: var(--bg);
+  background: var(--amber);
+  border-color: var(--amber);
+  font-weight: 700;
+}
+
+.chapter-progress {
+  font-size: 10px;
+  letter-spacing: 0.12em;
+  color: var(--line);
+  font-variant-numeric: tabular-nums;
+}
+
+.chapter-toybar {
+  bottom: 16px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: min(640px, calc(100% - 32px));
+  padding: 8px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.toybar-context {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-bottom: 6px;
+  border-bottom: 1px dashed var(--dim);
+}
+
+.toy-grid-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.toy-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+}
+
+.toy-row button {
+  flex: 1 1 auto;
+}
+
+.toy-row .breakthrough-chip {
+  color: var(--amber);
+  border-color: var(--amber);
+  font-weight: 600;
+}
+
+.toy-label {
+  flex: 0 0 68px;
+  font-size: 9.5px;
+  letter-spacing: 0.12em;
+  color: var(--line);
+}
+
+.toy-slider {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.toy-slider input[type='range'] {
+  flex: 1;
+  accent-color: var(--cyan);
+  cursor: pointer;
+}
+
+.toy-slider .fold-end {
+  font-size: 9.5px;
+  letter-spacing: 0.1em;
+  color: var(--cyan);
+}
+
+.toy-slider output {
+  flex: 0 0 3.4em;
+  text-align: right;
+  font-size: 10.5px;
+  color: var(--amber);
+  font-variant-numeric: tabular-nums;
+}
+
+.toybar-main {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.toybar-playback,
+.toybar-views {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.toybar-playback button.primary.active {
+  color: var(--bg);
+  background: var(--amber);
+  border-color: var(--amber);
+}
+
+.toybar-telemetry {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  font-size: 10.5px;
+  letter-spacing: 0.08em;
+  color: var(--line);
+  font-variant-numeric: tabular-nums;
+}
+
+.toybar-telemetry strong {
+  color: var(--amber);
+  font-weight: 600;
+}
+
+.toybar-telemetry strong.is-solved {
+  color: var(--phosphor);
+}
+
+.chapter-keys-banner {
+  bottom: 126px;
+  left: 50%;
+  transform: translateX(-50%);
+  max-width: min(640px, calc(100% - 32px));
+  padding: 5px 10px;
+  font-size: 10px;
+  color: var(--cyan);
+  text-align: center;
+}
+
+.chapter-keys-banner[hidden] {
+  display: none;
+}
+
+@media (max-width: 820px) {
+  .chapter-nav {
+    max-width: calc(100% - 32px);
+  }
+  .chapter-mode-switch {
+    top: auto;
+    bottom: 132px;
+    right: 16px;
+  }
+  .chapter-card {
+    top: 96px;
+    width: min(300px, calc(100% - 32px));
+  }
+}
