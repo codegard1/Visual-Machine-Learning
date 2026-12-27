@@ -1831,7 +1831,8 @@ pre {
 
 .chapter-brand {
   display: flex;
-  align-items: baseline;
+  flex-wrap: wrap;
+  align-items: center;
   gap: 8px;
   padding-right: 10px;
   border-right: 1px solid var(--dim);
@@ -1845,10 +1846,33 @@ pre {
   text-shadow: 0 0 6px rgba(57, 255, 156, 0.35);
 }
 
-.chapter-brand .brand-dwg {
-  font-size: 10px;
-  letter-spacing: 0.1em;
+.chapter-switcher {
+  display: flex;
+  gap: 4px;
+}
+
+.chapter-switcher button {
+  font: inherit;
+  font-size: 9.5px;
+  letter-spacing: 0.09em;
   color: var(--amber);
+  background: transparent;
+  border: 1px solid var(--dim);
+  padding: 3px 7px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.chapter-switcher button:hover:not(.active) {
+  border-color: var(--amber);
+  background: rgba(255, 176, 46, 0.1);
+}
+
+.chapter-switcher button.active {
+  color: var(--bg);
+  background: var(--amber);
+  border-color: var(--amber);
+  font-weight: 700;
 }
 
 .chapter-beats {
@@ -2076,6 +2100,30 @@ pre {
   color: var(--amber);
   border-color: var(--amber);
   font-weight: 600;
+}
+
+.toy-row .racer-amber.active {
+  color: var(--bg);
+  background: var(--amber);
+  border-color: var(--amber);
+}
+
+.toy-row .racer-cyan.active {
+  color: var(--bg);
+  background: var(--cyan);
+  border-color: var(--cyan);
+}
+
+.toy-row .racer-phosphor.active {
+  color: var(--bg);
+  background: var(--phosphor);
+  border-color: var(--phosphor);
+}
+
+.toy-row .racer-magenta.active {
+  color: var(--bg);
+  background: var(--magenta);
+  border-color: var(--magenta);
 }
 
 .toy-label {

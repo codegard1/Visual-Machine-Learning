@@ -133,6 +133,30 @@ describe('ChapterController DOM & Choreography (Chapter 01)', () => {
     collapseBtn.click();
     expect(cardBody.hidden).toBe(false);
 
+    // Seamless cross-chapter flow: clicking NEXT at the end of Chapter 01 advances to Chapter 02!
+    const nextBtn = root.querySelector<HTMLButtonElement>('[data-chapter-action="next-beat"]')!;
+    expect(nextBtn.textContent).toContain('CH.02');
+    nextBtn.click();
+    expect(handle.chapterId).toBe('02');
+    expect(handle.activeBeatId).toBe('01-staircase');
+    expect(handle.landscape).toBe('step-staircase');
+
+    // Melt staircase into smooth bowl in Chapter 02 Beat 01
+    root.querySelector<HTMLButtonElement>('button[data-ch-landscape="smooth-bowl"]')?.click();
+    expect(handle.landscape).toBe('smooth-bowl');
+    handle.stepOnce();
+    expect(handle.step).toBe(1);
+
+    // Jump to Beat 04 Optimizer Race and switch terrain to Saddle Ridge
+    root.querySelector<HTMLButtonElement>('button[data-beat-tab="04-optimizers"]')?.click();
+    expect(handle.activeBeatId).toBe('04-optimizers');
+    root.querySelector<HTMLButtonElement>('button[data-ch-landscape="saddle"]')?.click();
+    expect(handle.landscape).toBe('saddle');
+
+    // Switch back to Chapter 01 via top-bar chapter tab
+    root.querySelector<HTMLButtonElement>('button[data-chapter-tab="01"]')?.click();
+    expect(handle.chapterId).toBe('01');
+
     // Trigger CAD LAB switch
     root.querySelector<HTMLButtonElement>('[data-chapter-action="open-lab"]')?.click();
     expect(labOpened).toBe(1);

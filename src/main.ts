@@ -3,15 +3,17 @@
  * - `?bench=<id>` boots the Isolated Visualization Workbench.
  * - `?lab=1` (or deep links carrying `?algo=`, `?stage=`, `?paused=`, `?step=` without `?chapter=`)
  *   boots the full multi-algorithm CAD Lab (`WorkstationController`).
- * - Bare `/` or `?chapter=01` boots guided Monograph Mode (`ChapterController`),
- *   with seamless in-place switching to and from the full CAD Lab.
+ * - Bare `/` or `?chapter=01|02` boots guided Monograph Mode (`ChapterController`),
+ *   with seamless in-place switching between chapters and the full CAD Lab.
  */
 import './style.css';
 import {
-  CHAPTER_01_BEATS,
+  beatsForChapter,
   ChapterController,
+  inferChapterFromBeat,
   type ChapterBeatId,
   type ChapterHandle,
+  type ChapterId,
 } from './chapters';
 import type { ViewPreset } from './scene';
 import { WorkstationController, type WorkstationHandle } from './workstation';
@@ -53,6 +55,7 @@ if (benchId) {
   }
 } else {
   let activeDispose: (() => void) | null = null;
+  let lastChapterId: ChapterId = '01';
 
   const teardownActive = (): void => {
     delete window.__VML_WORKSTATION__;
@@ -64,7 +67,14 @@ if (benchId) {
     }
   };
 
+  const syncChapterUrl = (chapterId: ChapterId): void => {
+    lastChapterId = chapterId;
+    const suffix = chapterId === '01' ? '' : `?chapter=${chapterId}`;
+    window.history.replaceState(null, '', `${window.location.pathname}${suffix}`);
+  };
+
   const mountChapterMode = (opts: {
+    readonly chapterId?: ChapterId;
     readonly beatId?: ChapterBeatId;
     readonly step?: number;
     readonly paused?: boolean;
@@ -72,16 +82,20 @@ if (benchId) {
     readonly updateUrl?: boolean;
   } = {}): void => {
     teardownActive();
+    const targetChapter = opts.chapterId ?? inferChapterFromBeat(opts.beatId) ?? lastChapterId;
+    lastChapterId = targetChapter;
     if (opts.updateUrl) {
-      window.history.replaceState(null, '', window.location.pathname);
+      syncChapterUrl(targetChapter);
     }
     const chapter = new ChapterController({
       root: appRoot,
+      initialChapterId: targetChapter,
       initialBeatId: opts.beatId,
       initialStep: opts.step,
       initialPaused: opts.paused,
       initialView: opts.view,
       onOpenLab: () => mountLabMode({ updateUrl: true }),
+      onChapterChange: (nextChapter) => syncChapterUrl(nextChapter),
     });
     window.__VML_CHAPTER__ = chapter.createHandle();
     activeDispose = () => chapter.dispose();
@@ -106,7 +120,7 @@ if (benchId) {
       initialPaused: opts.paused,
       initialView: opts.view,
       initialStage: opts.stage,
-      onOpenMonograph: () => mountChapterMode({ updateUrl: true }),
+      onOpenMonograph: () => mountChapterMode({ chapterId: lastChapterId, updateUrl: true }),
     });
     window.__VML_WORKSTATION__ = workstation.createHandle();
     activeDispose = () => workstation.dispose();
@@ -115,7 +129,8 @@ if (benchId) {
   const stepParam = searchParams.get('step');
   const pausedParam = searchParams.get('paused');
   const viewParam = searchParams.get('view') as ViewPreset | null;
-  const beatParam = parseBeatParam(searchParams.get('beat'));
+  const chapterParam = parseChapterParam(searchParams.get('chapter'));
+  const beatParam = parseBeatParam(searchParams.get('beat'), chapterParam);
   const explicitChapter = searchParams.has('chapter') || beatParam !== undefined;
   const explicitLab =
     !explicitChapter &&
@@ -135,6 +150,7 @@ if (benchId) {
     });
   } else {
     mountChapterMode({
+      chapterId: chapterParam,
       beatId: beatParam,
       step: stepParam !== null ? Number(stepParam) : undefined,
       paused: pausedParam === '1' || pausedParam === 'true',
@@ -149,9 +165,20 @@ if (benchId) {
   }
 }
 
-function parseBeatParam(raw: string | null): ChapterBeatId | undefined {
+function parseChapterParam(raw: string | null): ChapterId | undefined {
   if (!raw) return undefined;
-  const match = CHAPTER_01_BEATS.find((b) => b.id === raw || b.code === raw);
+  const clean = raw.trim().toLowerCase();
+  if (clean === '2' || clean === '02' || clean === 'ch02' || clean === 'dwg-002') return '02';
+  if (clean === '1' || clean === '01' || clean === 'ch01' || clean === 'dwg-001') return '01';
+  return undefined;
+}
+
+function parseBeatParam(raw: string | null, chapterId?: ChapterId): ChapterBeatId | undefined {
+  if (!raw) return undefined;
+  const candidates = chapterId
+    ? beatsForChapter(chapterId)
+    : [...beatsForChapter('01'), ...beatsForChapter('02')];
+  const match = candidates.find((b) => b.id === raw || b.code === raw);
   return match?.id;
 }
 

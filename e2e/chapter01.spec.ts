@@ -136,6 +136,20 @@ test.describe('Chapter 01 Monograph Mode (Perceptron -> XOR -> 3D Space Fold)', 
     expect(afterStats.geometries).toBeLessThanOrEqual(baselineStats.geometries + 2);
     expect(afterStats.textures).toBeLessThanOrEqual(baselineStats.textures + 2);
 
+    // Advance into Chapter 02 via top-bar switcher and verify staircase -> smooth bowl
+    await page.locator('button[data-chapter-tab="02"]').click();
+    await waitTwoFrames(page);
+    expect(await page.evaluate(() => window.__VML_CHAPTER__!.chapterId)).toBe('02');
+    expect(await page.evaluate(() => window.__VML_CHAPTER__!.activeBeatId)).toBe('01-staircase');
+    await page.locator('button[data-ch-landscape="smooth-bowl"]').click();
+    await page.evaluate(() => {
+      const ch = window.__VML_CHAPTER__!;
+      ch.setRunning(false);
+      for (let i = 0; i < 30; i++) ch.stepOnce();
+    });
+    await waitTwoFrames(page);
+    expect(await page.evaluate(() => window.__VML_CHAPTER__!.loss)).toBeLessThan(0.05);
+
     // Switch live into CAD Lab and back to Monograph Mode
     await page.locator('button[data-chapter-action="open-lab"]').click();
     await page.waitForFunction(() => window.__VML_WORKSTATION__ !== undefined, null, {

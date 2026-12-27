@@ -293,7 +293,7 @@ export class WorkstationController {
         <div class="title">VML<span class="sep">//</span>CAD-1</div>
         ${
           this.onOpenMonograph
-            ? '<button type="button" class="open-monograph-btn" data-action="open-monograph" title="Return to guided Monograph (Chapter 01)">◂ CH.01</button>'
+            ? '<button type="button" class="open-monograph-btn" data-action="open-monograph" title="Return to guided Monograph Mode">◂ MONOGRAPH</button>'
             : ''
         }
       </div>

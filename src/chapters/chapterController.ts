@@ -10,16 +10,27 @@ import {
   type SpaceFoldPayload,
 } from './ch01PerceptronXor/perceptronFoldEngine';
 import { SpaceFoldView } from './ch01PerceptronXor/spaceFoldView';
-import type {
-  Chapter01Dataset,
-  ChapterBeatId,
-  ChapterBeatSpec,
-  ChapterHandle,
-  FoldActivation,
-  HiddenUnitCount,
+import {
+  LossLandscapeEngine,
+  type LossLandscapePayload,
+} from './ch02LossLandscapes/lossLandscapeEngine';
+import { LossLandscapeView } from './ch02LossLandscapes/lossLandscapeView';
+import {
+  MONOGRAPH_CHAPTERS,
+  type Chapter01BeatId,
+  type Chapter01Dataset,
+  type Chapter02BeatId,
+  type ChapterBeatId,
+  type ChapterBeatSpec,
+  type ChapterHandle,
+  type ChapterId,
+  type FoldActivation,
+  type HiddenUnitCount,
+  type LandscapeKind,
+  type OptimizerRacerId,
 } from './types';
 
-export const CHAPTER_01_BEATS: readonly ChapterBeatSpec[] = [
+export const CHAPTER_01_BEATS: readonly ChapterBeatSpec<Chapter01BeatId>[] = [
   {
     id: '01-linear',
     code: '01',
@@ -77,14 +88,79 @@ export const CHAPTER_01_BEATS: readonly ChapterBeatSpec[] = [
       'Scale up to 9 and 81 units (3¹ → 3² → 9²): 81 straight piecewise-linear creases coalesce into a smooth 3D dome—demonstrating universal approximation in space.',
     ],
     prompt:
-      'SWITCH DATA to RINGS, toggle RELU (ORIGAMI), and step through UNITS: 3 → 9 → 81 while orbiting between ISO, TOP, and SIDE views.',
+      'SWITCH DATA to RINGS, toggle RELU (ORIGAMI), and step through UNITS: 3 → 9 → 81—then continue to Chapter 02 to see how weights actually navigate 3D loss mountains.',
+    defaultView: 'iso',
+  },
+];
+
+export const CHAPTER_02_BEATS: readonly ChapterBeatSpec<Chapter02BeatId>[] = [
+  {
+    id: '01-staircase',
+    code: '01',
+    shortLabel: 'STEP CLIFF',
+    era: '1960 · PERCEPTRON vs ADALINE',
+    title: 'WHY STEP FUNCTIONS BLIND CALCULUS',
+    equation: 'L₀/₁(w) = ∑ [ŷᵢ ≠ yᵢ]  (∇L = 0)   →   L_MSE(w) = ½∑(w₁xᵢ + w₂ − yᵢ)²',
+    narrative: [
+      'In Chapter 01, backpropagation folded space automatically—but how do weights know which way to turn? On the left, horizontal axes are WEIGHTS (w₁, w₂) and height is error L(w); on the right is the live model line ŷ = w₁·x + w₂.',
+      'Counting discrete threshold mistakes creates flat terraces with vertical cliffs. On any flat terrace, the slope ∇L is zero everywhere—leaving calculus completely blind.',
+    ],
+    prompt:
+      'DRAG ◆ DRAG (w₁,w₂) across the staircase terraces and watch the coupled Data Fit line move on the right. Press STEP (stuck at ∇L = 0!), then click SMOOTH MSE BOWL to melt the cliffs into a continuous slope.',
+    defaultView: 'iso',
+  },
+  {
+    id: '02-bowl',
+    code: '02',
+    shortLabel: 'STEP SIZE',
+    era: 'COUPLED SPACES · LEARNING RATE η',
+    title: 'RIDING THE GRADIENT & OVERSHOOT',
+    equation: 'w ← w − η · ∇L(w)',
+    narrative: [
+      'Widrow & Hoff’s 1960 ADALINE measured continuous error before thresholding, turning flat terraces into a smooth paraboloid where −∇L points downhill everywhere.',
+      'Yet the gradient only gives direction, not distance: too small a learning rate η crawls; too large leaps clear across the valley onto a higher opposite wall and explodes.',
+    ],
+    prompt:
+      'DRAG ◆ DRAG (w₁,w₂) anywhere up the 3D bowl rim, then test CREEP (0.08), IDEAL (0.32), ZIG-ZAG (0.94), and EXPLODE (1.12) while watching the coupled data residuals.',
+    defaultView: 'iso',
+  },
+  {
+    id: '03-ravine',
+    code: '03',
+    shortLabel: 'THE RAVINE',
+    era: 'ILL-CONDITIONED CURVATURE',
+    title: 'TRAPPED IN A NARROW CANYON',
+    equation: 'κ = λ_max / λ_min > 100 : 1   (−∇L ⊥ contours)',
+    narrative: [
+      'Real networks rarely see round bowls. When one weight direction is 100× steeper than another, the bowl stretches into a narrow canyon.',
+      'Because gradients always point perpendicular to contour lines, −∇L points almost straight across the narrow walls instead of down the canyon floor—forcing SGD to ricochet side-to-side.',
+    ],
+    prompt:
+      'SCRUB RELIEF to 2D (or switch to TOP view) to see −∇L pointing perpendicular to the contour ovals, then lift back to 3D and advance to Beat 04 to unleash Momentum and Adam.',
+    defaultView: 'iso',
+  },
+  {
+    id: '04-optimizers',
+    code: '04',
+    shortLabel: 'OPTIMIZER RACE',
+    era: '1964–2014 · POLYAK TO ADAM',
+    title: 'MOMENTUM, SADDLES & ADAPTIVE STEPS',
+    equation: 'v ← β·v − η·∇L  (Momentum)   ·   m̂ / (√v̂ + ε)  (Adam)',
+    narrative: [
+      'Polyak’s 1964 Momentum gives the weight ball inertia: opposing wall bounces cancel out while downhill canyon velocity compounds.',
+      'RMSProp (2012) and Adam (2014) go further, dividing each axis by its running gradient scale—damping steep canyon walls and amplifying whisper-small slopes to rocket off flat saddle ridges where SGD stalls.',
+    ],
+    prompt:
+      'DRAG ◆ DROP START anywhere across the 3D mountain to drop all 4 racers! Switch TERRAIN to SADDLE RIDGE (watch SGD stall while RMSProp/Adam escape) or DUAL BASINS (cross the watershed divide).',
     defaultView: 'iso',
   },
 ];
 
 const PERCEPTRON_STEP_INTERVAL_SEC = 0.38;
 const MLP_STEP_INTERVAL_SEC = 0.08;
+const LANDSCAPE_STEP_INTERVAL_SEC = 0.11;
 const FOLD_REVEAL_RATE_PER_SEC = 0.95;
+const ALL_RACERS: readonly OptimizerRacerId[] = ['sgd', 'momentum', 'rmsprop', 'adam'];
 
 /** Minimal scene host seam so `ChapterController` can be tested deterministically in headless DOM suites. */
 export interface ChapterSceneHost {
@@ -100,35 +176,44 @@ export interface ChapterSceneHost {
 
 export interface ChapterControllerOptions {
   readonly root: HTMLElement;
+  readonly initialChapterId?: ChapterId;
   readonly initialBeatId?: ChapterBeatId;
   readonly initialStep?: number;
   readonly initialPaused?: boolean;
   readonly initialView?: ViewPreset;
   readonly seed?: number;
   readonly onOpenLab?: () => void;
+  readonly onChapterChange?: (chapterId: ChapterId) => void;
   readonly createSceneController?: (container: HTMLElement) => ChapterSceneHost;
 }
 
 /**
- * Minimalist guided Monograph composition root for Chapter 01
- * (`DWG-001 // THE PERCEPTRON & THE XOR WALL`).
+ * Multi-chapter guided Monograph composition root (`DWG-001` & `DWG-002`).
  */
 export class ChapterController {
   private readonly root: HTMLElement;
   private readonly baseSeed: number;
   private readonly onOpenLabCallback: (() => void) | null;
+  private readonly onChapterChangeCallback: ((chapterId: ChapterId) => void) | null;
 
   private readonly viewportEl: HTMLElement;
   private readonly hudEl: HTMLElement;
   private readonly topNavEl: HTMLElement;
+  private readonly chapterTabsEl: HTMLElement;
+  private readonly beatTabsEl: HTMLElement;
   private readonly topSwitchEl: HTMLElement;
   private readonly cardEl: HTMLElement;
   private readonly toybarEl: HTMLElement;
   private readonly keysBannerEl: HTMLElement;
 
   private readonly scene: ChapterSceneHost;
-  private readonly foldView: SpaceFoldView;
-  private readonly engine: PerceptronFoldEngine;
+
+  // Chapter 01 & Chapter 02 engines + active 3D scene
+  private activeChapterId: ChapterId;
+  private readonly ch01Engine: PerceptronFoldEngine;
+  private readonly ch02Engine: LossLandscapeEngine;
+  private foldView: SpaceFoldView | null = null;
+  private lossView: LossLandscapeView | null = null;
 
   private activeBeat: ChapterBeatSpec;
   private activeView: ViewPreset;
@@ -141,13 +226,14 @@ export class ChapterController {
   private stepAccumulatorSec = 0;
   private foldRevealActive = false;
   private manualFoldValue = 1;
-  private latestSnapshot: SpaceFoldPayload;
+  private latestCh01Snapshot: SpaceFoldPayload;
+  private latestCh02Snapshot: LossLandscapePayload;
 
   private rafId: number | null = null;
   private lastFrameMs = 0;
   private disposed = false;
 
-  // Cached DOM nodes inside narrative card & toybar
+  // Cached DOM nodes
   private readonly eraEl: HTMLElement;
   private readonly titleEl: HTMLElement;
   private readonly equationEl: HTMLElement;
@@ -161,6 +247,7 @@ export class ChapterController {
 
   private readonly playBtn: HTMLButtonElement;
   private readonly stepOutEl: HTMLElement;
+  private readonly metricLabelEl: HTMLElement;
   private readonly accOutEl: HTMLElement;
   private readonly contextControlsEl: HTMLElement;
   private readonly viewsRowEl: HTMLElement;
@@ -169,9 +256,13 @@ export class ChapterController {
     this.root = options.root;
     this.baseSeed = options.seed ?? 1958;
     this.onOpenLabCallback = options.onOpenLab ?? null;
+    this.onChapterChangeCallback = options.onChapterChange ?? null;
 
+    const inferredChapter = inferChapterFromBeat(options.initialBeatId) ?? options.initialChapterId ?? '01';
+    this.activeChapterId = inferredChapter;
+    const beats = beatsForChapter(this.activeChapterId);
     const initialBeat =
-      CHAPTER_01_BEATS.find((b) => b.id === options.initialBeatId) ?? CHAPTER_01_BEATS[0];
+      beats.find((b) => b.id === options.initialBeatId) ?? beats[0];
     this.activeBeat = initialBeat;
     this.activeView = options.initialView ?? initialBeat.defaultView;
 
@@ -180,22 +271,20 @@ export class ChapterController {
     this.hudEl = document.createElement('div');
     this.hudEl.className = 'hud chapter-hud';
 
-    // 1. Top-left chapter beat tabs
+    // 1. Top-left Monograph chapter switcher + beat tabs
     this.topNavEl = document.createElement('header');
     this.topNavEl.className = 'panel chapter-nav';
     this.topNavEl.innerHTML = /* html */ `
       <div class="chapter-brand">
         <span class="brand-vml">VML<span class="sep">//</span>MONOGRAPH</span>
-        <span class="brand-dwg">DWG-001</span>
+        <div class="chapter-switcher" data-ch-field="chapterTabs" role="tablist" aria-label="Chapters">
+          ${MONOGRAPH_CHAPTERS.map(
+            (ch) =>
+              `<button type="button" data-chapter-tab="${ch.id}" title="${ch.dwg} — ${ch.fullTitle}">${ch.shortTitle}</button>`,
+          ).join('')}
+        </div>
       </div>
-      <nav class="chapter-beats" aria-label="Chapter 01 Beats">
-        ${CHAPTER_01_BEATS.map(
-          (b) =>
-            `<button type="button" data-beat-tab="${b.id}" title="${b.title}">
-              <span class="beat-num">${b.code}</span>${b.shortLabel}
-            </button>`,
-        ).join('')}
-      </nav>
+      <nav class="chapter-beats" data-ch-field="beatTabs" aria-label="Chapter Beats"></nav>
     `;
 
     // 2. Top-right mode switch to full CAD Lab + Keys legend toggle
@@ -243,7 +332,7 @@ export class ChapterController {
         </div>
         <div class="toybar-telemetry">
           <span>STEP <strong data-ch-field="stepOut">000</strong></span>
-          <span>ACC <strong data-ch-field="accOut">0%</strong></span>
+          <span><span data-ch-field="metricLabel">ACC</span> <strong data-ch-field="accOut">0%</strong></span>
         </div>
         <div class="toybar-views" data-ch-field="viewsRow"></div>
       </div>
@@ -253,7 +342,7 @@ export class ChapterController {
     this.keysBannerEl.className = 'panel chapter-keys-banner';
     this.keysBannerEl.hidden = true;
     this.keysBannerEl.textContent =
-      'SPACE run/halt · . step · R reset · [ / ] prev/next beat · 1-4 camera view · O auto-orbit · B bloom · drag canvas to orbit 3D · shift/right-drag to pan · wheel zoom';
+      'SPACE run/halt · . step · R reset · [ / ] prev/next beat · 1-4 camera view · O auto-orbit · B bloom · drag handles or orbit 3D canvas · shift/right-drag to pan · wheel zoom';
 
     this.hudEl.append(
       this.topNavEl,
@@ -264,6 +353,8 @@ export class ChapterController {
     );
     this.root.replaceChildren(this.viewportEl, this.hudEl);
 
+    this.chapterTabsEl = this.query(this.topNavEl, '[data-ch-field="chapterTabs"]');
+    this.beatTabsEl = this.query(this.topNavEl, '[data-ch-field="beatTabs"]');
     this.eraEl = this.query(this.cardEl, '[data-ch-field="era"]');
     this.titleEl = this.query(this.cardEl, '[data-ch-field="title"]');
     this.equationEl = this.query(this.cardEl, '[data-ch-field="equation"]');
@@ -277,6 +368,7 @@ export class ChapterController {
 
     this.playBtn = this.query(this.toybarEl, '[data-chapter-action="play"]');
     this.stepOutEl = this.query(this.toybarEl, '[data-ch-field="stepOut"]');
+    this.metricLabelEl = this.query(this.toybarEl, '[data-ch-field="metricLabel"]');
     this.accOutEl = this.query(this.toybarEl, '[data-ch-field="accOut"]');
     this.contextControlsEl = this.query(this.toybarEl, '[data-ch-field="contextControls"]');
     this.viewsRowEl = this.query(this.toybarEl, '[data-ch-field="viewsRow"]');
@@ -284,23 +376,18 @@ export class ChapterController {
     this.scene = options.createSceneController
       ? options.createSceneController(this.viewportEl)
       : new SceneController(this.viewportEl);
-    this.foldView = new SpaceFoldView({
-      onLinearWeightsDrag: (w1, w2, bias) => {
-        this.running = false;
-        this.engine.setLinearWeights(w1, w2, bias);
-        this.publishSnapshot();
-        this.syncPlaybackHud();
-      },
-    });
-    this.scene.mountScene(this.foldView);
 
-    this.engine = new PerceptronFoldEngine({ seed: this.baseSeed });
-    this.latestSnapshot = this.engine.snapshot();
+    this.ch01Engine = new PerceptronFoldEngine({ seed: this.baseSeed });
+    this.ch02Engine = new LossLandscapeEngine();
+    this.latestCh01Snapshot = this.ch01Engine.snapshot();
+    this.latestCh02Snapshot = this.ch02Engine.snapshot();
 
     this.hudEl.addEventListener('click', this.onHudClick);
     this.hudEl.addEventListener('input', this.onHudInput);
     window.addEventListener('keydown', this.onKeyDown);
 
+    this.mountChapterScene(this.activeChapterId);
+    this.renderBeatTabStrip();
     this.applyBeatSetup(this.activeBeat, {
       immediate: Boolean(options.initialPaused),
       preserveView: options.initialView !== undefined,
@@ -308,7 +395,7 @@ export class ChapterController {
 
     const initialStep = Math.max(0, Math.trunc(options.initialStep ?? 0));
     for (let i = 0; i < initialStep; i++) {
-      this.engine.trainStep();
+      this.stepActiveEngine();
     }
     if (initialStep > 0) {
       this.publishSnapshot();
@@ -317,10 +404,15 @@ export class ChapterController {
     if (options.initialPaused) {
       this.running = false;
       this.foldRevealActive = false;
-      const targetMorph =
-        this.activeBeat.id === '03-fold' || this.activeBeat.id === '04-toy' ? 1 : 0;
-      this.manualFoldValue = targetMorph;
-      this.foldView.setFoldMorph(targetMorph, true);
+      if (this.activeChapterId === '01') {
+        const targetMorph =
+          this.activeBeat.id === '03-fold' || this.activeBeat.id === '04-toy' ? 1 : 0;
+        this.manualFoldValue = targetMorph;
+        this.foldView?.setFoldMorph(targetMorph, true);
+      } else {
+        this.manualFoldValue = 1;
+        this.lossView?.setReliefMorph(1, true);
+      }
     }
 
     this.syncPlaybackHud();
@@ -335,32 +427,46 @@ export class ChapterController {
     const self = this;
     return {
       get chapterId() {
-        return 'ch01-perceptron-xor';
+        return self.activeChapterId;
       },
       get activeBeatId() {
         return self.activeBeat.id;
       },
       get step() {
-        return self.engine.step;
+        return self.activeChapterId === '01' ? self.ch01Engine.step : self.ch02Engine.step;
       },
       get accuracy() {
-        return self.latestSnapshot.accuracy;
+        return self.activeChapterId === '01' ? self.latestCh01Snapshot.accuracy : 0;
       },
       get errorCount() {
-        return self.latestSnapshot.errorCount;
+        return self.activeChapterId === '01' ? self.latestCh01Snapshot.errorCount : 0;
+      },
+      get loss() {
+        return self.activeChapterId === '01'
+          ? self.latestCh01Snapshot.loss
+          : self.latestCh02Snapshot.primaryLoss;
       },
       get foldMorph() {
-        return self.foldView.getFoldMorph();
+        return self.activeChapterId === '01'
+          ? (self.foldView?.getFoldMorph() ?? 0)
+          : (self.lossView?.getReliefMorph() ?? 1);
       },
       get hiddenUnits() {
-        return self.engine.hiddenUnits;
+        return self.ch01Engine.hiddenUnits;
       },
       get activation() {
-        return self.engine.activation;
+        return self.ch01Engine.activation;
       },
       get dataset() {
-        return self.engine.dataset;
+        return self.ch01Engine.dataset;
       },
+      get landscape() {
+        return self.ch02Engine.landscape;
+      },
+      get learningRate() {
+        return self.ch02Engine.learningRate;
+      },
+      selectChapter: (chapterId) => this.selectChapter(chapterId),
       selectBeat: (beatId) => this.selectBeat(beatId),
       setRunning: (running) => this.setRunning(running),
       stepOnce: () => this.stepOnce(),
@@ -371,30 +477,73 @@ export class ChapterController {
       setHiddenUnits: (units) => this.setHiddenUnits(units),
       setDataset: (ds) => this.setDataset(ds),
       setLinearWeights: (w1, w2, bias) => {
+        if (this.activeChapterId !== '01') return;
         this.running = false;
-        this.engine.setLinearWeights(w1, w2, bias);
+        this.ch01Engine.setLinearWeights(w1, w2, bias);
         this.publishSnapshot();
         this.syncPlaybackHud();
         this.scene.update(0.25);
         this.scene.render();
       },
+      setStartWeights: (w1, w2) => {
+        if (this.activeChapterId !== '02') return;
+        this.running = false;
+        this.ch02Engine.setStartWeights(w1, w2);
+        this.publishSnapshot();
+        this.syncPlaybackHud();
+        this.scene.update(0.25);
+        this.scene.render();
+      },
+      setLandscape: (kind) => this.setLandscape(kind),
+      setLearningRate: (lr) => this.setLearningRate(lr),
       openLab: () => this.onOpenLabCallback?.(),
       getStats: () => this.scene.getStats(),
     };
   }
 
+  selectChapter(chapterId: ChapterId, initialBeatId?: ChapterBeatId): void {
+    const beats = beatsForChapter(chapterId);
+    const targetBeat = beats.find((b) => b.id === initialBeatId) ?? beats[0];
+    if (chapterId !== this.activeChapterId) {
+      this.activeChapterId = chapterId;
+      this.mountChapterScene(chapterId);
+      this.renderBeatTabStrip();
+      this.onChapterChangeCallback?.(chapterId);
+    }
+    this.activeBeat = targetBeat;
+    this.applyBeatSetup(targetBeat, { immediate: false, preserveView: false });
+  }
+
   selectBeat(beatId: ChapterBeatId): void {
-    const next = CHAPTER_01_BEATS.find((b) => b.id === beatId);
+    const ownerChapter = inferChapterFromBeat(beatId);
+    if (ownerChapter && ownerChapter !== this.activeChapterId) {
+      this.selectChapter(ownerChapter, beatId);
+      return;
+    }
+    const beats = beatsForChapter(this.activeChapterId);
+    const next = beats.find((b) => b.id === beatId);
     if (!next) return;
     this.activeBeat = next;
     this.applyBeatSetup(next, { immediate: false, preserveView: false });
   }
 
   setRunning(running: boolean): void {
-    if (running && this.latestSnapshot.converged && this.engine.mode === 'mlp-fold') {
-      // Restart from step 0 if user clicks RUN after MLP has already converged
-      this.engine.reset();
-      this.publishSnapshot();
+    if (running) {
+      if (
+        this.activeChapterId === '01' &&
+        this.latestCh01Snapshot.converged &&
+        this.ch01Engine.mode === 'mlp-fold'
+      ) {
+        this.ch01Engine.reset();
+        this.publishSnapshot();
+      } else if (
+        this.activeChapterId === '02' &&
+        (this.latestCh02Snapshot.converged ||
+          this.latestCh02Snapshot.racers.every((r) => r.diverged))
+      ) {
+        this.ch02Engine.reset();
+        this.publishSnapshot();
+      }
     }
     this.running = running;
     this.stepAccumulatorSec = 0;
@@ -404,7 +553,7 @@ export class ChapterController {
   stepOnce(): void {
     this.running = false;
     this.stepAccumulatorSec = 0;
-    this.engine.trainStep();
+    this.stepActiveEngine();
     this.publishSnapshot();
     this.syncPlaybackHud();
     this.scene.update(0.25);
@@ -413,13 +562,15 @@ export class ChapterController {
 
   reset(): void {
     this.stepAccumulatorSec = 0;
-    this.engine.reset();
-    this.publishSnapshot();
-    if (this.activeBeat.id === '03-fold' || this.activeBeat.id === '04-toy') {
-      this.running = true;
+    if (this.activeChapterId === '01') {
+      this.ch01Engine.reset();
+      this.running =
+        this.activeBeat.id === '03-fold' || this.activeBeat.id === '04-toy';
     } else {
-      this.running = false;
+      this.ch02Engine.reset();
+      this.running = this.ch02Engine.landscape !== 'step-staircase';
     }
+    this.publishSnapshot();
     this.syncPlaybackHud();
     this.scene.update(0.25);
     this.scene.render();
@@ -428,12 +579,7 @@ export class ChapterController {
   setView(preset: ViewPreset): void {
     this.activeView = preset;
     this.scene.setView(preset);
-    if (preset === 'top') {
-      this.scene.focusPoint(0, 0.1, 0, 1.08);
-    } else {
-      const yFocus = this.foldView.getFoldMorph() > 0.25 ? 1.65 : 0.4;
-      this.scene.focusPoint(0, yFocus, 0, 1.05);
-    }
+    this.frameActiveChapterView(preset);
     this.syncViewButtons();
   }
 
@@ -441,7 +587,11 @@ export class ChapterController {
     const clamped = Math.max(0, Math.min(1, value));
     this.foldRevealActive = false;
     this.manualFoldValue = clamped;
-    this.foldView.setFoldMorph(clamped, immediate);
+    if (this.activeChapterId === '01') {
+      this.foldView?.setFoldMorph(clamped, immediate);
+    } else {
+      this.lossView?.setReliefMorph(clamped, immediate);
+    }
     const slider = this.contextControlsEl.querySelector<HTMLInputElement>(
       'input[data-ch-input="foldMorph"]',
     );
@@ -461,7 +611,8 @@ export class ChapterController {
   }
 
   setActivation(activation: FoldActivation): void {
-    this.engine.configure({ mode: 'mlp-fold', activation });
+    if (this.activeChapterId !== '01') return;
+    this.ch01Engine.configure({ mode: 'mlp-fold', activation });
     this.publishSnapshot();
     this.running = true;
     this.renderContextControls();
@@ -469,7 +620,8 @@ export class ChapterController {
   }
 
   setHiddenUnits(units: HiddenUnitCount): void {
-    this.engine.configure({ mode: 'mlp-fold', hiddenUnits: units });
+    if (this.activeChapterId !== '01') return;
+    this.ch01Engine.configure({ mode: 'mlp-fold', hiddenUnits: units });
     this.publishSnapshot();
     this.running = true;
     this.renderContextControls();
@@ -477,9 +629,49 @@ export class ChapterController {
   }
 
   setDataset(dataset: Chapter01Dataset): void {
-    this.engine.configure({ dataset });
+    if (this.activeChapterId !== '01') return;
+    this.ch01Engine.configure({ dataset });
     this.publishSnapshot();
-    this.running = this.engine.mode === 'mlp-fold';
+    this.running = this.ch01Engine.mode === 'mlp-fold';
+    this.renderContextControls();
+    this.syncPlaybackHud();
+  }
+
+  setLandscape(kind: LandscapeKind): void {
+    if (this.activeChapterId !== '02') return;
+    const preserveStart =
+      this.activeBeat.id === '01-staircase' &&
+      (kind === 'step-staircase' || kind === 'smooth-bowl');
+    this.ch02Engine.configure({ landscape: kind, preserveStart });
+    this.publishSnapshot();
+    this.running = kind !== 'step-staircase';
+    this.renderContextControls();
+    this.syncPlaybackHud();
+  }
+
+  setLearningRate(lr: number): void {
+    if (this.activeChapterId !== '02') return;
+    this.ch02Engine.setLearningRate(lr);
+    this.ch02Engine.reset();
+    this.publishSnapshot();
+    this.running = this.ch02Engine.landscape !== 'step-staircase';
+    this.renderContextControls();
+    this.syncPlaybackHud();
+  }
+
+  toggleRacer(racerId: OptimizerRacerId): void {
+    if (this.activeChapterId !== '02') return;
+    const cur = new Set(this.ch02Engine.activeRacers);
+    if (cur.has(racerId)) {
+      if (cur.size <= 1) return; // keep at least 1 active racer
+      cur.delete(racerId);
+    } else {
+      cur.add(racerId);
+    }
+    const ordered = ALL_RACERS.filter((id) => cur.has(id));
+    this.ch02Engine.setActiveRacers(ordered);
+    this.publishSnapshot();
+    this.running = true;
     this.renderContextControls();
     this.syncPlaybackHud();
   }
@@ -495,7 +687,78 @@ export class ChapterController {
     this.hudEl.removeEventListener('input', this.onHudInput);
     window.removeEventListener('keydown', this.onKeyDown);
     this.scene.dispose();
+    this.foldView = null;
+    this.lossView = null;
     this.root.replaceChildren();
+  }
+
+  private mountChapterScene(chapterId: ChapterId): void {
+    if (chapterId === '01') {
+      this.lossView = null;
+      this.foldView = new SpaceFoldView({
+        onLinearWeightsDrag: (w1, w2, bias) => {
+          this.running = false;
+          this.ch01Engine.setLinearWeights(w1, w2, bias);
+          this.publishSnapshot();
+          this.syncPlaybackHud();
+        },
+      });
+      this.scene.mountScene(this.foldView);
+    } else {
+      this.foldView = null;
+      this.lossView = new LossLandscapeView({
+        onStartWeightDrag: (w1, w2) => {
+          this.running = false;
+          this.ch02Engine.setStartWeights(w1, w2);
+          this.publishSnapshot();
+          this.syncPlaybackHud();
+        },
+      });
+      this.scene.mountScene(this.lossView);
+    }
+    this.syncChapterTabs();
+  }
+
+  private renderBeatTabStrip(): void {
+    const beats = beatsForChapter(this.activeChapterId);
+    this.beatTabsEl.innerHTML = beats
+      .map(
+        (b) =>
+          `<button type="button" data-beat-tab="${b.id}" title="${b.title}">
+            <span class="beat-num">${b.code}</span>${b.shortLabel}
+          </button>`,
+      )
+      .join('');
+    this.syncBeatTabs();
+  }
+
+  private stepActiveEngine(): void {
+    if (this.activeChapterId === '01') {
+      this.ch01Engine.trainStep();
+    } else {
+      this.ch02Engine.trainStep();
+    }
+  }
+
+  private frameActiveChapterView(preset: ViewPreset): void {
+    if (this.activeChapterId === '01') {
+      if (preset === 'top') {
+        this.scene.focusPoint(0, 0.1, 0, 1.08);
+      } else {
+        const yFocus = (this.foldView?.getFoldMorph() ?? 0) > 0.25 ? 1.65 : 0.4;
+        this.scene.focusPoint(0, yFocus, 0, 1.05);
+      }
+      return;
+    }
+
+    // Chapter 02 frames both Weight-Space mountain (X=-1.35) and Coupled Data-Space plate (X=+4.65)
+    if (preset === 'top') {
+      this.scene.focusPoint(0.95, 0.1, 0, 0.92);
+    } else if (preset === 'front') {
+      this.scene.focusPoint(0.85, 1.5, 0, 0.9);
+    } else {
+      this.scene.focusPoint(0.75, 1.35, 0, 0.92);
+    }
   }
 
   private applyBeatSetup(
@@ -504,59 +767,10 @@ export class ChapterController {
   ): void {
     this.stepAccumulatorSec = 0;
 
-    if (beat.id === '01-linear') {
-      this.foldRevealActive = false;
-      this.manualFoldValue = 0;
-      this.foldView.setShowHinges(false);
-      this.foldView.setFoldMorph(0, true);
-      this.engine.configure({ mode: 'perceptron', dataset: 'or', seed: this.baseSeed });
-      this.running = false;
-    } else if (beat.id === '02-xor') {
-      this.foldRevealActive = false;
-      this.manualFoldValue = 0;
-      this.foldView.setShowHinges(false);
-      this.foldView.setFoldMorph(0, true);
-      this.engine.configure({ mode: 'perceptron', dataset: 'xor-corners', seed: this.baseSeed });
-      this.running = false;
-    } else if (beat.id === '03-fold') {
-      this.foldView.setShowHinges(false);
-      this.engine.configure({
-        mode: 'mlp-fold',
-        dataset: 'xor-cloud',
-        activation: 'tanh',
-        hiddenUnits: 3,
-        seed: this.baseSeed,
-      });
-      if (opts.immediate) {
-        this.foldRevealActive = false;
-        this.manualFoldValue = 1;
-        this.foldView.setFoldMorph(1, true);
-        this.running = false;
-      } else {
-        // Begin flat on the 2D floor and lift into 3D ISO space as backprop runs
-        this.foldView.setFoldMorph(0, true);
-        this.manualFoldValue = 0;
-        this.foldRevealActive = true;
-        this.running = true;
-      }
+    if (this.activeChapterId === '01') {
+      this.applyChapter01Beat(beat.id as Chapter01BeatId, opts);
     } else {
-      // Beat 04: Origami & Rings full tactile toy
-      this.foldRevealActive = false;
-      this.manualFoldValue = 1;
-      this.foldView.setShowHinges(true);
-      this.foldView.setFoldMorph(1, opts.immediate);
-      const keepMlpDataset =
-        this.engine.dataset === 'rings' || this.engine.dataset === 'xor-cloud'
-          ? this.engine.dataset
-          : 'rings';
-      this.engine.configure({
-        mode: 'mlp-fold',
-        dataset: keepMlpDataset,
-        activation: 'relu',
-        hiddenUnits: 3,
-        seed: this.baseSeed,
-      });
-      this.running = !opts.immediate;
+      this.applyChapter02Beat(beat.id as Chapter02BeatId, opts);
     }
 
     this.publishSnapshot();
@@ -567,38 +781,162 @@ export class ChapterController {
     const nextView = opts.preserveView ? this.activeView : beat.defaultView;
     this.activeView = nextView;
     this.scene.setView(nextView);
-    if (nextView === 'top') {
-      this.scene.focusPoint(0, 0.1, 0, 1.08);
-    } else {
-      this.scene.focusPoint(0, 1.65, 0, 1.05);
-    }
+    this.frameActiveChapterView(nextView);
+    this.syncChapterTabs();
     this.syncBeatTabs();
     this.syncViewButtons();
     this.syncPlaybackHud();
   }
 
-  private publishSnapshot(): void {
-    this.latestSnapshot = this.engine.snapshot();
-    this.foldView.apply(this.latestSnapshot);
-    this.stepOutEl.textContent = String(this.latestSnapshot.step).padStart(3, '0');
-    const pct = Math.round(this.latestSnapshot.accuracy * 100);
-    this.accOutEl.textContent = `${pct}%`;
-    this.accOutEl.classList.toggle('is-solved', this.latestSnapshot.errorCount === 0);
+  private applyChapter01Beat(
+    id: Chapter01BeatId,
+    opts: { readonly immediate: boolean },
+  ): void {
+    if (id === '01-linear') {
+      this.foldRevealActive = false;
+      this.manualFoldValue = 0;
+      this.foldView?.setShowHinges(false);
+      this.foldView?.setFoldMorph(0, true);
+      this.ch01Engine.configure({ mode: 'perceptron', dataset: 'or', seed: this.baseSeed });
+      this.running = false;
+    } else if (id === '02-xor') {
+      this.foldRevealActive = false;
+      this.manualFoldValue = 0;
+      this.foldView?.setShowHinges(false);
+      this.foldView?.setFoldMorph(0, true);
+      this.ch01Engine.configure({ mode: 'perceptron', dataset: 'xor-corners', seed: this.baseSeed });
+      this.running = false;
+    } else if (id === '03-fold') {
+      this.foldView?.setShowHinges(false);
+      this.ch01Engine.configure({
+        mode: 'mlp-fold',
+        dataset: 'xor-cloud',
+        activation: 'tanh',
+        hiddenUnits: 3,
+        seed: this.baseSeed,
+      });
+      if (opts.immediate) {
+        this.foldRevealActive = false;
+        this.manualFoldValue = 1;
+        this.foldView?.setFoldMorph(1, true);
+        this.running = false;
+      } else {
+        this.foldView?.setFoldMorph(0, true);
+        this.manualFoldValue = 0;
+        this.foldRevealActive = true;
+        this.running = true;
+      }
+    } else {
+      this.foldRevealActive = false;
+      this.manualFoldValue = 1;
+      this.foldView?.setShowHinges(true);
+      this.foldView?.setFoldMorph(1, opts.immediate);
+      const keepMlpDataset =
+        this.ch01Engine.dataset === 'rings' || this.ch01Engine.dataset === 'xor-cloud'
+          ? this.ch01Engine.dataset
+          : 'rings';
+      this.ch01Engine.configure({
+        mode: 'mlp-fold',
+        dataset: keepMlpDataset,
+        activation: 'relu',
+        hiddenUnits: 3,
+        seed: this.baseSeed,
+      });
+      this.running = !opts.immediate;
+    }
+  }
 
-    // Highlight NEXT BEAT once the user sees separation (Beat 01/03) or oscillation (Beat 02)
-    const beatIdx = CHAPTER_01_BEATS.findIndex((b) => b.id === this.activeBeat.id);
+  private applyChapter02Beat(
+    id: Chapter02BeatId,
+    opts: { readonly immediate: boolean },
+  ): void {
+    this.foldRevealActive = false;
+    this.manualFoldValue = 1;
+    this.lossView?.setReliefMorph(1, true);
+
+    if (id === '01-staircase') {
+      this.ch02Engine.configure({
+        landscape: 'step-staircase',
+        activeRacers: ['sgd'],
+        startW1: -1.35,
+        startW2: 1.25,
+      });
+      this.running = false;
+    } else if (id === '02-bowl') {
+      this.ch02Engine.configure({
+        landscape: 'smooth-bowl',
+        learningRate: 0.32,
+        activeRacers: ['sgd'],
+        startW1: -1.45,
+        startW2: 1.35,
+      });
+      this.running = !opts.immediate;
+    } else if (id === '03-ravine') {
+      this.ch02Engine.configure({
+        landscape: 'ravine',
+        learningRate: 0.148,
+        activeRacers: ['sgd'],
+        startW1: -1.55,
+        startW2: 1.15,
+      });
+      this.running = !opts.immediate;
+    } else {
+      this.ch02Engine.configure({
+        landscape: 'ravine',
+        learningRate: 0.148,
+        activeRacers: ALL_RACERS,
+        startW1: -1.55,
+        startW2: 1.15,
+      });
+      this.running = !opts.immediate;
+    }
+  }
+
+  private publishSnapshot(): void {
+    const beats = beatsForChapter(this.activeChapterId);
+    const beatIdx = beats.findIndex((b) => b.id === this.activeBeat.id);
+
+    if (this.activeChapterId === '01') {
+      this.latestCh01Snapshot = this.ch01Engine.snapshot();
+      this.foldView?.apply(this.latestCh01Snapshot);
+      this.stepOutEl.textContent = String(this.latestCh01Snapshot.step).padStart(3, '0');
+      this.metricLabelEl.textContent = 'ACC';
+      const pct = Math.round(this.latestCh01Snapshot.accuracy * 100);
+      this.accOutEl.textContent = `${pct}%`;
+      this.accOutEl.classList.toggle('is-solved', this.latestCh01Snapshot.errorCount === 0);
+
+      const readyForNext =
+        (this.activeBeat.id === '01-linear' && this.latestCh01Snapshot.errorCount === 0) ||
+        (this.activeBeat.id === '02-xor' && this.latestCh01Snapshot.step >= 4) ||
+        (this.activeBeat.id === '03-fold' && this.latestCh01Snapshot.errorCount === 0) ||
+        (this.activeBeat.id === '04-toy' && this.latestCh01Snapshot.errorCount === 0);
+      this.nextBeatBtn.classList.toggle('is-ready', readyForNext);
+      return;
+    }
+
+    // Chapter 02 telemetry
+    this.latestCh02Snapshot = this.ch02Engine.snapshot();
+    this.lossView?.apply(this.latestCh02Snapshot);
+    this.stepOutEl.textContent = String(this.latestCh02Snapshot.step).padStart(3, '0');
+    this.metricLabelEl.textContent = 'LOSS';
+    this.accOutEl.textContent = this.latestCh02Snapshot.primaryLoss.toFixed(3);
+    this.accOutEl.classList.toggle('is-solved', this.latestCh02Snapshot.converged);
+
     const readyForNext =
-      beatIdx < CHAPTER_01_BEATS.length - 1 &&
-      ((this.activeBeat.id === '01-linear' && this.latestSnapshot.errorCount === 0) ||
-        (this.activeBeat.id === '02-xor' && this.latestSnapshot.step >= 4) ||
-        (this.activeBeat.id === '03-fold' && this.latestSnapshot.errorCount === 0));
+      beatIdx < beats.length - 1 &&
+      ((this.activeBeat.id === '01-staircase' && this.latestCh02Snapshot.converged) ||
+        (this.activeBeat.id === '02-bowl' && this.latestCh02Snapshot.step >= 10) ||
+        (this.activeBeat.id === '03-ravine' && this.latestCh02Snapshot.step >= 12));
     this.nextBeatBtn.classList.toggle('is-ready', readyForNext);
   }
 
   private renderNarrativeCard(): void {
+    const beats = beatsForChapter(this.activeChapterId);
     const b = this.activeBeat;
-    const idx = CHAPTER_01_BEATS.findIndex((item) => item.id === b.id);
-    this.eraEl.textContent = `${b.era} // BEAT ${b.code}`;
+    const idx = beats.findIndex((item) => item.id === b.id);
+    const chMeta = MONOGRAPH_CHAPTERS.find((c) => c.id === this.activeChapterId)!;
+
+    this.eraEl.textContent = `${chMeta.dwg} · ${b.era}`;
     this.titleEl.textContent = b.title;
     this.equationEl.textContent = b.equation;
     this.proseEl.replaceChildren(
@@ -609,16 +947,31 @@ export class ChapterController {
       }),
     );
     this.promptEl.textContent = b.prompt;
-    this.beatProgressEl.textContent = `${idx + 1} / ${CHAPTER_01_BEATS.length}`;
-    this.prevBeatBtn.disabled = idx <= 0;
-    this.nextBeatBtn.disabled = idx >= CHAPTER_01_BEATS.length - 1;
+    this.beatProgressEl.textContent = `CH.${this.activeChapterId} · ${idx + 1}/${beats.length}`;
+
+    const hasPrevChapter = this.activeChapterId === '02' && idx === 0;
+    const hasNextChapter = this.activeChapterId === '01' && idx === beats.length - 1;
+
+    this.prevBeatBtn.disabled = idx <= 0 && !hasPrevChapter;
+    this.prevBeatBtn.textContent = hasPrevChapter ? '◂ CH.01' : '◂ PREV';
+
+    this.nextBeatBtn.disabled = idx >= beats.length - 1 && !hasNextChapter;
+    this.nextBeatBtn.textContent = hasNextChapter ? 'CH.02: LOSS ▸' : 'NEXT ▸';
   }
 
   private renderContextControls(): void {
+    if (this.activeChapterId === '01') {
+      this.renderChapter01Controls();
+    } else {
+      this.renderChapter02Controls();
+    }
+  }
+
+  private renderChapter01Controls(): void {
     const b = this.activeBeat;
-    const ds = this.engine.dataset;
-    const act = this.engine.activation;
-    const units = this.engine.hiddenUnits;
+    const ds = this.ch01Engine.dataset;
+    const act = this.ch01Engine.activation;
+    const units = this.ch01Engine.hiddenUnits;
 
     if (b.id === '01-linear') {
       this.contextControlsEl.innerHTML = /* html */ `
@@ -658,7 +1011,6 @@ export class ChapterController {
       return;
     }
 
-    // Beat 04: Full tactile 3D origami & universal-approximation toy
     const pct = Math.round(this.manualFoldValue * 100);
     this.contextControlsEl.innerHTML = /* html */ `
       <label class="toy-slider">
@@ -689,8 +1041,105 @@ export class ChapterController {
     `;
   }
 
+  private renderChapter02Controls(): void {
+    const b = this.activeBeat;
+    const land = this.ch02Engine.landscape;
+    const lr = this.ch02Engine.learningRate;
+    const pct = Math.round(this.manualFoldValue * 100);
+
+    if (b.id === '01-staircase') {
+      this.contextControlsEl.innerHTML = /* html */ `
+        <div class="toy-row">
+          <span class="toy-label">SURFACE</span>
+          <button type="button" data-ch-landscape="step-staircase" class="${land === 'step-staircase' ? 'active' : ''}">0-1 STEP STAIRCASE (1958)</button>
+          <button type="button" data-ch-landscape="smooth-bowl" class="${land === 'smooth-bowl' ? 'active' : 'breakthrough-chip'}">SMOOTH MSE BOWL (ADALINE 1960)</button>
+        </div>
+      `;
+      return;
+    }
+
+    if (b.id === '02-bowl') {
+      const near = (target: number) => Math.abs(lr - target) < 0.025;
+      this.contextControlsEl.innerHTML = /* html */ `
+        <div class="toy-row">
+          <span class="toy-label">STEP SIZE</span>
+          <button type="button" data-ch-lr="0.08" class="${near(0.08) ? 'active' : ''}">CREEP (0.08)</button>
+          <button type="button" data-ch-lr="0.32" class="${near(0.32) ? 'active' : ''}">IDEAL (0.32)</button>
+          <button type="button" data-ch-lr="0.94" class="${near(0.94) ? 'active' : ''}">ZIG-ZAG (0.94)</button>
+          <button type="button" data-ch-lr="1.12" class="${near(1.12) ? 'active' : ''}">EXPLODE (1.12)</button>
+        </div>
+        <label class="toy-slider">
+          <span class="toy-label">LR (η)</span>
+          <span class="fold-end">0.02</span>
+          <input type="range" data-ch-input="learningRate" min="0.02" max="1.18" step="0.01" value="${lr.toFixed(2)}" />
+          <span class="fold-end">1.18</span>
+          <output data-ch-field="lrOut">${lr.toFixed(2)}</output>
+        </label>
+      `;
+      return;
+    }
+
+    if (b.id === '03-ravine') {
+      this.contextControlsEl.innerHTML = /* html */ `
+        <label class="toy-slider">
+          <span class="toy-label">RELIEF</span>
+          <span class="fold-end">2D</span>
+          <input type="range" data-ch-input="foldMorph" min="0" max="1" step="0.01" value="${this.manualFoldValue.toFixed(2)}" />
+          <span class="fold-end">3D</span>
+          <output data-ch-field="foldOut">${pct}%</output>
+        </label>
+        <div class="toy-row">
+          <span class="toy-label">SGD LR</span>
+          <button type="button" data-ch-lr="0.04" class="${Math.abs(lr - 0.04) < 0.012 ? 'active' : ''}">CRAWL (0.04)</button>
+          <button type="button" data-ch-lr="0.148" class="${Math.abs(lr - 0.148) < 0.012 ? 'active' : ''}">WALL BOUNCE (0.15)</button>
+          <button type="button" data-ch-lr="0.162" class="${Math.abs(lr - 0.162) < 0.012 ? 'active' : ''}">DIVERGE (0.16)</button>
+          <button type="button" class="breakthrough-chip" data-beat-jump="04-optimizers">RACE MOMENTUM & ADAM ▸</button>
+        </div>
+      `;
+      return;
+    }
+
+    // Beat 04: Full 3D Landscape & 4-Optimizer Race Toy
+    const racers = new Set(this.ch02Engine.activeRacers);
+    this.contextControlsEl.innerHTML = /* html */ `
+      <label class="toy-slider">
+        <span class="toy-label">RELIEF</span>
+        <span class="fold-end">2D</span>
+        <input type="range" data-ch-input="foldMorph" min="0" max="1" step="0.01" value="${this.manualFoldValue.toFixed(2)}" />
+        <span class="fold-end">3D</span>
+        <output data-ch-field="foldOut">${pct}%</output>
+      </label>
+      <div class="toy-grid-rows">
+        <div class="toy-row">
+          <span class="toy-label">TERRAIN</span>
+          <button type="button" data-ch-landscape="ravine" class="${land === 'ravine' ? 'active' : ''}">RAVINE</button>
+          <button type="button" data-ch-landscape="saddle" class="${land === 'saddle' ? 'active' : ''}">SADDLE RIDGE</button>
+          <button type="button" data-ch-landscape="banana" class="${land === 'banana' ? 'active' : ''}">ROSENBROCK</button>
+          <button type="button" data-ch-landscape="dual-minima" class="${land === 'dual-minima' ? 'active' : ''}">DUAL BASINS</button>
+        </div>
+        <div class="toy-row">
+          <span class="toy-label">RACERS</span>
+          <button type="button" data-ch-racer="sgd" class="racer-chip racer-amber ${racers.has('sgd') ? 'active' : ''}">SGD</button>
+          <button type="button" data-ch-racer="momentum" class="racer-chip racer-cyan ${racers.has('momentum') ? 'active' : ''}">MOMENTUM</button>
+          <button type="button" data-ch-racer="rmsprop" class="racer-chip racer-phosphor ${racers.has('rmsprop') ? 'active' : ''}">RMSPROP</button>
+          <button type="button" data-ch-racer="adam" class="racer-chip racer-magenta ${racers.has('adam') ? 'active' : ''}">ADAM</button>
+        </div>
+        <label class="toy-slider">
+          <span class="toy-label">LR (η)</span>
+          <span class="fold-end">0.02</span>
+          <input type="range" data-ch-input="learningRate" min="0.02" max="0.65" step="0.01" value="${lr.toFixed(2)}" />
+          <span class="fold-end">0.65</span>
+          <output data-ch-field="lrOut">${lr.toFixed(2)}</output>
+        </label>
+      </div>
+    `;
+  }
+
   private renderViewRow(): void {
-    const is3DBeat = this.activeBeat.id === '03-fold' || this.activeBeat.id === '04-toy';
+    const is3DBeat =
+      this.activeChapterId === '02' ||
+      this.activeBeat.id === '03-fold' ||
+      this.activeBeat.id === '04-toy';
     const presets: readonly ViewPreset[] = is3DBeat
       ? ['iso', 'top', 'front', 'side']
       : ['top', 'iso'];
@@ -707,8 +1156,16 @@ export class ChapterController {
         : '');
   }
 
+  private syncChapterTabs(): void {
+    this.chapterTabsEl
+      .querySelectorAll<HTMLButtonElement>('button[data-chapter-tab]')
+      .forEach((btn) => {
+        btn.classList.toggle('active', btn.dataset.chapterTab === this.activeChapterId);
+      });
+  }
+
   private syncBeatTabs(): void {
-    this.topNavEl.querySelectorAll<HTMLButtonElement>('button[data-beat-tab]').forEach((btn) => {
+    this.beatTabsEl.querySelectorAll<HTMLButtonElement>('button[data-beat-tab]').forEach((btn) => {
       btn.classList.toggle('active', btn.dataset.beatTab === this.activeBeat.id);
     });
   }
@@ -734,10 +1191,10 @@ export class ChapterController {
     const dt = Math.min(rawDt, 0.1);
     this.lastFrameMs = nowMs;
 
-    if (this.foldRevealActive) {
+    if (this.foldRevealActive && this.activeChapterId === '01') {
       const next = Math.min(1, this.manualFoldValue + dt * FOLD_REVEAL_RATE_PER_SEC);
       this.manualFoldValue = next;
-      this.foldView.setFoldMorph(next, false);
+      this.foldView?.setFoldMorph(next, false);
       const slider = this.contextControlsEl.querySelector<HTMLInputElement>(
         'input[data-ch-input="foldMorph"]',
       );
@@ -751,20 +1208,29 @@ export class ChapterController {
 
     if (this.running) {
       const stepInterval =
-        this.engine.mode === 'perceptron' ? PERCEPTRON_STEP_INTERVAL_SEC : MLP_STEP_INTERVAL_SEC;
+        this.activeChapterId === '02'
+          ? LANDSCAPE_STEP_INTERVAL_SEC
+          : this.ch01Engine.mode === 'perceptron'
+            ? PERCEPTRON_STEP_INTERVAL_SEC
+            : MLP_STEP_INTERVAL_SEC;
       this.stepAccumulatorSec += dt;
       let stepped = false;
       let guard = 0;
       while (this.stepAccumulatorSec >= stepInterval && guard < 4) {
         this.stepAccumulatorSec -= stepInterval;
-        this.engine.trainStep();
+        this.stepActiveEngine();
         stepped = true;
         guard++;
       }
       if (stepped) {
         this.publishSnapshot();
-        if (this.latestSnapshot.converged) {
-          // Halt cleanly once solved so the user can inspect and turn the 3D solution over in space
+        const shouldAutoHalt =
+          this.activeChapterId === '01'
+            ? this.latestCh01Snapshot.converged
+            : this.latestCh02Snapshot.converged ||
+              this.latestCh02Snapshot.stalledOnPlateau ||
+              this.latestCh02Snapshot.racers.every((r) => r.diverged);
+        if (shouldAutoHalt) {
           this.running = false;
           this.syncPlaybackHud();
         }
@@ -780,6 +1246,14 @@ export class ChapterController {
     const btn = (e.target as Element | null)?.closest<HTMLButtonElement>('button');
     if (!btn) return;
     btn.blur();
+
+    const chapterTab = btn.dataset.chapterTab as ChapterId | undefined;
+    if (chapterTab === '01' || chapterTab === '02') {
+      if (chapterTab !== this.activeChapterId) {
+        this.selectChapter(chapterTab);
+      }
+      return;
+    }
 
     const beatTab = btn.dataset.beatTab as ChapterBeatId | undefined;
     if (beatTab) {
@@ -811,6 +1285,25 @@ export class ChapterController {
       return;
     }
 
+    const landscape = btn.dataset.chLandscape as LandscapeKind | undefined;
+    if (landscape) {
+      this.setLandscape(landscape);
+      return;
+    }
+
+    const lrStr = btn.dataset.chLr;
+    if (lrStr !== undefined) {
+      const parsed = Number(lrStr);
+      if (Number.isFinite(parsed)) this.setLearningRate(parsed);
+      return;
+    }
+
+    const racerId = btn.dataset.chRacer as OptimizerRacerId | undefined;
+    if (racerId) {
+      this.toggleRacer(racerId);
+      return;
+    }
+
     const view = btn.dataset.chView as ViewPreset | undefined;
     if (view) {
       this.setView(view);
@@ -825,13 +1318,9 @@ export class ChapterController {
     } else if (action === 'reset') {
       this.reset();
     } else if (action === 'prev-beat') {
-      const idx = CHAPTER_01_BEATS.findIndex((b) => b.id === this.activeBeat.id);
-      if (idx > 0) this.selectBeat(CHAPTER_01_BEATS[idx - 1].id);
+      this.stepBeatNavigation(-1);
     } else if (action === 'next-beat') {
-      const idx = CHAPTER_01_BEATS.findIndex((b) => b.id === this.activeBeat.id);
-      if (idx >= 0 && idx < CHAPTER_01_BEATS.length - 1) {
-        this.selectBeat(CHAPTER_01_BEATS[idx + 1].id);
-      }
+      this.stepBeatNavigation(1);
     } else if (action === 'toggle-card') {
       this.cardCollapsed = !this.cardCollapsed;
       this.cardBodyEl.hidden = this.cardCollapsed;
@@ -853,11 +1342,36 @@ export class ChapterController {
     }
   };
 
+  private stepBeatNavigation(delta: -1 | 1): void {
+    const beats = beatsForChapter(this.activeChapterId);
+    const idx = beats.findIndex((b) => b.id === this.activeBeat.id);
+    const nextIdx = idx + delta;
+    if (nextIdx >= 0 && nextIdx < beats.length) {
+      this.selectBeat(beats[nextIdx].id);
+      return;
+    }
+    if (delta === 1 && this.activeChapterId === '01') {
+      this.selectChapter('02', CHAPTER_02_BEATS[0].id);
+    } else if (delta === -1 && this.activeChapterId === '02') {
+      this.selectChapter('01', CHAPTER_01_BEATS[CHAPTER_01_BEATS.length - 1].id);
+    }
+  }
+
   private readonly onHudInput = (e: Event): void => {
     const input = e.target;
     if (!(input instanceof HTMLInputElement)) return;
     if (input.dataset.chInput === 'foldMorph') {
       this.setFoldMorph(Number(input.value), false);
+    } else if (input.dataset.chInput === 'learningRate') {
+      const lr = Number(input.value);
+      if (Number.isFinite(lr) && lr > 0) {
+        this.ch02Engine.setLearningRate(lr);
+        const out = this.contextControlsEl.querySelector<HTMLElement>(
+          'output[data-ch-field="lrOut"]',
+        );
+        if (out) out.textContent = lr.toFixed(2);
+        this.publishSnapshot();
+      }
     }
   };
 
@@ -881,13 +1395,9 @@ export class ChapterController {
     } else if (key === 'r') {
       this.reset();
     } else if (key === '[') {
-      const idx = CHAPTER_01_BEATS.findIndex((b) => b.id === this.activeBeat.id);
-      if (idx > 0) this.selectBeat(CHAPTER_01_BEATS[idx - 1].id);
+      this.stepBeatNavigation(-1);
     } else if (key === ']') {
-      const idx = CHAPTER_01_BEATS.findIndex((b) => b.id === this.activeBeat.id);
-      if (idx >= 0 && idx < CHAPTER_01_BEATS.length - 1) {
-        this.selectBeat(CHAPTER_01_BEATS[idx + 1].id);
-      }
+      this.stepBeatNavigation(1);
     } else if (key === '1') {
       this.setView('iso');
     } else if (key === '2') {
@@ -915,4 +1425,15 @@ export class ChapterController {
     if (!el) throw new Error(`Missing chapter HUD element: ${selector}`);
     return el;
   }
+}
+
+export function beatsForChapter(chapterId: ChapterId): readonly ChapterBeatSpec[] {
+  return chapterId === '02' ? CHAPTER_02_BEATS : CHAPTER_01_BEATS;
+}
+
+export function inferChapterFromBeat(beatId: ChapterBeatId | undefined): ChapterId | undefined {
+  if (!beatId) return undefined;
+  if (CHAPTER_02_BEATS.some((b) => b.id === beatId)) return '02';
+  if (CHAPTER_01_BEATS.some((b) => b.id === beatId)) return '01';
+  return undefined;
 }
