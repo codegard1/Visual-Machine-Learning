@@ -107,6 +107,9 @@ export class SpaceFoldView implements VisualizationScene<SpaceFoldPayload> {
   private activeHandle: string | null = null;
   private anchorHandleGroup: THREE.Group | null = null;
   private tipHandleGroup: THREE.Group | null = null;
+  private xorDiag0Mat: THREE.LineDashedMaterial | null = null;
+  private xorDiag1Mat: THREE.LineDashedMaterial | null = null;
+  private emphasisKey: string | null = null;
 
   private readonly tmpMatrix = new THREE.Matrix4();
   private readonly tmpColor = new THREE.Color();
@@ -215,6 +218,24 @@ export class SpaceFoldView implements VisualizationScene<SpaceFoldPayload> {
     this.syncHandleScales();
   }
 
+  /** Highlights a specific stage element (e.g. `xor-diag-0`, `xor-diag-1`) while inspected in the card. */
+  setEmphasis(key: string | null): void {
+    if (this.emphasisKey === key) return;
+    this.emphasisKey = key;
+    this.syncEmphasisMaterials();
+  }
+
+  private syncEmphasisMaterials(): void {
+    if (this.xorDiag0Mat) {
+      this.xorDiag0Mat.opacity =
+        this.emphasisKey === 'xor-diag-0' ? 1.0 : this.emphasisKey === 'xor-diag-1' ? 0.18 : 0.45;
+    }
+    if (this.xorDiag1Mat) {
+      this.xorDiag1Mat.opacity =
+        this.emphasisKey === 'xor-diag-1' ? 1.0 : this.emphasisKey === 'xor-diag-0' ? 0.18 : 0.45;
+    }
+  }
+
   dragHandle(handleId: string, ray: THREE.Ray): void {
     if (!this.linearInteractive) return;
     this.activeHandle = handleId;
@@ -275,6 +296,8 @@ export class SpaceFoldView implements VisualizationScene<SpaceFoldPayload> {
     clearGroupChildren(this.handlesGroup);
     this.anchorHandleGroup = null;
     this.tipHandleGroup = null;
+    this.xorDiag0Mat = null;
+    this.xorDiag1Mat = null;
     if (payload.mode === 'perceptron' && payload.linearModel) {
       this.linearInteractive = true;
       this.linW1 = payload.linearModel.w1;
@@ -963,16 +986,14 @@ export class SpaceFoldView implements VisualizationScene<SpaceFoldPayload> {
         'position',
         new THREE.Float32BufferAttribute([x00, yDiag, z00, x11, yDiag, z11], 3),
       );
-      const diag0 = new THREE.Line(
-        diag0Geom,
-        new THREE.LineDashedMaterial({
-          color: PALETTE.phosphor,
-          transparent: true,
-          opacity: 0.45,
-          dashSize: 0.24,
-          gapSize: 0.18,
-        }),
-      );
+      this.xorDiag0Mat = new THREE.LineDashedMaterial({
+        color: PALETTE.phosphor,
+        transparent: true,
+        opacity: 0.45,
+        dashSize: 0.24,
+        gapSize: 0.18,
+      });
+      const diag0 = new THREE.Line(diag0Geom, this.xorDiag0Mat);
       diag0.computeLineDistances();
 
       const diag1Geom = new THREE.BufferGeometry();
@@ -980,19 +1001,18 @@ export class SpaceFoldView implements VisualizationScene<SpaceFoldPayload> {
         'position',
         new THREE.Float32BufferAttribute([x01, yDiag, z01, x10, yDiag, z10], 3),
       );
-      const diag1 = new THREE.Line(
-        diag1Geom,
-        new THREE.LineDashedMaterial({
-          color: PALETTE.amber,
-          transparent: true,
-          opacity: 0.45,
-          dashSize: 0.24,
-          gapSize: 0.18,
-        }),
-      );
+      this.xorDiag1Mat = new THREE.LineDashedMaterial({
+        color: PALETTE.amber,
+        transparent: true,
+        opacity: 0.45,
+        dashSize: 0.24,
+        gapSize: 0.18,
+      });
+      const diag1 = new THREE.Line(diag1Geom, this.xorDiag1Mat);
       diag1.computeLineDistances();
 
       this.handlesGroup.add(diag0, diag1);
+      this.syncEmphasisMaterials();
     }
 
     // 2. Crisp cyan decision line segment

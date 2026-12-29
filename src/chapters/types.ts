@@ -49,13 +49,32 @@ export const MONOGRAPH_CHAPTERS: readonly ChapterMeta[] = [
   },
 ];
 
+/**
+ * One piece of a beat equation (#45). Parts with a `gloss` become hoverable/focusable
+ * symbols; joined `text` values must equal the beat's `equation` string.
+ */
+export interface EquationPart {
+  readonly text: string;
+  /** Short heading for the tooltip (defaults to `text`). */
+  readonly label?: string;
+  /** Plain-English meaning of this symbol. */
+  readonly gloss?: string;
+  /** Stage object to highlight while this symbol is inspected (see `SpaceFoldView.setEmphasis`). */
+  readonly sceneKey?: string;
+}
+
 export interface ChapterBeatSpec<TBeatId extends string = ChapterBeatId> {
   readonly id: TBeatId;
   readonly code: string;
   readonly shortLabel: string;
   readonly era: string;
   readonly title: string;
+  /** One plain-English sentence a newcomer can follow, shown above the equation (#45). */
+  readonly lede?: string;
   readonly equation: string;
+  /** Optional symbol-by-symbol breakdown of `equation` for the interactive legend (#45). */
+  readonly equationParts?: readonly EquationPart[];
+  /** Paragraphs; may contain glossary markup such as `[[perceptron]]` or `[[text|id]]`. */
   readonly narrative: readonly string[];
   readonly prompt: string;
   readonly defaultView: ViewPreset;

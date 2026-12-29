@@ -29,6 +29,8 @@ import {
   type LandscapeKind,
   type OptimizerRacerId,
 } from './types';
+import { ExplainTip } from './explainTip';
+import { getGlossaryEntry, parseGlossaryMarkup } from './glossary';
 
 export const CHAPTER_01_BEATS: readonly ChapterBeatSpec<Chapter01BeatId>[] = [
   {
@@ -52,10 +54,32 @@ export const CHAPTER_01_BEATS: readonly ChapterBeatSpec<Chapter01BeatId>[] = [
     shortLabel: 'XOR WALL',
     era: '1969 · MINSKY & PAPERT',
     title: 'THE LINEAR CONTRADICTION',
+    lede: 'XOR answers 1 only when its two inputs differ, and no single straight line can split those answers apart.',
     equation: 'x₁ ⊕ x₂ :  (0,0),(1,1) → 0   vs   (0,1),(1,0) → 1',
+    equationParts: [
+      { text: 'x₁', label: 'x₁ · first input', gloss: 'Left-right position of a point on the floor: 0 or 1.' },
+      { text: ' ' },
+      { text: '⊕', label: '⊕ · XOR', gloss: 'Exclusive-or: the answer is 1 when exactly one of the two inputs is 1.' },
+      { text: ' ' },
+      { text: 'x₂', label: 'x₂ · second input', gloss: 'Front-back position of a point on the floor: 0 or 1.' },
+      { text: ' :  ' },
+      {
+        text: '(0,0),(1,1) → 0',
+        label: 'Matching inputs → 0',
+        gloss: 'When both inputs are the same the answer is 0. These two green corners share one diagonal.',
+        sceneKey: 'xor-diag-0',
+      },
+      { text: '   vs   ' },
+      {
+        text: '(0,1),(1,0) → 1',
+        label: 'Differing inputs → 1',
+        gloss: 'When the inputs differ the answer is 1. These two amber corners sit on the other diagonal, crossing the green one.',
+        sceneKey: 'xor-diag-1',
+      },
+    ],
     narrative: [
-      'Exclusive-OR places matching classes on opposite corners. Notice the dashed phosphor and amber diagonals: their segments cross right through the origin.',
-      'In 1969, Marvin Minsky and Seymour Papert proved no single hyperplane can separate crossing diagonals—trapping a 1-layer Perceptron at ≤ 75% forever.',
+      'Plot the four input pairs as corners of a square. The matching pairs (answer 0, green) sit on one diagonal; the differing pairs (answer 1, amber) sit on the other. The dashed diagonals cross in the middle.',
+      'Any straight [[cut|decision-boundary]] that puts both amber corners on one side drags a green corner along with it. In 1969 Minsky & Papert proved a [[single-layer]] [[perceptron]] can never score better than 3 of 4 (75%) on [[XOR|xor]].',
     ],
     prompt:
       'SPIN ◆ DRAG w a full 360° or press RUN. Watch how fixing any corner breaks another—then advance to Beat 03 to lift the sheet into 3D.',
@@ -236,9 +260,11 @@ export class ChapterController {
   // Cached DOM nodes
   private readonly eraEl: HTMLElement;
   private readonly titleEl: HTMLElement;
+  private readonly ledeEl: HTMLElement;
   private readonly equationEl: HTMLElement;
   private readonly proseEl: HTMLElement;
   private readonly promptEl: HTMLElement;
+  private readonly explainTip: ExplainTip;
   private readonly beatProgressEl: HTMLElement;
   private readonly prevBeatBtn: HTMLButtonElement;
   private readonly nextBeatBtn: HTMLButtonElement;
@@ -308,6 +334,7 @@ export class ChapterController {
       </div>
       <h1 class="chapter-title" data-ch-field="title"></h1>
       <div class="chapter-card-body" data-ch-field="cardBody">
+        <p class="chapter-lede" data-ch-field="lede" hidden></p>
         <code class="chapter-equation" data-ch-field="equation"></code>
         <div class="chapter-prose" data-ch-field="prose"></div>
         <div class="chapter-prompt" data-ch-field="prompt"></div>
@@ -357,6 +384,7 @@ export class ChapterController {
     this.beatTabsEl = this.query(this.topNavEl, '[data-ch-field="beatTabs"]');
     this.eraEl = this.query(this.cardEl, '[data-ch-field="era"]');
     this.titleEl = this.query(this.cardEl, '[data-ch-field="title"]');
+    this.ledeEl = this.query(this.cardEl, '[data-ch-field="lede"]');
     this.equationEl = this.query(this.cardEl, '[data-ch-field="equation"]');
     this.proseEl = this.query(this.cardEl, '[data-ch-field="prose"]');
     this.promptEl = this.query(this.cardEl, '[data-ch-field="prompt"]');
@@ -365,6 +393,11 @@ export class ChapterController {
     this.nextBeatBtn = this.query(this.cardEl, '[data-chapter-action="next-beat"]');
     this.collapseCardBtn = this.query(this.cardEl, '[data-chapter-action="toggle-card"]');
     this.cardBodyEl = this.query(this.cardEl, '[data-ch-field="cardBody"]');
+    this.explainTip = new ExplainTip(this.hudEl, this.cardBodyEl, {
+      onEmphasis: (sceneKey) => {
+        this.foldView?.setEmphasis(sceneKey);
+      },
+    });
 
     this.playBtn = this.query(this.toybarEl, '[data-chapter-action="play"]');
     this.stepOutEl = this.query(this.toybarEl, '[data-ch-field="stepOut"]');
@@ -686,6 +719,7 @@ export class ChapterController {
     this.hudEl.removeEventListener('click', this.onHudClick);
     this.hudEl.removeEventListener('input', this.onHudInput);
     window.removeEventListener('keydown', this.onKeyDown);
+    this.explainTip.dispose();
     this.scene.dispose();
     this.foldView = null;
     this.lossView = null;
@@ -936,13 +970,60 @@ export class ChapterController {
     const idx = beats.findIndex((item) => item.id === b.id);
     const chMeta = MONOGRAPH_CHAPTERS.find((c) => c.id === this.activeChapterId)!;
 
+    this.explainTip.hide();
     this.eraEl.textContent = `${chMeta.dwg} · ${b.era}`;
     this.titleEl.textContent = b.title;
-    this.equationEl.textContent = b.equation;
+    if (b.lede) {
+      this.ledeEl.textContent = b.lede;
+      this.ledeEl.hidden = false;
+    } else {
+      this.ledeEl.textContent = '';
+      this.ledeEl.hidden = true;
+    }
+
+    if (b.equationParts && b.equationParts.length > 0) {
+      this.equationEl.replaceChildren(
+        ...b.equationParts.map((part) => {
+          if (!part.gloss) {
+            return document.createTextNode(part.text);
+          }
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'eq-sym';
+          btn.textContent = part.text;
+          btn.dataset.tipHeading = part.label ?? part.text;
+          btn.dataset.tipBody = part.gloss;
+          if (part.sceneKey) btn.dataset.tipScene = part.sceneKey;
+          btn.setAttribute('aria-expanded', 'false');
+          return btn;
+        }),
+      );
+    } else {
+      this.equationEl.textContent = b.equation;
+    }
+
     this.proseEl.replaceChildren(
       ...b.narrative.map((para) => {
         const p = document.createElement('p');
-        p.textContent = para;
+        for (const seg of parseGlossaryMarkup(para)) {
+          if (seg.kind === 'text') {
+            p.appendChild(document.createTextNode(seg.text));
+          } else {
+            const entry = getGlossaryEntry(seg.id);
+            if (!entry) {
+              p.appendChild(document.createTextNode(seg.text));
+            } else {
+              const btn = document.createElement('button');
+              btn.type = 'button';
+              btn.className = 'glossary-term';
+              btn.textContent = seg.text;
+              btn.dataset.tipHeading = entry.term;
+              btn.dataset.tipBody = entry.definition;
+              btn.setAttribute('aria-expanded', 'false');
+              p.appendChild(btn);
+            }
+          }
+        }
         return p;
       }),
     );

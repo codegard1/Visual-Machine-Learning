@@ -2002,6 +2002,14 @@ pre {
   display: none;
 }
 
+.chapter-lede {
+  margin: 0 0 8px;
+  font-size: 11.5px;
+  line-height: 1.42;
+  font-weight: 700;
+  color: var(--phosphor);
+}
+
 .chapter-equation {
   display: block;
   margin-bottom: 8px;
@@ -2058,6 +2066,70 @@ pre {
   letter-spacing: 0.12em;
   color: var(--line);
   font-variant-numeric: tabular-nums;
+}
+
+.glossary-term,
+.eq-sym {
+  display: inline;
+  padding: 0;
+  margin: 0;
+  border: none;
+  background: transparent;
+  font: inherit;
+  color: inherit;
+  cursor: help;
+}
+
+.glossary-term {
+  border-bottom: 1px dotted var(--cyan);
+}
+
+.glossary-term:hover,
+.glossary-term:focus-visible,
+.glossary-term.is-tip-active {
+  color: var(--cyan);
+  background: rgba(60, 230, 255, 0.12);
+  outline: none;
+}
+
+.eq-sym {
+  padding: 0 2px;
+  border-bottom: 1px dotted rgba(60, 230, 255, 0.55);
+  border-radius: 2px;
+}
+
+.eq-sym:hover,
+.eq-sym:focus-visible,
+.eq-sym.is-tip-active {
+  color: var(--bg);
+  background: var(--cyan);
+  outline: none;
+}
+
+.explain-tip {
+  position: fixed;
+  z-index: 60;
+  max-width: 268px;
+  padding: 7px 9px;
+  background: rgba(4, 12, 10, 0.96);
+  border: 1px solid var(--cyan);
+  box-shadow: 0 4px 18px rgba(0, 0, 0, 0.72);
+  pointer-events: none;
+}
+
+.explain-tip-heading {
+  margin-bottom: 3px;
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--cyan);
+}
+
+.explain-tip-body {
+  font-size: 11px;
+  line-height: 1.42;
+  color: var(--text);
 }
 
 .chapter-toybar {
