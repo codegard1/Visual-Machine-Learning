@@ -4,10 +4,17 @@ export type ChapterId = '01' | '02' | '03';
 
 export type Chapter01BeatId = '01-linear' | '02-xor' | '03-fold' | '04-toy';
 export type Chapter02BeatId = '01-staircase' | '02-bowl' | '03-ravine' | '04-optimizers';
-export type Chapter03BeatId = '01-credit' | '02-chain' | '03-vanish' | '04-xor-backprop';
+export type Chapter03BeatId =
+  | '01-credit'
+  | '02-chain'
+  | '03-vanish'
+  | '04-xor-backprop'
+  | '05-deep'
+  | '06-skip';
 export type ChapterBeatId = Chapter01BeatId | Chapter02BeatId | Chapter03BeatId;
 
 export type BackpropPassMode = 'both' | 'forward' | 'backward';
+export type DeepActivation = 'sigmoid' | 'tanh' | 'relu';
 
 export type Chapter01Dataset =
   | 'or'
@@ -120,6 +127,10 @@ export interface ChapterHandle {
   readonly selectedSample?: number;
   readonly passMode?: BackpropPassMode;
   readonly saturationDrive?: number;
+  readonly deepActivation?: DeepActivation;
+  readonly deepWeightScale?: number;
+  readonly skipConnections?: boolean;
+  readonly clipGradients?: boolean;
   selectChapter(chapterId: ChapterId): void;
   selectBeat(beatId: ChapterBeatId): void;
   setRunning(running: boolean): void;
@@ -138,6 +149,11 @@ export interface ChapterHandle {
   setBackpropWeight?(edgeId: string, value: number): void;
   setSaturationDrive?(drive: number): void;
   setPassMode?(mode: BackpropPassMode): void;
+  setDeepActivation?(act: DeepActivation): void;
+  setDeepWeightScale?(scale: number): void;
+  setSkipConnections?(enabled: boolean): void;
+  setClipGradients?(enabled: boolean): void;
+  triggerWave?(): void;
   openLab(): void;
   getStats(): RendererStats;
 }

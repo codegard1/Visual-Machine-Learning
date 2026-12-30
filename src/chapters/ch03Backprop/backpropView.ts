@@ -7,10 +7,15 @@ import {
   type DynamicTextSprite,
 } from '../../scene/textSprite';
 import type { PipelineBounds, ViewOptions, VisualizationSceneHandle } from '../../scene/types';
-import type {
-  BackpropEdgeId,
-  BackpropNodeId,
-  BackpropPayload,
+import {
+  DEEP_LAYER_COUNT,
+  XOR_GRID_MAX,
+  XOR_GRID_MIN,
+  XOR_GRID_RES,
+  XOR_SAMPLES,
+  type BackpropEdgeId,
+  type BackpropNodeId,
+  type BackpropPayload,
 } from './backpropEngine';
 
 export interface BackpropViewOptions {
@@ -24,14 +29,35 @@ const BWD_RAIL_Y = 1.66;
 const LOSS_BASE_Y = 0.08;
 const LOSS_MAX_H = 3.2;
 
-const NODE_POS: Readonly<Record<BackpropNodeId, THREE.Vector3>> = {
-  x1: new THREE.Vector3(-4.1, NODE_Y, -1.55),
-  x2: new THREE.Vector3(-4.1, NODE_Y, 1.55),
-  h1: new THREE.Vector3(-1.15, NODE_Y, -1.55),
-  h2: new THREE.Vector3(-1.15, NODE_Y, 1.55),
-  yhat: new THREE.Vector3(1.85, NODE_Y, 0),
-  loss: new THREE.Vector3(4.25, NODE_Y, 0),
+export const SHALLOW_NODE_POS: Readonly<Record<BackpropNodeId, THREE.Vector3>> = {
+  x1: new THREE.Vector3(-4.65, NODE_Y, -1.55),
+  x2: new THREE.Vector3(-4.65, NODE_Y, 1.55),
+  h1: new THREE.Vector3(-2.05, NODE_Y, -1.55),
+  h2: new THREE.Vector3(-2.05, NODE_Y, 1.55),
+  yhat: new THREE.Vector3(0.45, NODE_Y, 0),
+  loss: new THREE.Vector3(2.45, NODE_Y, 0),
 };
+
+export const XOR_PLATE_CENTER_X = 4.85;
+export const XOR_PLATE_CENTER_Z = 0.0;
+export const XOR_PLATE_HALF = 1.32;
+
+export const DEEP_STATION_X: readonly number[] = [-4.6, -3.0, -1.4, 0.2, 1.8, 3.4];
+const DEEP_LOSS_X = 4.95;
+const DEEP_NODE_Z = -0.55;
+const DEEP_BAR_Z = 0.78;
+const DEEP_NODE_Y = 1.15;
+const DEEP_SKIP_APEX_Y = 2.48;
+
+export function xorToPlateXZ(x1: number, x2: number): readonly [number, number] {
+  const span = XOR_GRID_MAX - XOR_GRID_MIN;
+  const u = (x1 - XOR_GRID_MIN) / span;
+  const v = (x2 - XOR_GRID_MIN) / span;
+  return [
+    XOR_PLATE_CENTER_X + (u - 0.5) * 2 * XOR_PLATE_HALF,
+    XOR_PLATE_CENTER_Z - (v - 0.5) * 2 * XOR_PLATE_HALF,
+  ];
+}
 
 const EDGE_DEFS: readonly {
   readonly id: BackpropEdgeId;
@@ -57,7 +83,6 @@ interface NodeVisual {
   readonly fillMat: THREE.MeshBasicMaterial;
   readonly wireMat: THREE.LineBasicMaterial;
   readonly coreMesh: THREE.Mesh | null;
-  readonly coreMat: THREE.MeshBasicMaterial | null;
   readonly labelSprite: DynamicTextSprite;
   readonly slopeSprite: DynamicTextSprite;
   readonly hitCenter: THREE.Vector3;
@@ -100,10 +125,77 @@ interface CornerPadVisual {
   lastText: string;
 }
 
+interface PlateCornerVisual {
+  readonly fillMat: THREE.MeshBasicMaterial;
+  readonly frameMat: THREE.LineBasicMaterial;
+  readonly hitCenter: THREE.Vector3;
+}
+
+interface DeepStationVisual {
+  readonly index: number;
+  readonly x: number;
+  readonly nodeFillMat: THREE.MeshBasicMaterial;
+  readonly nodeWireMat: THREE.LineBasicMaterial;
+  readonly coreMesh: THREE.Mesh;
+  readonly barMesh: THREE.Mesh;
+  readonly barFillMat: THREE.MeshBasicMaterial;
+  readonly barWire: THREE.LineSegments;
+  readonly barWireMat: THREE.LineBasicMaterial;
+  readonly topLabel: DynamicTextSprite;
+  readonly gradLabel: DynamicTextSprite;
+  readonly nodeHitCenter: THREE.Vector3;
+  readonly barHitCenter: THREE.Vector3;
+  readonly skipArchGroup: THREE.Group;
+  readonly skipCurvePoints: THREE.Vector3[];
+  readonly skipPulse: THREE.Mesh;
+  readonly skipApexCenter: THREE.Vector3;
+  lastGradText: string;
+  targetCoreScale: number;
+  currCoreScale: number;
+  targetBarH: number;
+  currBarH: number;
+  skipPhase: number;
+  targetBwdMag: number;
+  currBwdMag: number;
+  status: 'frozen' | 'healthy' | 'exploding';
+}
+
+interface DeepLinkVisual {
+  readonly fwdStart: THREE.Vector3;
+  readonly fwdEnd: THREE.Vector3;
+  readonly bwdStart: THREE.Vector3;
+  readonly bwdEnd: THREE.Vector3;
+  readonly fwdMat: THREE.LineBasicMaterial;
+  readonly bwdMat: THREE.LineBasicMaterial;
+  readonly fwdPulse: THREE.Mesh;
+  readonly bwdPulse: THREE.Mesh;
+  readonly bwdPulseMat: THREE.MeshBasicMaterial;
+  fwdPhase: number;
+  bwdPhase: number;
+  targetBwdMag: number;
+  currBwdMag: number;
+}
+
+function clamp01(v: number): number {
+  return Math.max(0, Math.min(1, v));
+}
+
+function samplePolyline(points: readonly THREE.Vector3[], t: number, out: THREE.Vector3): void {
+  const n = points.length - 1;
+  if (n <= 0) {
+    out.copy(points[0]);
+    return;
+  }
+  const f = clamp01(t) * n;
+  const idx = Math.min(n - 1, Math.floor(f));
+  const local = f - idx;
+  out.lerpVectors(points[idx], points[idx + 1], local);
+}
+
 /**
  * 3D CAD computational-graph visualization for Chapter 03 (`DWG-003 // BACKPROPAGATION`):
- * - Forward rails (phosphor/amber) carry signals left-to-right (`x → h → ŷ → L`)
- * - Backward rails (magenta) carry chain-rule blame pulses right-to-left scaled by `|∂L/∂w|`
+ * - Shallow mode (Beats 01–04): 2-2-1 graph + coupled 2D XOR Decision Plate + 2-phase wave choreography
+ * - Deep mode (Beats 05–06): 6-layer chain + 3D Gradient Skyline + overhead +x residual skip highways
  * - Unlit CAD primitives only; zero GPU allocations in `update(dt)`.
  */
 export class BackpropView implements VisualizationSceneHandle {
@@ -111,11 +203,19 @@ export class BackpropView implements VisualizationSceneHandle {
   readonly root = new THREE.Group();
 
   private readonly chromeGroup = new THREE.Group();
+  private readonly shallowGroup = new THREE.Group();
+  private readonly deepGroup = new THREE.Group();
+
   private readonly nodesGroup = new THREE.Group();
   private readonly edgesGroup = new THREE.Group();
   private readonly pulsesGroup = new THREE.Group();
   private readonly badgesGroup = new THREE.Group();
   private readonly cornersGroup = new THREE.Group();
+  private readonly plateGroup = new THREE.Group();
+
+  private readonly deepEdgesGroup = new THREE.Group();
+  private readonly deepPulsesGroup = new THREE.Group();
+  private readonly deepBadgesGroup = new THREE.Group();
 
   private readonly topBanner: DynamicTextSprite;
   private readonly bottomBanner: DynamicTextSprite;
@@ -125,7 +225,19 @@ export class BackpropView implements VisualizationSceneHandle {
   private readonly nodeVisuals = new Map<BackpropNodeId, NodeVisual>();
   private readonly edgeVisuals = new Map<BackpropEdgeId, EdgeVisual>();
   private readonly cornerPads: CornerPadVisual[] = [];
+  private readonly plateCorners: PlateCornerVisual[] = [];
+  private readonly deepStations: DeepStationVisual[] = [];
+  private readonly deepLinks: DeepLinkVisual[] = [];
 
+  // Shallow plate dynamic buffers
+  private plateColAttr: THREE.BufferAttribute | null = null;
+  private hingeLine1: THREE.Line | null = null;
+  private hingePos1: THREE.BufferAttribute | null = null;
+  private hingeLine2: THREE.Line | null = null;
+  private hingePos2: THREE.BufferAttribute | null = null;
+  private plateBracket: THREE.LineSegments | null = null;
+
+  // Shallow loss rail & tower
   private lossRailFwdMat: THREE.LineBasicMaterial | null = null;
   private lossRailBwdMat: THREE.LineBasicMaterial | null = null;
   private lossFwdPulse: THREE.Mesh | null = null;
@@ -140,6 +252,18 @@ export class BackpropView implements VisualizationSceneHandle {
   private targetLossBwdMag = 0.5;
   private currLossBwdMag = 0.5;
 
+  // Deep loss tower
+  private deepLossMesh: THREE.Mesh | null = null;
+  private deepLossWire: THREE.LineSegments | null = null;
+  private deepLossLabel: DynamicTextSprite | null = null;
+  private lastDeepLossText = '';
+  private targetDeepLossH = 0.4;
+  private currDeepLossH = 0.4;
+
+  // 2-phase wave choreography
+  private waveElapsed = -1;
+  private waveDuration = 2.0;
+
   private latestPayload: BackpropPayload | null = null;
   private hoveredId: string | null = null;
   private emphasisKey: string | null = null;
@@ -149,10 +273,11 @@ export class BackpropView implements VisualizationSceneHandle {
 
   private readonly tmpVecA = new THREE.Vector3();
   private readonly tmpVecB = new THREE.Vector3();
-  private readonly lossFwdStart = new THREE.Vector3(NODE_POS.yhat.x + 0.52, FWD_RAIL_Y, 0);
-  private readonly lossFwdEnd = new THREE.Vector3(NODE_POS.loss.x - 0.45, FWD_RAIL_Y, 0);
-  private readonly lossBwdStart = new THREE.Vector3(NODE_POS.loss.x - 0.45, BWD_RAIL_Y, 0);
-  private readonly lossBwdEnd = new THREE.Vector3(NODE_POS.yhat.x + 0.52, BWD_RAIL_Y, 0);
+  private readonly tmpColor = new THREE.Color();
+  private readonly lossFwdStart = new THREE.Vector3(SHALLOW_NODE_POS.yhat.x + 0.5, FWD_RAIL_Y, 0);
+  private readonly lossFwdEnd = new THREE.Vector3(SHALLOW_NODE_POS.loss.x - 0.42, FWD_RAIL_Y, 0);
+  private readonly lossBwdStart = new THREE.Vector3(SHALLOW_NODE_POS.loss.x - 0.42, BWD_RAIL_Y, 0);
+  private readonly lossBwdEnd = new THREE.Vector3(SHALLOW_NODE_POS.yhat.x + 0.5, BWD_RAIL_Y, 0);
 
   constructor(options: BackpropViewOptions = {}) {
     this.onGraphHover = options.onGraphHover ?? null;
@@ -160,59 +285,77 @@ export class BackpropView implements VisualizationSceneHandle {
 
     this.root.name = 'backprop-view';
     this.chromeGroup.name = 'backprop-chrome';
+    this.shallowGroup.name = 'backprop-shallow';
+    this.deepGroup.name = 'backprop-deep';
     this.nodesGroup.name = 'backprop-nodes';
     this.edgesGroup.name = 'backprop-edges';
     this.pulsesGroup.name = 'backprop-pulses';
     this.badgesGroup.name = 'backprop-badges';
     this.cornersGroup.name = 'backprop-corners';
+    this.plateGroup.name = 'backprop-xor-plate';
 
     this.topBanner = createDynamicTextSprite({
-      widthPx: 980,
+      widthPx: 1024,
       heightPx: 68,
       worldHeight: 0.34,
-      fontPx: 33,
+      fontPx: 32,
     });
-    this.topBanner.sprite.position.set(0.1, 0.14, -3.28);
+    this.topBanner.sprite.position.set(0.35, 0.14, -3.28);
 
     this.bottomBanner = createDynamicTextSprite({
-      widthPx: 980,
+      widthPx: 1024,
       heightPx: 64,
-      worldHeight: 0.3,
-      fontPx: 30,
+      worldHeight: 0.29,
+      fontPx: 29,
     });
-    this.bottomBanner.sprite.position.set(0.1, 0.14, 3.62);
+    this.bottomBanner.sprite.position.set(0.35, 0.14, 3.62);
 
-    this.buildStaticChrome();
+    this.chromeGroup.add(this.topBanner.sprite, this.bottomBanner.sprite);
+
+    this.buildShallowChrome();
     this.buildNodes();
     this.buildEdges();
     this.buildCornerPads();
-
-    this.root.add(
-      this.chromeGroup,
+    this.buildXorDecisionPlate();
+    this.shallowGroup.add(
       this.edgesGroup,
       this.nodesGroup,
       this.pulsesGroup,
       this.badgesGroup,
       this.cornersGroup,
+      this.plateGroup,
     );
+
+    this.buildDeepChain();
+    this.deepGroup.visible = false;
+
+    this.root.add(this.chromeGroup, this.shallowGroup, this.deepGroup);
   }
 
   getBounds(): PipelineBounds {
-    return { minX: -5.4, maxX: 5.4, minZ: -3.8, maxZ: 3.9, maxY: 4.4 };
+    return { minX: -5.5, maxX: 6.45, minZ: -3.8, maxZ: 3.9, maxY: 4.4 };
   }
 
   getFootprint() {
-    return { widthX: 10.8, depthZ: 7.7, heightY: 4.4 };
+    return { widthX: 11.95, depthZ: 7.7, heightY: 4.4 };
+  }
+
+  triggerWave(durationSec = 2.0): void {
+    this.waveDuration = Math.max(0.25, durationSec);
+    this.waveElapsed = 0;
   }
 
   setOption<K extends keyof ViewOptions>(key: K, value: ViewOptions[K]): void {
     if (key === 'links') {
       this.showLinks = Boolean(value);
       this.edgesGroup.visible = this.showLinks;
+      this.deepEdgesGroup.visible = this.showLinks;
     } else if (key === 'pulses') {
       this.showPulses = Boolean(value);
       this.pulsesGroup.visible = this.showPulses;
       this.badgesGroup.visible = this.showPulses;
+      this.deepPulsesGroup.visible = this.showPulses;
+      this.deepBadgesGroup.visible = this.showPulses;
     }
   }
 
@@ -223,6 +366,33 @@ export class BackpropView implements VisualizationSceneHandle {
   }
 
   pickInspectable(ray: THREE.Ray): string | null {
+    if (this.latestPayload?.mode === 'deep-chain') {
+      let bestId: string | null = null;
+      let bestDistSq = Infinity;
+
+      if (this.latestPayload.skipConnections) {
+        for (const st of this.deepStations) {
+          const dSq = ray.distanceSqToPoint(st.skipApexCenter);
+          if (dSq <= 0.55 * 0.55 && dSq < bestDistSq) {
+            bestDistSq = dSq;
+            bestId = `deep:skip${st.index}`;
+          }
+        }
+        if (bestId !== null) return bestId;
+      }
+
+      for (const st of this.deepStations) {
+        const dNode = ray.distanceSqToPoint(st.nodeHitCenter);
+        const dBar = ray.distanceSqToPoint(st.barHitCenter);
+        const d = Math.min(dNode, dBar);
+        if (d <= 0.78 * 0.78 && d < bestDistSq) {
+          bestDistSq = d;
+          bestId = `deep:L${st.index}`;
+        }
+      }
+      return bestId;
+    }
+
     let bestId: string | null = null;
     let bestDistSq = Infinity;
 
@@ -231,6 +401,15 @@ export class BackpropView implements VisualizationSceneHandle {
       if (distSq <= nv.hitRadius * nv.hitRadius && distSq < bestDistSq) {
         bestDistSq = distSq;
         bestId = `node:${nv.id}`;
+      }
+    }
+    if (bestId !== null) return bestId;
+
+    for (let i = 0; i < this.plateCorners.length; i++) {
+      const distSq = ray.distanceSqToPoint(this.plateCorners[i].hitCenter);
+      if (distSq <= 0.36 * 0.36 && distSq < bestDistSq) {
+        bestDistSq = distSq;
+        bestId = `corner:${i}`;
       }
     }
     if (bestId !== null) return bestId;
@@ -264,6 +443,70 @@ export class BackpropView implements VisualizationSceneHandle {
     const snapImmediate = payload.step === 0;
     this.latestPayload = payload;
 
+    const isDeep = payload.mode === 'deep-chain';
+    this.shallowGroup.visible = !isDeep;
+    this.deepGroup.visible = isDeep;
+
+    if (isDeep) {
+      this.applyDeepPayload(payload, snapImmediate);
+    } else {
+      this.applyShallowPayload(payload, snapImmediate);
+    }
+
+    this.syncVisualStates();
+    this.syncDynamicGeometry();
+  }
+
+  clearTransient(): void {
+    this.hoveredId = null;
+    this.emphasisKey = null;
+    this.waveElapsed = -1;
+    this.syncVisualStates();
+  }
+
+  update(dt: number): void {
+    this.elapsed += dt;
+    const snap = dt >= 0.2;
+    const alpha = snap ? 1 : 1 - Math.exp(-12 * Math.max(0, dt));
+    const stepDt = Math.max(0, Math.min(dt, 0.1));
+
+    if (this.latestPayload?.mode === 'deep-chain') {
+      this.updateDeep(alpha, stepDt);
+    } else {
+      this.updateShallow(alpha, stepDt, snap);
+    }
+
+    this.syncDynamicGeometry();
+  }
+
+  dispose(): void {
+    disposeObject(this.root);
+    this.nodeVisuals.clear();
+    this.edgeVisuals.clear();
+    this.cornerPads.length = 0;
+    this.plateCorners.length = 0;
+    this.deepStations.length = 0;
+    this.deepLinks.length = 0;
+    this.plateColAttr = null;
+    this.hingeLine1 = null;
+    this.hingePos1 = null;
+    this.hingeLine2 = null;
+    this.hingePos2 = null;
+    this.plateBracket = null;
+    this.lossRailFwdMat = null;
+    this.lossRailBwdMat = null;
+    this.lossFwdPulse = null;
+    this.lossBwdPulse = null;
+    this.lossBwdPulseMat = null;
+    this.lossTowerMesh = null;
+    this.lossTowerWire = null;
+    this.deepLossMesh = null;
+    this.deepLossWire = null;
+    this.deepLossLabel = null;
+    this.latestPayload = null;
+  }
+
+  private applyShallowPayload(payload: BackpropPayload, snapImmediate: boolean): void {
     const modeTag = payload.mode === 'xor-batch' ? 'XOR BATCH' : 'SINGLE CORNER';
     const actTag = payload.activation === 'tanh' ? 'TANH' : 'RELU';
     this.topBanner.setText(
@@ -280,17 +523,16 @@ export class BackpropView implements VisualizationSceneHandle {
     } else if (payload.mode === 'xor-batch') {
       const pct = Math.round(payload.batchAccuracy * 100);
       this.bottomBanner.setText(
-        `XOR ACCURACY ${pct}% · MEAN LOSS ${payload.batchLoss.toFixed(4)} · CLICK ANY NODE OR EDGE TO INSPECT`,
+        `XOR ACCURACY ${pct}% · MEAN LOSS ${payload.batchLoss.toFixed(4)} · CLICK ANY NODE, EDGE, OR CORNER`,
         payload.converged ? PALETTE.phosphor : PALETTE.cyan,
       );
     } else {
       this.bottomBanner.setText(
-        `CORNER LOSS ${payload.loss.toFixed(4)} · HOVER OR CLICK ANY NODE / EDGE FOR CHAIN-RULE POPUP`,
+        `CORNER LOSS ${payload.loss.toFixed(4)} · HOVER/CLICK GRAPH OR 2D XOR PLATE`,
         PALETTE.frame,
       );
     }
 
-    // Update node sprites and target bars
     for (const id of ALL_NODE_IDS) {
       const nv = this.nodeVisuals.get(id)!;
       const node = payload.nodes[id];
@@ -309,7 +551,7 @@ export class BackpropView implements VisualizationSceneHandle {
       let botText = '';
       let botColor = PALETTE.cyan;
       if (id === 'x1' || id === 'x2') {
-        botText = `INPUT`;
+        botText = 'INPUT';
         botColor = PALETTE.frame;
       } else if (id === 'loss') {
         botText = `∂L/∂ŷ ${node.downstreamGrad >= 0 ? '+' : ''}${node.downstreamGrad.toFixed(2)}`;
@@ -326,12 +568,12 @@ export class BackpropView implements VisualizationSceneHandle {
         nv.slopeSprite.setText(botText, botColor);
       }
 
-      const normVal = id === 'loss' ? Math.min(1, node.value * 2.2) : Math.min(1, Math.abs(node.value));
+      const normVal =
+        id === 'loss' ? Math.min(1, node.value * 2.2) : Math.min(1, Math.abs(node.value));
       nv.targetCoreScale = Math.max(0.08, normVal);
       if (snapImmediate) nv.currCoreScale = nv.targetCoreScale;
     }
 
-    // Loss tower elevation
     this.targetLossH = Math.max(0.18, Math.min(LOSS_MAX_H, payload.loss * 5.2 + 0.16));
     this.targetLossBwdMag = Math.min(1, Math.abs(payload.nodes.loss.downstreamGrad) * 1.4);
     if (snapImmediate) {
@@ -339,7 +581,6 @@ export class BackpropView implements VisualizationSceneHandle {
       this.currLossBwdMag = this.targetLossBwdMag;
     }
 
-    // Update edge weights, gradients, and pulse magnitudes
     for (const id of ALL_EDGE_IDS) {
       const ev = this.edgeVisuals.get(id)!;
       const edge = payload.edges[id];
@@ -355,14 +596,15 @@ export class BackpropView implements VisualizationSceneHandle {
       ev.fwdPositive = edge.forwardSignal >= 0;
       ev.targetFwdMag = Math.min(1, Math.abs(edge.forwardSignal) * 1.15);
       ev.targetBwdMag =
-        Math.abs(edge.grad) < 0.002 ? 0 : Math.min(1, Math.abs(edge.grad) / Math.max(0.08, payload.maxAbsGrad));
+        Math.abs(edge.grad) < 0.002
+          ? 0
+          : Math.min(1, Math.abs(edge.grad) / Math.max(0.08, payload.maxAbsGrad));
       if (snapImmediate) {
         ev.currFwdMag = ev.targetFwdMag;
         ev.currBwdMag = ev.targetBwdMag;
       }
     }
 
-    // Update 4-corner XOR pads
     for (let i = 0; i < payload.corners.length && i < this.cornerPads.length; i++) {
       const c = payload.corners[i];
       const pad = this.cornerPads[i];
@@ -379,22 +621,145 @@ export class BackpropView implements VisualizationSceneHandle {
       }
     }
 
-    this.syncVisualStates();
-    this.syncDynamicGeometry();
+    if (this.plateColAttr) {
+      const probs = payload.xorGridProbs;
+      const arr = this.plateColAttr.array as Float32Array;
+      for (let i = 0; i < probs.length; i++) {
+        const pr = probs[i];
+        if (Math.abs(pr - 0.5) < 0.09) {
+          this.tmpColor.copy(PALETTE.cyan);
+        } else if (pr >= 0.5) {
+          this.tmpColor.copy(PALETTE.dim).lerp(PALETTE.amber, 0.25 + (pr - 0.5) * 1.4);
+        } else {
+          this.tmpColor.copy(PALETTE.dim).lerp(PALETTE.phosphor, 0.25 + (0.5 - pr) * 1.4);
+        }
+        arr[i * 3] = this.tmpColor.r;
+        arr[i * 3 + 1] = this.tmpColor.g;
+        arr[i * 3 + 2] = this.tmpColor.b;
+      }
+      this.plateColAttr.needsUpdate = true;
+    }
+
+    const h1 = payload.xorHingeLines.find((h) => h.id === 'h1');
+    if (this.hingeLine1 && this.hingePos1) {
+      if (h1) {
+        const [ax, az] = xorToPlateXZ(h1.x1, h1.y1);
+        const [bx, bz] = xorToPlateXZ(h1.x2, h1.y2);
+        this.hingePos1.setXYZ(0, ax, 0.075, az);
+        this.hingePos1.setXYZ(1, bx, 0.075, bz);
+        this.hingePos1.needsUpdate = true;
+        this.hingeLine1.computeLineDistances();
+        this.hingeLine1.visible = true;
+      } else {
+        this.hingeLine1.visible = false;
+      }
+    }
+
+    const h2 = payload.xorHingeLines.find((h) => h.id === 'h2');
+    if (this.hingeLine2 && this.hingePos2) {
+      if (h2) {
+        const [ax, az] = xorToPlateXZ(h2.x1, h2.y1);
+        const [bx, bz] = xorToPlateXZ(h2.x2, h2.y2);
+        this.hingePos2.setXYZ(0, ax, 0.08, az);
+        this.hingePos2.setXYZ(1, bx, 0.08, bz);
+        this.hingePos2.needsUpdate = true;
+        this.hingeLine2.computeLineDistances();
+        this.hingeLine2.visible = true;
+      } else {
+        this.hingeLine2.visible = false;
+      }
+    }
+
+    for (let i = 0; i < payload.corners.length && i < this.plateCorners.length; i++) {
+      const c = payload.corners[i];
+      const pc = this.plateCorners[i];
+      const col = c.correct ? PALETTE.phosphor : PALETTE.amber;
+      pc.fillMat.color.copy(col);
+      pc.frameMat.color.copy(i === payload.selectedSample ? PALETTE.cyan : col);
+      if (i === payload.selectedSample && this.plateBracket) {
+        this.plateBracket.position.set(pc.hitCenter.x, 0.14, pc.hitCenter.z);
+      }
+    }
   }
 
-  clearTransient(): void {
-    this.hoveredId = null;
-    this.emphasisKey = null;
-    this.syncVisualStates();
+  private applyDeepPayload(payload: BackpropPayload, snapImmediate: boolean): void {
+    const skipTag = payload.skipConnections ? 'RESIDUAL +x SKIP ON' : 'PLAIN CHAIN (NO SKIPS)';
+    const clipTag = payload.clipGradients ? ' · CLIP ∇≤1.0' : '';
+    this.topBanner.setText(
+      `DWG-003 // 6-LAYER ${payload.deepActivation.toUpperCase()} (${payload.deepWeightScale.toFixed(2)}×) · ${skipTag}${clipTag}`,
+      payload.skipConnections ? PALETTE.phosphor : PALETTE.cyan,
+    );
+
+    const ratioText =
+      payload.deepGradRatio < 0.01
+        ? payload.deepGradRatio.toExponential(1)
+        : payload.deepGradRatio.toFixed(2);
+    this.bottomBanner.setText(
+      `L₁/L₆ BLAME RATIO: ${ratioText}× · GLOBAL ‖∇‖ ${payload.deepGlobalGradNorm.toFixed(3)} · CLICK ANY BAR OR SKIP ARCH`,
+      payload.deepDiverged
+        ? PALETTE.amber
+        : payload.skipConnections
+          ? PALETTE.phosphor
+          : PALETTE.magenta,
+    );
+
+    for (let l = 0; l < this.deepStations.length && l < payload.deepLayers.length; l++) {
+      const st = this.deepStations[l];
+      const layer = payload.deepLayers[l];
+      st.status = layer.status;
+      st.skipArchGroup.visible = payload.skipConnections;
+      st.targetCoreScale = Math.max(0.1, Math.min(1.0, layer.actNorm * 0.72));
+      st.targetBarH = Math.max(
+        0.1,
+        Math.min(3.5, Math.log10(1 + layer.effectiveWeightGradNorm * 18) * 2.1),
+      );
+      st.targetBwdMag = Math.min(1, Math.log10(1 + layer.upstreamGradNorm * 10) * 0.85);
+      if (snapImmediate) {
+        st.currCoreScale = st.targetCoreScale;
+        st.currBarH = st.targetBarH;
+        st.currBwdMag = st.targetBwdMag;
+      }
+
+      const barCol =
+        layer.status === 'frozen'
+          ? PALETTE.cyan
+          : layer.status === 'exploding'
+            ? PALETTE.amber
+            : PALETTE.magenta;
+      st.barFillMat.color.copy(barCol);
+      st.barFillMat.opacity = layer.status === 'frozen' ? 0.14 : 0.34;
+      st.barWireMat.color.copy(barCol);
+
+      const gText =
+        layer.status === 'frozen'
+          ? 'FROZEN'
+          : layer.status === 'exploding'
+            ? `EXPL ${layer.effectiveWeightGradNorm.toFixed(1)}`
+            : `∇ ${layer.effectiveWeightGradNorm.toFixed(3)}`;
+      if (gText !== st.lastGradText) {
+        st.lastGradText = gText;
+        st.gradLabel.setText(gText, barCol);
+      }
+    }
+
+    for (let l = 0; l < this.deepLinks.length; l++) {
+      const link = this.deepLinks[l];
+      const layer = payload.deepLayers[l + 1];
+      if (!layer) continue;
+      link.targetBwdMag = Math.min(1, Math.log10(1 + layer.upstreamGradNorm * 10) * 0.85);
+      if (snapImmediate) link.currBwdMag = link.targetBwdMag;
+    }
+
+    this.targetDeepLossH = Math.max(0.18, Math.min(LOSS_MAX_H, payload.deepLoss * 2.8 + 0.18));
+    if (snapImmediate) this.currDeepLossH = this.targetDeepLossH;
+    const lossText = `L=${payload.deepLoss.toFixed(3)}`;
+    if (lossText !== this.lastDeepLossText && this.deepLossLabel) {
+      this.lastDeepLossText = lossText;
+      this.deepLossLabel.setText(lossText, payload.deepDiverged ? PALETTE.amber : PALETTE.cyan);
+    }
   }
 
-  update(dt: number): void {
-    this.elapsed += dt;
-    const snap = dt >= 0.2;
-    const alpha = snap ? 1 : 1 - Math.exp(-12 * Math.max(0, dt));
-    const stepDt = Math.max(0, Math.min(dt, 0.1));
-
+  private updateShallow(alpha: number, stepDt: number, snap: boolean): void {
     this.currLossH += (this.targetLossH - this.currLossH) * alpha;
     this.currLossBwdMag += (this.targetLossBwdMag - this.currLossBwdMag) * alpha;
 
@@ -406,51 +771,105 @@ export class BackpropView implements VisualizationSceneHandle {
     const fwdActive = pass === 'both' || pass === 'forward';
     const bwdActive = pass === 'both' || pass === 'backward';
 
+    let waveU = -1;
+    if (this.waveElapsed >= 0) {
+      if (snap) {
+        this.waveElapsed = -1;
+      } else {
+        this.waveElapsed += stepDt;
+        waveU = this.waveElapsed / this.waveDuration;
+        if (waveU >= 1) {
+          this.waveElapsed = -1;
+          waveU = -1;
+        }
+      }
+    }
+
     for (const ev of this.edgeVisuals.values()) {
       ev.currFwdMag += (ev.targetFwdMag - ev.currFwdMag) * alpha;
       ev.currBwdMag += (ev.targetBwdMag - ev.currBwdMag) * alpha;
 
-      ev.fwdPhase = (ev.fwdPhase + stepDt * (0.42 + ev.currFwdMag * 0.55)) % 1;
-      ev.bwdPhase = (ev.bwdPhase + stepDt * (0.35 + ev.currBwdMag * 0.72)) % 1;
+      const isInputEdge = ev.from === 'x1' || ev.from === 'x2';
 
-      ev.fwdPulse.position.lerpVectors(ev.fwdStart, ev.fwdEnd, ev.fwdPhase);
-      ev.fwdPulse.visible = this.showPulses && fwdActive && ev.currFwdMag > 0.04;
-      ev.fwdPulse.scale.setScalar(0.65 + ev.currFwdMag * 0.75);
-
-      ev.bwdPulse.position.lerpVectors(ev.bwdEnd, ev.bwdStart, ev.bwdPhase);
-      ev.bwdPulse.visible = this.showPulses && bwdActive && ev.currBwdMag > 0.025;
-      ev.bwdPulse.scale.setScalar(0.5 + ev.currBwdMag * 1.15);
-      ev.bwdPulseMat.opacity = Math.min(1, 0.2 + ev.currBwdMag * 0.8);
+      if (waveU >= 0) {
+        const fwdWin = isInputEdge ? [0, 0.22] : [0.2, 0.42];
+        const bwdWin = isInputEdge ? [0.8, 1.0] : [0.66, 0.82];
+        const fT = (waveU - fwdWin[0]) / (fwdWin[1] - fwdWin[0]);
+        const bT = (waveU - bwdWin[0]) / (bwdWin[1] - bwdWin[0]);
+        const showF = fT >= 0 && fT <= 1;
+        const showB = bT >= 0 && bT <= 1 && ev.currBwdMag > 0.025;
+        ev.fwdPulse.position.lerpVectors(ev.fwdStart, ev.fwdEnd, clamp01(fT));
+        ev.fwdPulse.visible = this.showPulses && showF;
+        ev.fwdPulse.scale.setScalar(1.55);
+        ev.bwdPulse.position.lerpVectors(ev.bwdEnd, ev.bwdStart, clamp01(bT));
+        ev.bwdPulse.visible = this.showPulses && showB;
+        ev.bwdPulse.scale.setScalar(1.6 * Math.max(0.45, ev.currBwdMag));
+        ev.bwdPulseMat.opacity = Math.min(1, 0.4 + ev.currBwdMag * 0.6);
+      } else {
+        ev.fwdPhase = (ev.fwdPhase + stepDt * (0.42 + ev.currFwdMag * 0.55)) % 1;
+        ev.bwdPhase = (ev.bwdPhase + stepDt * (0.35 + ev.currBwdMag * 0.72)) % 1;
+        ev.fwdPulse.position.lerpVectors(ev.fwdStart, ev.fwdEnd, ev.fwdPhase);
+        ev.fwdPulse.visible = this.showPulses && fwdActive && ev.currFwdMag > 0.04;
+        ev.fwdPulse.scale.setScalar(0.65 + ev.currFwdMag * 0.75);
+        ev.bwdPulse.position.lerpVectors(ev.bwdEnd, ev.bwdStart, ev.bwdPhase);
+        ev.bwdPulse.visible = this.showPulses && bwdActive && ev.currBwdMag > 0.025;
+        ev.bwdPulse.scale.setScalar(0.5 + ev.currBwdMag * 1.15);
+        ev.bwdPulseMat.opacity = Math.min(1, 0.2 + ev.currBwdMag * 0.8);
+      }
     }
 
-    this.lossFwdPhase = (this.lossFwdPhase + stepDt * 0.65) % 1;
-    this.lossBwdPhase = (this.lossBwdPhase + stepDt * (0.4 + this.currLossBwdMag * 0.75)) % 1;
-    if (this.lossFwdPulse) {
-      this.lossFwdPulse.position.lerpVectors(this.lossFwdStart, this.lossFwdEnd, this.lossFwdPhase);
-      this.lossFwdPulse.visible = this.showPulses && fwdActive;
+    if (this.lossFwdPulse && this.lossBwdPulse && this.lossBwdPulseMat) {
+      if (waveU >= 0) {
+        const lfT = (waveU - 0.36) / 0.1;
+        const lbT = (waveU - 0.56) / 0.12;
+        this.lossFwdPulse.position.lerpVectors(this.lossFwdStart, this.lossFwdEnd, clamp01(lfT));
+        this.lossFwdPulse.visible = this.showPulses && lfT >= 0 && lfT <= 1;
+        this.lossBwdPulse.position.lerpVectors(this.lossBwdStart, this.lossBwdEnd, clamp01(lbT));
+        this.lossBwdPulse.visible = this.showPulses && lbT >= 0 && lbT <= 1;
+        this.lossBwdPulseMat.opacity = 1.0;
+        if (this.lossTowerWire) {
+          const mat = this.lossTowerWire.material as THREE.LineBasicMaterial;
+          mat.color.copy(waveU >= 0.46 && waveU <= 0.56 ? PALETTE.magenta : PALETTE.amber);
+        }
+      } else {
+        this.lossFwdPhase = (this.lossFwdPhase + stepDt * 0.65) % 1;
+        this.lossBwdPhase = (this.lossBwdPhase + stepDt * (0.4 + this.currLossBwdMag * 0.75)) % 1;
+        this.lossFwdPulse.position.lerpVectors(this.lossFwdStart, this.lossFwdEnd, this.lossFwdPhase);
+        this.lossFwdPulse.visible = this.showPulses && fwdActive;
+        this.lossBwdPulse.position.lerpVectors(this.lossBwdStart, this.lossBwdEnd, this.lossBwdPhase);
+        this.lossBwdPulse.visible = this.showPulses && bwdActive && this.currLossBwdMag > 0.02;
+        this.lossBwdPulseMat.opacity = Math.min(1, 0.25 + this.currLossBwdMag * 0.75);
+        if (this.lossTowerWire) {
+          const mat = this.lossTowerWire.material as THREE.LineBasicMaterial;
+          mat.color.copy(PALETTE.amber);
+        }
+      }
     }
-    if (this.lossBwdPulse && this.lossBwdPulseMat) {
-      this.lossBwdPulse.position.lerpVectors(this.lossBwdStart, this.lossBwdEnd, this.lossBwdPhase);
-      this.lossBwdPulse.visible = this.showPulses && bwdActive && this.currLossBwdMag > 0.02;
-      this.lossBwdPulseMat.opacity = Math.min(1, 0.25 + this.currLossBwdMag * 0.75);
-    }
-
-    this.syncDynamicGeometry();
   }
 
-  dispose(): void {
-    disposeObject(this.root);
-    this.nodeVisuals.clear();
-    this.edgeVisuals.clear();
-    this.cornerPads.length = 0;
-    this.lossRailFwdMat = null;
-    this.lossRailBwdMat = null;
-    this.lossFwdPulse = null;
-    this.lossBwdPulse = null;
-    this.lossBwdPulseMat = null;
-    this.lossTowerMesh = null;
-    this.lossTowerWire = null;
-    this.latestPayload = null;
+  private updateDeep(alpha: number, stepDt: number): void {
+    this.currDeepLossH += (this.targetDeepLossH - this.currDeepLossH) * alpha;
+    const skipOn = Boolean(this.latestPayload?.skipConnections);
+
+    for (const st of this.deepStations) {
+      st.currCoreScale += (st.targetCoreScale - st.currCoreScale) * alpha;
+      st.currBarH += (st.targetBarH - st.currBarH) * alpha;
+      st.currBwdMag += (st.targetBwdMag - st.currBwdMag) * alpha;
+      st.skipPhase = (st.skipPhase + stepDt * 0.55) % 1;
+      samplePolyline(st.skipCurvePoints, 1 - st.skipPhase, st.skipPulse.position);
+      st.skipPulse.visible = this.showPulses && skipOn;
+    }
+
+    for (const link of this.deepLinks) {
+      link.currBwdMag += (link.targetBwdMag - link.currBwdMag) * alpha;
+      link.fwdPhase = (link.fwdPhase + stepDt * 0.55) % 1;
+      link.bwdPhase = (link.bwdPhase + stepDt * (0.3 + link.currBwdMag * 0.72)) % 1;
+      link.fwdPulse.position.lerpVectors(link.fwdStart, link.fwdEnd, link.fwdPhase);
+      link.fwdPulse.visible = this.showPulses;
+      link.bwdPulse.position.lerpVectors(link.bwdEnd, link.bwdStart, link.bwdPhase);
+      link.bwdPulse.visible = this.showPulses && link.currBwdMag > 0.04;
+      link.bwdPulseMat.opacity = Math.min(1, 0.2 + link.currBwdMag * 0.8);
+    }
   }
 
   private syncDynamicGeometry(): void {
@@ -465,6 +884,22 @@ export class BackpropView implements VisualizationSceneHandle {
       this.lossTowerMesh.position.y = LOSS_BASE_Y + h * 0.5;
       this.lossTowerWire.scale.set(1, h, 1);
       this.lossTowerWire.position.y = LOSS_BASE_Y + h * 0.5;
+    }
+    for (const st of this.deepStations) {
+      st.coreMesh.scale.set(1, Math.max(0.08, st.currCoreScale), 1);
+      const bh = Math.max(0.1, st.currBarH);
+      st.barMesh.scale.set(1, bh, 1);
+      st.barMesh.position.y = LOSS_BASE_Y + bh * 0.5;
+      st.barWire.scale.set(1, bh, 1);
+      st.barWire.position.y = LOSS_BASE_Y + bh * 0.5;
+      st.gradLabel.sprite.position.set(st.x, LOSS_BASE_Y + bh + 0.26, DEEP_BAR_Z);
+    }
+    if (this.deepLossMesh && this.deepLossWire) {
+      const h = Math.max(0.14, this.currDeepLossH);
+      this.deepLossMesh.scale.set(1, h, 1);
+      this.deepLossMesh.position.y = LOSS_BASE_Y + h * 0.5;
+      this.deepLossWire.scale.set(1, h, 1);
+      this.deepLossWire.position.y = LOSS_BASE_Y + h * 0.5;
     }
   }
 
@@ -483,7 +918,13 @@ export class BackpropView implements VisualizationSceneHandle {
         (activeKey === 'loss-node' && nv.id === 'loss') ||
         (activeKey === 'output-slope' && nv.id === 'yhat') ||
         (activeKey === 'hidden-slope' && (nv.id === 'h1' || nv.id === 'h2'));
-      const satColor = node?.saturated ? PALETTE.amber : nv.id === 'loss' ? PALETTE.amber : nv.id === 'yhat' ? PALETTE.cyan : PALETTE.phosphor;
+      const satColor = node?.saturated
+        ? PALETTE.amber
+        : nv.id === 'loss'
+          ? PALETTE.amber
+          : nv.id === 'yhat'
+            ? PALETTE.cyan
+            : PALETTE.phosphor;
       nv.wireMat.color.copy(activeKey === selfId ? PALETTE.cyan : satColor);
       nv.wireMat.opacity = match ? (activeKey === selfId ? 1.0 : 0.85) : 0.28;
       nv.fillMat.opacity = match ? (activeKey === selfId ? 0.28 : 0.12) : 0.04;
@@ -498,60 +939,90 @@ export class BackpropView implements VisualizationSceneHandle {
         activeKey === 'fwd-pass' ||
         activeKey === 'bwd-pass' ||
         (activeKey === 'hidden-weights' && isHiddenEdge) ||
-        (activeKey === 'hidden-slope' && (ev.to === 'h1' || ev.to === 'h2' || ev.from === 'h1' || ev.from === 'h2')) ||
+        (activeKey === 'hidden-slope' &&
+          (ev.to === 'h1' || ev.to === 'h2' || ev.from === 'h1' || ev.from === 'h2')) ||
         (activeKey === 'output-slope' && ev.to === 'yhat');
 
-      const fwdEmph = activeKey === 'fwd-pass' || activeKey === selfId || activeKey === 'hidden-weights';
-      const bwdEmph = activeKey === 'bwd-pass' || activeKey === selfId || activeKey === 'hidden-slope' || activeKey === 'output-slope';
+      const fwdEmph =
+        activeKey === 'fwd-pass' || activeKey === selfId || activeKey === 'hidden-weights';
+      const bwdEmph =
+        activeKey === 'bwd-pass' ||
+        activeKey === selfId ||
+        activeKey === 'hidden-slope' ||
+        activeKey === 'output-slope';
 
       ev.fwdLineMat.color.copy(ev.fwdPositive ? PALETTE.phosphor : PALETTE.amber);
-      ev.fwdLineMat.opacity =
-        !fwdMode ? 0.12 : fwdEmph ? 0.92 : match ? 0.5 : 0.16;
+      ev.fwdLineMat.opacity = !fwdMode ? 0.12 : fwdEmph ? 0.92 : match ? 0.5 : 0.16;
       ev.fwdPulseMat.color.copy(ev.fwdPositive ? PALETTE.phosphor : PALETTE.amber);
 
       ev.bwdLineMat.color.copy(activeKey === selfId ? PALETTE.cyan : PALETTE.magenta);
       const gradAlive = ev.targetBwdMag > 0.025;
-      ev.bwdLineMat.opacity =
-        !bwdMode ? 0.1 : !gradAlive ? 0.14 : bwdEmph ? 0.95 : match ? 0.42 + ev.targetBwdMag * 0.45 : 0.12;
+      ev.bwdLineMat.opacity = !bwdMode
+        ? 0.1
+        : !gradAlive
+          ? 0.14
+          : bwdEmph
+            ? 0.95
+            : match
+              ? 0.42 + ev.targetBwdMag * 0.45
+              : 0.12;
     }
 
     if (this.lossRailFwdMat) {
-      this.lossRailFwdMat.opacity = fwdMode ? (activeKey === 'fwd-pass' || activeKey === 'loss-node' ? 0.95 : 0.55) : 0.14;
+      this.lossRailFwdMat.opacity = fwdMode
+        ? activeKey === 'fwd-pass' || activeKey === 'loss-node'
+          ? 0.95
+          : 0.55
+        : 0.14;
     }
     if (this.lossRailBwdMat) {
-      this.lossRailBwdMat.opacity = bwdMode ? (activeKey === 'bwd-pass' || activeKey === 'loss-node' ? 0.95 : 0.72) : 0.14;
+      this.lossRailBwdMat.opacity = bwdMode
+        ? activeKey === 'bwd-pass' || activeKey === 'loss-node'
+          ? 0.95
+          : 0.72
+        : 0.14;
+    }
+
+    for (const st of this.deepStations) {
+      const isActive = activeKey === `deep:L${st.index}` || activeKey === `deep:skip${st.index}`;
+      const match =
+        activeKey === null ||
+        isActive ||
+        (activeKey === 'deep-skip' && this.latestPayload?.skipConnections) ||
+        activeKey === 'deep-skyline';
+      st.nodeWireMat.color.copy(isActive ? PALETTE.cyan : PALETTE.phosphor);
+      st.nodeWireMat.opacity = match ? 0.9 : 0.25;
+      st.barWireMat.opacity = match ? 0.95 : 0.3;
     }
   }
 
-  private buildStaticChrome(): void {
-    const plateGeom = new THREE.BoxGeometry(10.4, 0.04, 6.2);
+  private buildShallowChrome(): void {
+    const plateGeom = new THREE.BoxGeometry(8.6, 0.04, 5.2);
     const plateEdges = new THREE.EdgesGeometry(plateGeom);
     plateGeom.dispose();
     const plate = new THREE.LineSegments(
       plateEdges,
-      new THREE.LineBasicMaterial({ color: PALETTE.frame, transparent: true, opacity: 0.48 }),
+      new THREE.LineBasicMaterial({ color: PALETTE.frame, transparent: true, opacity: 0.45 }),
     );
-    plate.position.set(0.1, 0.02, 0.05);
-    this.chromeGroup.add(plate);
+    plate.position.set(-1.1, 0.02, 0.0);
+    this.shallowGroup.add(plate);
 
     const colHeaders: readonly { x: number; text: string; color: THREE.Color }[] = [
-      { x: -4.1, text: 'INPUT x', color: PALETTE.frame },
-      { x: -1.15, text: 'HIDDEN h', color: PALETTE.phosphor },
-      { x: 1.85, text: 'OUTPUT ŷ', color: PALETTE.cyan },
-      { x: 4.25, text: 'LOSS L', color: PALETTE.amber },
+      { x: -4.65, text: 'INPUT x', color: PALETTE.frame },
+      { x: -2.05, text: 'HIDDEN h', color: PALETTE.phosphor },
+      { x: 0.45, text: 'OUTPUT ŷ', color: PALETTE.cyan },
+      { x: 2.45, text: 'LOSS L', color: PALETTE.amber },
     ];
     for (const col of colHeaders) {
-      const sprite = createTextSprite(col.text, col.color, 0.24);
-      sprite.position.set(col.x, 0.09, -2.55);
-      this.chromeGroup.add(sprite);
+      const sprite = createTextSprite(col.text, col.color, 0.22);
+      sprite.position.set(col.x, 0.09, -2.35);
+      this.shallowGroup.add(sprite);
     }
-
-    this.chromeGroup.add(this.topBanner.sprite, this.bottomBanner.sprite);
   }
 
   private buildNodes(): void {
     for (const id of ALL_NODE_IDS) {
-      const pos = NODE_POS[id];
+      const pos = SHALLOW_NODE_POS[id];
       const group = new THREE.Group();
       group.position.copy(pos);
 
@@ -568,62 +1039,56 @@ export class BackpropView implements VisualizationSceneHandle {
         opacity: 0.85,
       });
 
-      const boxW = isLoss ? 0.72 : 0.94;
-      const boxH = isLoss ? 0.22 : 0.68;
-      const boxD = isLoss ? 0.72 : 0.94;
       let coreMesh: THREE.Mesh | null = null;
-      let coreMat: THREE.MeshBasicMaterial | null = null;
-
       if (!isLoss) {
-        const boxGeom = new THREE.BoxGeometry(boxW, boxH, boxD);
+        const boxGeom = new THREE.BoxGeometry(0.88, 0.66, 0.88);
         const mesh = new THREE.Mesh(boxGeom, fillMat);
-        const edges = new THREE.EdgesGeometry(boxGeom);
-        const frame = new THREE.LineSegments(edges, wireMat);
+        const frame = new THREE.LineSegments(new THREE.EdgesGeometry(boxGeom), wireMat);
         group.add(mesh, frame);
 
-        coreMat = new THREE.MeshBasicMaterial({
-          color: id === 'yhat' ? PALETTE.cyan : PALETTE.phosphor,
-          transparent: true,
-          opacity: 0.45,
-          depthWrite: false,
-        });
-        coreMesh = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.56, 0.42), coreMat);
+        coreMesh = new THREE.Mesh(
+          new THREE.BoxGeometry(0.38, 0.54, 0.38),
+          new THREE.MeshBasicMaterial({
+            color: id === 'yhat' ? PALETTE.cyan : PALETTE.phosphor,
+            transparent: true,
+            opacity: 0.45,
+            depthWrite: false,
+          }),
+        );
         group.add(coreMesh);
       } else {
-        // Vertical loss tower rising from floor
-        const towerGeom = new THREE.BoxGeometry(0.68, 1, 0.68);
+        const towerGeom = new THREE.BoxGeometry(0.62, 1, 0.62);
         this.lossTowerMesh = new THREE.Mesh(towerGeom, fillMat);
-        const towerEdges = new THREE.EdgesGeometry(towerGeom);
-        this.lossTowerWire = new THREE.LineSegments(towerEdges, wireMat);
+        this.lossTowerWire = new THREE.LineSegments(new THREE.EdgesGeometry(towerGeom), wireMat);
         this.lossTowerMesh.position.set(pos.x, LOSS_BASE_Y + 0.5, pos.z);
         this.lossTowerWire.position.set(pos.x, LOSS_BASE_Y + 0.5, pos.z);
         this.nodesGroup.add(this.lossTowerMesh, this.lossTowerWire);
       }
 
-      // Grounding pedestal drop-line to floor y=0.03
       const dropGeom = new THREE.BufferGeometry().setFromPoints([
         new THREE.Vector3(pos.x, 0.03, pos.z),
-        new THREE.Vector3(pos.x, isLoss ? 0.08 : pos.y - boxH * 0.5, pos.z),
+        new THREE.Vector3(pos.x, isLoss ? 0.08 : pos.y - 0.33, pos.z),
       ]);
-      const dropLine = new THREE.Line(
-        dropGeom,
-        new THREE.LineBasicMaterial({ color: PALETTE.dim, transparent: true, opacity: 0.8 }),
+      this.nodesGroup.add(
+        new THREE.Line(
+          dropGeom,
+          new THREE.LineBasicMaterial({ color: PALETTE.dim, transparent: true, opacity: 0.8 }),
+        ),
       );
-      this.nodesGroup.add(dropLine);
 
       const labelSprite = createDynamicTextSprite({
         widthPx: 300,
         heightPx: 60,
-        worldHeight: 0.25,
-        fontPx: 34,
+        worldHeight: 0.24,
+        fontPx: 33,
       });
       labelSprite.sprite.position.set(0, isLoss ? 1.85 : 0.72, 0);
 
       const slopeSprite = createDynamicTextSprite({
         widthPx: 360,
         heightPx: 52,
-        worldHeight: 0.2,
-        fontPx: 26,
+        worldHeight: 0.19,
+        fontPx: 25,
       });
       slopeSprite.sprite.position.set(0, isLoss ? 1.52 : -0.62, 0);
 
@@ -636,11 +1101,10 @@ export class BackpropView implements VisualizationSceneHandle {
         fillMat,
         wireMat,
         coreMesh,
-        coreMat,
         labelSprite,
         slopeSprite,
         hitCenter: isLoss ? new THREE.Vector3(pos.x, 1.1, pos.z) : pos.clone(),
-        hitRadius: 0.78,
+        hitRadius: 0.76,
         lastTopText: '',
         lastBotText: '',
         targetCoreScale: 0.2,
@@ -652,29 +1116,31 @@ export class BackpropView implements VisualizationSceneHandle {
   private buildEdges(): void {
     for (let i = 0; i < EDGE_DEFS.length; i++) {
       const def = EDGE_DEFS[i];
-      const pFrom = NODE_POS[def.from];
-      const pTo = NODE_POS[def.to];
+      const pFrom = SHALLOW_NODE_POS[def.from];
+      const pTo = SHALLOW_NODE_POS[def.to];
 
-      const fwdStart = new THREE.Vector3(pFrom.x + 0.5, FWD_RAIL_Y, pFrom.z);
-      const fwdEnd = new THREE.Vector3(pTo.x - 0.5, FWD_RAIL_Y, pTo.z);
-      const bwdStart = new THREE.Vector3(pFrom.x + 0.5, BWD_RAIL_Y, pFrom.z);
-      const bwdEnd = new THREE.Vector3(pTo.x - 0.5, BWD_RAIL_Y, pTo.z);
+      const fwdStart = new THREE.Vector3(pFrom.x + 0.45, FWD_RAIL_Y, pFrom.z);
+      const fwdEnd = new THREE.Vector3(pTo.x - 0.45, FWD_RAIL_Y, pTo.z);
+      const bwdStart = new THREE.Vector3(pFrom.x + 0.45, BWD_RAIL_Y, pFrom.z);
+      const bwdEnd = new THREE.Vector3(pTo.x - 0.45, BWD_RAIL_Y, pTo.z);
 
-      const fwdGeom = new THREE.BufferGeometry().setFromPoints([fwdStart, fwdEnd]);
       const fwdLineMat = new THREE.LineBasicMaterial({
         color: PALETTE.phosphor,
         transparent: true,
         opacity: 0.55,
       });
-      this.edgesGroup.add(new THREE.Line(fwdGeom, fwdLineMat));
+      this.edgesGroup.add(
+        new THREE.Line(new THREE.BufferGeometry().setFromPoints([fwdStart, fwdEnd]), fwdLineMat),
+      );
 
-      const bwdGeom = new THREE.BufferGeometry().setFromPoints([bwdStart, bwdEnd]);
       const bwdLineMat = new THREE.LineBasicMaterial({
         color: PALETTE.magenta,
         transparent: true,
         opacity: 0.65,
       });
-      this.edgesGroup.add(new THREE.Line(bwdGeom, bwdLineMat));
+      this.edgesGroup.add(
+        new THREE.Line(new THREE.BufferGeometry().setFromPoints([bwdStart, bwdEnd]), bwdLineMat),
+      );
 
       const fwdPulseMat = new THREE.MeshBasicMaterial({ color: PALETTE.phosphor });
       const fwdPulse = new THREE.Mesh(new THREE.OctahedronGeometry(0.11, 0), fwdPulseMat);
@@ -689,8 +1155,8 @@ export class BackpropView implements VisualizationSceneHandle {
       const badge = createDynamicTextSprite({
         widthPx: 380,
         heightPx: 48,
-        worldHeight: 0.19,
-        fontPx: 25,
+        worldHeight: 0.18,
+        fontPx: 24,
       });
       badge.sprite.position
         .lerpVectors(bwdStart, bwdEnd, def.labelT)
@@ -723,27 +1189,28 @@ export class BackpropView implements VisualizationSceneHandle {
       });
     }
 
-    // yhat -> loss connecting rails
-    const lfStart = new THREE.Vector3(NODE_POS.yhat.x + 0.52, FWD_RAIL_Y, 0);
-    const lfEnd = new THREE.Vector3(NODE_POS.loss.x - 0.45, FWD_RAIL_Y, 0);
     this.lossRailFwdMat = new THREE.LineBasicMaterial({
       color: PALETTE.cyan,
       transparent: true,
       opacity: 0.6,
     });
     this.edgesGroup.add(
-      new THREE.Line(new THREE.BufferGeometry().setFromPoints([lfStart, lfEnd]), this.lossRailFwdMat),
+      new THREE.Line(
+        new THREE.BufferGeometry().setFromPoints([this.lossFwdStart, this.lossFwdEnd]),
+        this.lossRailFwdMat,
+      ),
     );
 
-    const lbStart = new THREE.Vector3(NODE_POS.yhat.x + 0.52, BWD_RAIL_Y, 0);
-    const lbEnd = new THREE.Vector3(NODE_POS.loss.x - 0.45, BWD_RAIL_Y, 0);
     this.lossRailBwdMat = new THREE.LineBasicMaterial({
       color: PALETTE.magenta,
       transparent: true,
       opacity: 0.85,
     });
     this.edgesGroup.add(
-      new THREE.Line(new THREE.BufferGeometry().setFromPoints([lbStart, lbEnd]), this.lossRailBwdMat),
+      new THREE.Line(
+        new THREE.BufferGeometry().setFromPoints([this.lossBwdStart, this.lossBwdEnd]),
+        this.lossRailBwdMat,
+      ),
     );
 
     this.lossFwdPulse = new THREE.Mesh(
@@ -764,7 +1231,6 @@ export class BackpropView implements VisualizationSceneHandle {
     const stepX = 2.3;
     const z = 3.05;
     for (let i = 0; i < 4; i++) {
-      const padGeom = new THREE.PlaneGeometry(1.95, 0.54);
       const fillMat = new THREE.MeshBasicMaterial({
         color: PALETTE.phosphor,
         transparent: true,
@@ -772,7 +1238,7 @@ export class BackpropView implements VisualizationSceneHandle {
         depthWrite: false,
         side: THREE.DoubleSide,
       });
-      const fill = new THREE.Mesh(padGeom, fillMat);
+      const fill = new THREE.Mesh(new THREE.PlaneGeometry(1.95, 0.54), fillMat);
       fill.rotation.x = -Math.PI / 2;
       fill.position.set(startX + i * stepX, 0.04, z);
 
@@ -788,13 +1254,337 @@ export class BackpropView implements VisualizationSceneHandle {
       const label = createDynamicTextSprite({
         widthPx: 360,
         heightPx: 54,
-        worldHeight: 0.21,
-        fontPx: 27,
+        worldHeight: 0.2,
+        fontPx: 26,
       });
       label.sprite.position.set(startX + i * stepX, 0.16, z);
 
       this.cornersGroup.add(fill, frame, label.sprite);
       this.cornerPads.push({ frameMat, fillMat, label, lastText: '' });
     }
+  }
+
+  private buildXorDecisionPlate(): void {
+    const res = XOR_GRID_RES;
+    const vertCount = res * res;
+    const positions = new Float32Array(vertCount * 3);
+    const colors = new Float32Array(vertCount * 3);
+    const span = XOR_GRID_MAX - XOR_GRID_MIN;
+
+    for (let r = 0; r < res; r++) {
+      const y = XOR_GRID_MIN + (r / (res - 1)) * span;
+      for (let c = 0; c < res; c++) {
+        const x = XOR_GRID_MIN + (c / (res - 1)) * span;
+        const [wx, wz] = xorToPlateXZ(x, y);
+        const i3 = (r * res + c) * 3;
+        positions[i3] = wx;
+        positions[i3 + 1] = 0.05;
+        positions[i3 + 2] = wz;
+      }
+    }
+
+    const indices: number[] = [];
+    for (let r = 0; r < res - 1; r++) {
+      for (let c = 0; c < res - 1; c++) {
+        const a = r * res + c;
+        const b = a + 1;
+        const d = a + res;
+        const e = d + 1;
+        indices.push(a, b, d, b, e, d);
+      }
+    }
+
+    const gridGeom = new THREE.BufferGeometry();
+    gridGeom.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+    this.plateColAttr = new THREE.BufferAttribute(colors, 3);
+    gridGeom.setAttribute('color', this.plateColAttr);
+    gridGeom.setIndex(indices);
+    const gridMesh = new THREE.Mesh(
+      gridGeom,
+      new THREE.MeshBasicMaterial({
+        vertexColors: true,
+        transparent: true,
+        opacity: 0.58,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+      }),
+    );
+    this.plateGroup.add(gridMesh);
+
+    const outerGeom = new THREE.EdgesGeometry(
+      new THREE.BoxGeometry(XOR_PLATE_HALF * 2, 0.05, XOR_PLATE_HALF * 2),
+    );
+    const outer = new THREE.LineSegments(
+      outerGeom,
+      new THREE.LineBasicMaterial({ color: PALETTE.cyan, transparent: true, opacity: 0.72 }),
+    );
+    outer.position.set(XOR_PLATE_CENTER_X, 0.055, XOR_PLATE_CENTER_Z);
+    this.plateGroup.add(outer);
+
+    const plateTitle = createTextSprite('XOR 2D FOLD', PALETTE.cyan, 0.21);
+    plateTitle.position.set(XOR_PLATE_CENTER_X, 0.14, XOR_PLATE_CENTER_Z - XOR_PLATE_HALF - 0.34);
+    this.plateGroup.add(plateTitle);
+
+    const h1Geom = new THREE.BufferGeometry();
+    this.hingePos1 = new THREE.BufferAttribute(new Float32Array(6), 3);
+    h1Geom.setAttribute('position', this.hingePos1);
+    this.hingeLine1 = new THREE.Line(
+      h1Geom,
+      new THREE.LineDashedMaterial({ color: PALETTE.cyan, dashSize: 0.16, gapSize: 0.1 }),
+    );
+    const h2Geom = new THREE.BufferGeometry();
+    this.hingePos2 = new THREE.BufferAttribute(new Float32Array(6), 3);
+    h2Geom.setAttribute('position', this.hingePos2);
+    this.hingeLine2 = new THREE.Line(
+      h2Geom,
+      new THREE.LineDashedMaterial({ color: PALETTE.magenta, dashSize: 0.16, gapSize: 0.1 }),
+    );
+    this.plateGroup.add(this.hingeLine1, this.hingeLine2);
+
+    for (let i = 0; i < XOR_SAMPLES.length; i++) {
+      const s = XOR_SAMPLES[i];
+      const [px, pz] = xorToPlateXZ(s.x1, s.x2);
+      const fillMat = new THREE.MeshBasicMaterial({
+        color: s.y === 1 ? PALETTE.amber : PALETTE.phosphor,
+        transparent: true,
+        opacity: 0.85,
+      });
+      const frameMat = new THREE.LineBasicMaterial({ color: PALETTE.phosphor });
+      const markerGeom = new THREE.BoxGeometry(0.24, 0.18, 0.24);
+      const marker = new THREE.Mesh(markerGeom, fillMat);
+      marker.position.set(px, 0.14, pz);
+      const frame = new THREE.LineSegments(new THREE.EdgesGeometry(markerGeom), frameMat);
+      frame.position.set(px, 0.14, pz);
+      this.plateGroup.add(marker, frame);
+      this.plateCorners.push({
+        fillMat,
+        frameMat,
+        hitCenter: new THREE.Vector3(px, 0.14, pz),
+      });
+    }
+
+    this.plateBracket = new THREE.LineSegments(
+      new THREE.EdgesGeometry(new THREE.BoxGeometry(0.38, 0.28, 0.38)),
+      new THREE.LineBasicMaterial({ color: PALETTE.cyan }),
+    );
+    this.plateGroup.add(this.plateBracket);
+  }
+
+  private buildDeepChain(): void {
+    const baseGeom = new THREE.EdgesGeometry(new THREE.BoxGeometry(11.4, 0.04, 4.2));
+    const base = new THREE.LineSegments(
+      baseGeom,
+      new THREE.LineBasicMaterial({ color: PALETTE.frame, transparent: true, opacity: 0.45 }),
+    );
+    base.position.set(0.2, 0.02, 0.1);
+    this.deepGroup.add(base);
+
+    const skylineLabel = createTextSprite('GRADIENT SKYLINE ‖∂L/∂Wℓ‖', PALETTE.magenta, 0.22);
+    skylineLabel.position.set(-0.6, 0.1, 2.35);
+    this.deepGroup.add(skylineLabel);
+
+    for (let l = 0; l < DEEP_LAYER_COUNT; l++) {
+      const x = DEEP_STATION_X[l];
+
+      const nodeGeom = new THREE.BoxGeometry(0.76, 0.56, 0.76);
+      const nodeFillMat = new THREE.MeshBasicMaterial({
+        color: PALETTE.phosphor,
+        transparent: true,
+        opacity: 0.14,
+        depthWrite: false,
+      });
+      const nodeWireMat = new THREE.LineBasicMaterial({
+        color: PALETTE.phosphor,
+        transparent: true,
+        opacity: 0.9,
+      });
+      const nodeMesh = new THREE.Mesh(nodeGeom, nodeFillMat);
+      nodeMesh.position.set(x, DEEP_NODE_Y, DEEP_NODE_Z);
+      const nodeWire = new THREE.LineSegments(new THREE.EdgesGeometry(nodeGeom), nodeWireMat);
+      nodeWire.position.set(x, DEEP_NODE_Y, DEEP_NODE_Z);
+
+      const coreMesh = new THREE.Mesh(
+        new THREE.BoxGeometry(0.32, 0.44, 0.32),
+        new THREE.MeshBasicMaterial({
+          color: PALETTE.phosphor,
+          transparent: true,
+          opacity: 0.48,
+          depthWrite: false,
+        }),
+      );
+      coreMesh.position.set(x, DEEP_NODE_Y, DEEP_NODE_Z);
+
+      const barGeom = new THREE.BoxGeometry(0.56, 1, 0.56);
+      const barFillMat = new THREE.MeshBasicMaterial({
+        color: PALETTE.magenta,
+        transparent: true,
+        opacity: 0.32,
+        depthWrite: false,
+      });
+      const barWireMat = new THREE.LineBasicMaterial({
+        color: PALETTE.magenta,
+        transparent: true,
+        opacity: 0.9,
+      });
+      const barMesh = new THREE.Mesh(barGeom, barFillMat);
+      barMesh.position.set(x, LOSS_BASE_Y + 0.5, DEEP_BAR_Z);
+      const barWire = new THREE.LineSegments(new THREE.EdgesGeometry(barGeom), barWireMat);
+      barWire.position.set(x, LOSS_BASE_Y + 0.5, DEEP_BAR_Z);
+
+      const topLabel = createDynamicTextSprite({
+        widthPx: 200,
+        heightPx: 50,
+        worldHeight: 0.22,
+        fontPx: 30,
+      });
+      topLabel.setText(`L${l + 1}`, PALETTE.phosphor);
+      topLabel.sprite.position.set(x, DEEP_NODE_Y + 0.54, DEEP_NODE_Z);
+
+      const gradLabel = createDynamicTextSprite({
+        widthPx: 280,
+        heightPx: 48,
+        worldHeight: 0.19,
+        fontPx: 26,
+      });
+      gradLabel.sprite.position.set(x, LOSS_BASE_Y + 1.2, DEEP_BAR_Z);
+
+      const skipArchGroup = new THREE.Group();
+      const prevX = l === 0 ? x - 0.85 : DEEP_STATION_X[l - 1];
+      const skipCurvePoints: THREE.Vector3[] = [];
+      for (let k = 0; k <= 8; k++) {
+        const t = k / 8;
+        const ax = prevX + (x - prevX) * t;
+        const ay = 1.38 + Math.sin(t * Math.PI) * (DEEP_SKIP_APEX_Y - 1.38);
+        skipCurvePoints.push(new THREE.Vector3(ax, ay, DEEP_NODE_Z));
+      }
+      skipArchGroup.add(
+        new THREE.Line(
+          new THREE.BufferGeometry().setFromPoints(skipCurvePoints),
+          new THREE.LineBasicMaterial({ color: PALETTE.cyan, transparent: true, opacity: 0.85 }),
+        ),
+      );
+      const skipPulse = new THREE.Mesh(
+        new THREE.OctahedronGeometry(0.1, 0),
+        new THREE.MeshBasicMaterial({ color: PALETTE.magenta }),
+      );
+      skipArchGroup.add(skipPulse);
+      skipArchGroup.visible = false;
+
+      this.deepGroup.add(nodeMesh, nodeWire, coreMesh, barMesh, barWire, skipArchGroup);
+      this.deepBadgesGroup.add(topLabel.sprite, gradLabel.sprite);
+
+      this.deepStations.push({
+        index: l + 1,
+        x,
+        nodeFillMat,
+        nodeWireMat,
+        coreMesh,
+        barMesh,
+        barFillMat,
+        barWire,
+        barWireMat,
+        topLabel,
+        gradLabel,
+        nodeHitCenter: new THREE.Vector3(x, DEEP_NODE_Y, DEEP_NODE_Z),
+        barHitCenter: new THREE.Vector3(x, 1.0, DEEP_BAR_Z),
+        skipArchGroup,
+        skipCurvePoints,
+        skipPulse,
+        skipApexCenter: new THREE.Vector3(0.5 * (prevX + x), DEEP_SKIP_APEX_Y, DEEP_NODE_Z),
+        lastGradText: '',
+        targetCoreScale: 0.4,
+        currCoreScale: 0.4,
+        targetBarH: 0.4,
+        currBarH: 0.4,
+        skipPhase: (l * 0.17) % 1,
+        targetBwdMag: 0.3,
+        currBwdMag: 0.3,
+        status: 'healthy',
+      });
+
+      if (l < DEEP_LAYER_COUNT - 1) {
+        const nextX = DEEP_STATION_X[l + 1];
+        const fwdStart = new THREE.Vector3(x + 0.4, 1.02, DEEP_NODE_Z);
+        const fwdEnd = new THREE.Vector3(nextX - 0.4, 1.02, DEEP_NODE_Z);
+        const bwdStart = new THREE.Vector3(x + 0.4, 1.28, DEEP_NODE_Z);
+        const bwdEnd = new THREE.Vector3(nextX - 0.4, 1.28, DEEP_NODE_Z);
+
+        const fwdMat = new THREE.LineBasicMaterial({
+          color: PALETTE.phosphor,
+          transparent: true,
+          opacity: 0.65,
+        });
+        const bwdMat = new THREE.LineBasicMaterial({
+          color: PALETTE.magenta,
+          transparent: true,
+          opacity: 0.72,
+        });
+        this.deepEdgesGroup.add(
+          new THREE.Line(new THREE.BufferGeometry().setFromPoints([fwdStart, fwdEnd]), fwdMat),
+          new THREE.Line(new THREE.BufferGeometry().setFromPoints([bwdStart, bwdEnd]), bwdMat),
+        );
+
+        const fwdPulse = new THREE.Mesh(
+          new THREE.OctahedronGeometry(0.09, 0),
+          new THREE.MeshBasicMaterial({ color: PALETTE.phosphor }),
+        );
+        const bwdPulseMat = new THREE.MeshBasicMaterial({
+          color: PALETTE.magenta,
+          transparent: true,
+          opacity: 0.85,
+        });
+        const bwdPulse = new THREE.Mesh(new THREE.OctahedronGeometry(0.09, 0), bwdPulseMat);
+        this.deepPulsesGroup.add(fwdPulse, bwdPulse);
+
+        this.deepLinks.push({
+          fwdStart,
+          fwdEnd,
+          bwdStart,
+          bwdEnd,
+          fwdMat,
+          bwdMat,
+          fwdPulse,
+          bwdPulse,
+          bwdPulseMat,
+          fwdPhase: (l * 0.2) % 1,
+          bwdPhase: (l * 0.25) % 1,
+          targetBwdMag: 0.3,
+          currBwdMag: 0.3,
+        });
+      }
+    }
+
+    const lossGeom = new THREE.BoxGeometry(0.68, 1, 0.68);
+    this.deepLossMesh = new THREE.Mesh(
+      lossGeom,
+      new THREE.MeshBasicMaterial({
+        color: PALETTE.amber,
+        transparent: true,
+        opacity: 0.24,
+        depthWrite: false,
+      }),
+    );
+    this.deepLossWire = new THREE.LineSegments(
+      new THREE.EdgesGeometry(lossGeom),
+      new THREE.LineBasicMaterial({ color: PALETTE.amber, transparent: true, opacity: 0.9 }),
+    );
+    this.deepLossMesh.position.set(DEEP_LOSS_X, LOSS_BASE_Y + 0.5, DEEP_NODE_Z);
+    this.deepLossWire.position.set(DEEP_LOSS_X, LOSS_BASE_Y + 0.5, DEEP_NODE_Z);
+    this.deepLossLabel = createDynamicTextSprite({
+      widthPx: 260,
+      heightPx: 50,
+      worldHeight: 0.22,
+      fontPx: 28,
+    });
+    this.deepLossLabel.sprite.position.set(DEEP_LOSS_X, 2.25, DEEP_NODE_Z);
+
+    this.deepGroup.add(
+      this.deepLossMesh,
+      this.deepLossWire,
+      this.deepEdgesGroup,
+      this.deepPulsesGroup,
+      this.deepBadgesGroup,
+    );
+    this.deepBadgesGroup.add(this.deepLossLabel.sprite);
   }
 }

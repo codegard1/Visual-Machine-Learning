@@ -2,11 +2,18 @@ import * as THREE from 'three';
 import { describe, expect, it, vi } from 'vitest';
 import {
   BackpropEngine,
+  DEEP_LAYER_COUNT,
   formatBackpropInspectPopup,
+  XOR_GRID_RES,
   type BackpropEdgeId,
   type BackpropParamId,
 } from './backpropEngine';
-import { BackpropView } from './backpropView';
+import {
+  BackpropView,
+  DEEP_STATION_X,
+  SHALLOW_NODE_POS,
+  xorToPlateXZ,
+} from './backpropView';
 
 const ALL_PARAMS: readonly BackpropParamId[] = [
   'w11',
@@ -117,10 +124,77 @@ describe('BackpropEngine (Chapter 03 // DWG-003)', () => {
     }
     expect(formatBackpropInspectPopup('unknown:id', snap)).toBeNull();
   });
+
+  it('computes finite-difference-verified deep gradients across all 6 layers (plain and skip)', () => {
+    for (const deepActivation of ['sigmoid', 'tanh', 'relu'] as const) {
+      for (const skipConnections of [false, true]) {
+        const engine = new BackpropEngine();
+        engine.configure({
+          mode: 'deep-chain',
+          deepActivation,
+          deepWeightScale: 0.9,
+          skipConnections,
+          clipGradients: false,
+          resetWeights: true,
+        });
+        for (let l = 0; l < DEEP_LAYER_COUNT; l++) {
+          for (const r of [0, 1] as const) {
+            for (const c of [0, 1] as const) {
+              const analytic = engine.getDeepWeightGrad(l, r, c);
+              const numeric = engine.computeDeepNumericGrad(l, r, c, 1e-5);
+              expect(
+                analytic,
+                `Mismatch L${l + 1}[${r},${c}] (${deepActivation}, skip=${skipConnections})`,
+              ).toBeCloseTo(numeric, 4);
+            }
+          }
+        }
+      }
+    }
+  });
+
+  it('shows 6-layer sigmoid vanishing, +x skip highway rescue, exploding relu clipping & 2D XOR grid', () => {
+    const engine = new BackpropEngine();
+    engine.configure({
+      mode: 'deep-chain',
+      deepActivation: 'sigmoid',
+      deepWeightScale: 1.0,
+      skipConnections: false,
+      clipGradients: false,
+      resetWeights: true,
+    });
+    const plain = engine.snapshot();
+    expect(plain.deepGradRatio).toBeLessThan(0.01);
+    expect(plain.deepLayers[0].status).toBe('frozen');
+    expect(plain.xorGridProbs.length).toBe(XOR_GRID_RES * XOR_GRID_RES);
+    expect(plain.xorHingeLines.length).toBeGreaterThanOrEqual(1);
+
+    engine.setSkipConnections(true);
+    const skipped = engine.snapshot();
+    expect(skipped.deepGradRatio).toBeGreaterThan(0.4);
+    expect(skipped.deepLayers[0].status).toBe('healthy');
+
+    engine.configure({
+      deepActivation: 'relu',
+      deepWeightScale: 1.65,
+      skipConnections: false,
+      clipGradients: true,
+      resetWeights: true,
+    });
+    const exploding = engine.snapshot();
+    expect(exploding.deepLayers.some((l) => l.status === 'exploding')).toBe(true);
+    expect(exploding.deepClipScale).toBeLessThan(1.0);
+    engine.trainStep();
+    expect(Number.isFinite(engine.snapshot().deepLoss)).toBe(true);
+
+    expect(formatBackpropInspectPopup('corner:3', plain)).not.toBeNull();
+    expect(formatBackpropInspectPopup('deep:L1', plain)).not.toBeNull();
+    expect(formatBackpropInspectPopup('deep:skip1', skipped)).not.toBeNull();
+  });
 });
 
 describe('BackpropView 3D lifecycle & ray-picking', () => {
-  it('applies snapshots, picks nodes and edges, emphasizes groups, updates, and disposes cleanly', () => {
+  it('applies shallow & deep snapshots, waves, picks nodes/edges/corners/skip arches, and disposes cleanly', () => {
     const onGraphHover = vi.fn();
     const onGraphClick = vi.fn();
     const view = new BackpropView({ onGraphHover, onGraphClick });
@@ -128,6 +202,8 @@ describe('BackpropView 3D lifecycle & ray-picking', () => {
     engine.configure({ mode: 'xor-batch', activation: 'tanh', resetWeights: true });
 
     view.apply(engine.snapshot());
+    view.triggerWave(1.5);
+    view.update(0.15);
     view.update(0.25);
     view.setEmphasis('bwd-pass');
     view.setOption('links', false);
@@ -135,19 +211,52 @@ describe('BackpropView 3D lifecycle & ray-picking', () => {
     view.setOption('pulses', false);
     view.setOption('pulses', true);
 
-    // Ray straight through hidden node h1 (-1.15, 1.48, -1.55)
+    // Ray straight through hidden node h1
+    const h1 = SHALLOW_NODE_POS.h1;
     const nodeRay = new THREE.Ray(
-      new THREE.Vector3(-1.15, 1.48, 5),
+      new THREE.Vector3(h1.x, h1.y, 5),
       new THREE.Vector3(0, 0, -1),
     );
     expect(view.pickInspectable(nodeRay)).toBe('node:h1');
 
-    // Ray straight through midpoint of edge w11 (x between -3.6 and -1.65, z=-1.55)
+    // Ray straight through midpoint of edge w11
+    const edgeMidX = 0.5 * (SHALLOW_NODE_POS.x1.x + SHALLOW_NODE_POS.h1.x);
     const edgeRay = new THREE.Ray(
-      new THREE.Vector3(-2.6, 5, -1.55),
+      new THREE.Vector3(edgeMidX, 5, SHALLOW_NODE_POS.h1.z),
       new THREE.Vector3(0, -1, 0),
     );
     expect(view.pickInspectable(edgeRay)).toBe('edge:w11');
+
+    // Ray straight through XOR plate corner 3: (1,1)
+    const [cx, cz] = xorToPlateXZ(1, 1);
+    const cornerRay = new THREE.Ray(
+      new THREE.Vector3(cx, 5, cz),
+      new THREE.Vector3(0, -1, 0),
+    );
+    expect(view.pickInspectable(cornerRay)).toBe('corner:3');
+
+    // Switch to deep-chain mode with skip connections
+    engine.configure({
+      mode: 'deep-chain',
+      deepActivation: 'sigmoid',
+      deepWeightScale: 1.0,
+      skipConnections: true,
+      resetWeights: true,
+    });
+    view.apply(engine.snapshot());
+    view.update(0.25);
+
+    const deepBarRay = new THREE.Ray(
+      new THREE.Vector3(DEEP_STATION_X[0], 1.0, 5),
+      new THREE.Vector3(0, 0, -1),
+    );
+    expect(view.pickInspectable(deepBarRay)).toBe('deep:L1');
+
+    const skipArchRay = new THREE.Ray(
+      new THREE.Vector3(DEEP_STATION_X[0] - 0.42, 2.48, 5),
+      new THREE.Vector3(0, 0, -1),
+    );
+    expect(view.pickInspectable(skipArchRay)).toBe('deep:skip1');
 
     view.onInspectableHover('node:h1', 200, 180);
     view.onInspectableClick('node:h1', 200, 180);

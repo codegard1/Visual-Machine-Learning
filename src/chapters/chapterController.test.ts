@@ -229,6 +229,27 @@ describe('ChapterController DOM & Choreography (Chapter 01)', () => {
     expect(handle.errorCount).toBe(0);
     expect(handle.accuracy).toBe(1);
     expect(root.querySelector('[data-ch-field="accOut"]')?.textContent).toBe('100%');
+    expect(root.querySelector<HTMLElement>('[data-ch-field="liveHint"]')?.hidden).toBe(false);
+
+    // Beat 05: Deep 6-layer vanishing & exploding chain + clipping
+    root.querySelector<HTMLButtonElement>('button[data-beat-tab="05-deep"]')?.click();
+    expect(handle.activeBeatId).toBe('05-deep');
+    expect(handle.skipConnections).toBe(false);
+    expect(root.querySelector<HTMLElement>('[data-ch-field="liveHint"]')?.textContent).toContain(
+      'Vanishing gradient',
+    );
+    root.querySelector<HTMLButtonElement>('button[data-chapter-action="toggle-clip"]')?.click();
+    expect(handle.clipGradients).toBe(true);
+
+    // Beat 06: Residual +x skip highways rescue Layer 1 gradients
+    root.querySelector<HTMLButtonElement>('button[data-beat-jump="06-skip"]')?.click();
+    expect(handle.activeBeatId).toBe('06-skip');
+    expect(handle.skipConnections).toBe(true);
+    expect(root.querySelector<HTMLElement>('[data-ch-field="liveHint"]')?.textContent).toContain(
+      'Skip highway active',
+    );
+    root.querySelector<HTMLButtonElement>('button[data-ch-skip="off"]')?.click();
+    expect(handle.skipConnections).toBe(false);
 
     // Clean teardown
     controller.dispose();

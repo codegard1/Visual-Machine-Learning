@@ -169,6 +169,17 @@ test.describe('Chapter 01 Monograph Mode (Perceptron -> XOR -> 3D Space Fold)', 
     expect(await page.evaluate(() => window.__VML_CHAPTER__!.errorCount)).toBe(0);
     await expect(page.locator('[data-ch-field="accOut"]')).toHaveText('100%');
 
+    // Beat 05: Deep 6-layer vanishing/exploding chain
+    await page.locator('button[data-beat-tab="05-deep"]').click();
+    await expect(page.locator('[data-ch-field="title"]')).toHaveText('DEEP CHAINS: VANISHING & EXPLODING');
+    await waitTwoFrames(page);
+
+    // Beat 06: Residual +x skip highways
+    await page.locator('button[data-beat-jump="06-skip"]').click();
+    await expect(page.locator('[data-ch-field="title"]')).toHaveText('RESIDUAL SKIP HIGHWAYS');
+    await waitTwoFrames(page);
+    expect(await page.evaluate(() => window.__VML_CHAPTER__!.skipConnections)).toBe(true);
+
     // Switch live into CAD Lab and back to Monograph Mode
     await page.locator('button[data-chapter-action="open-lab"]').click();
     await page.waitForFunction(() => window.__VML_WORKSTATION__ !== undefined, null, {

@@ -1826,7 +1826,7 @@ pre {
   align-items: center;
   gap: 10px;
   padding: 6px 10px;
-  max-width: calc(100% - 280px);
+  max-width: calc(100% - 356px);
 }
 
 .chapter-brand {
@@ -1960,7 +1960,7 @@ pre {
 }
 
 .chapter-card {
-  top: 64px;
+  top: var(--chapter-card-top, 64px);
   left: 16px;
   width: min(332px, calc(100% - 32px));
   padding: 10px 12px;
@@ -2049,6 +2049,28 @@ pre {
   color: var(--amber);
   background: rgba(255, 176, 46, 0.06);
   border: 1px dashed rgba(255, 176, 46, 0.45);
+}
+
+.chapter-live-hint {
+  margin: 6px 0 8px;
+  padding: 5px 8px;
+  font-size: 10.5px;
+  line-height: 1.4;
+  color: var(--cyan);
+  background: rgba(60, 230, 255, 0.08);
+  border-left: 2px solid var(--cyan);
+}
+
+.chapter-live-hint[data-tone="warn"] {
+  color: var(--amber);
+  background: rgba(255, 176, 46, 0.09);
+  border-left-color: var(--amber);
+}
+
+.chapter-live-hint[data-tone="good"] {
+  color: var(--phosphor);
+  background: rgba(57, 255, 156, 0.08);
+  border-left-color: var(--phosphor);
 }
 
 .chapter-card-footer {
@@ -2147,7 +2169,7 @@ pre {
 }
 
 .chapter-glossary {
-  top: 64px;
+  top: var(--chapter-card-top, 64px);
   right: 16px;
   width: min(340px, calc(100% - 32px));
   max-height: calc(100vh - 160px);
@@ -2264,7 +2286,7 @@ pre {
 }
 
 .chapter-digression {
-  top: 64px;
+  top: var(--chapter-card-top, 64px);
   right: 16px;
   width: min(352px, calc(100% - 32px));
   max-height: calc(100vh - 160px);

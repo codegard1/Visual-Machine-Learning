@@ -35,6 +35,7 @@ import {
   type ChapterDigression,
   type ChapterHandle,
   type ChapterId,
+  type DeepActivation,
   type FoldActivation,
   type HiddenUnitCount,
   type LandscapeKind,
@@ -341,14 +342,14 @@ export const CHAPTER_03_BEATS: readonly ChapterBeatSpec<Chapter03BeatId>[] = [
       '[[Credit assignment|credit-assignment]] asks: when L is too high, how much should each buried weight move — and in which direction?',
     ],
     prompt:
-      'DRAG w₁₁ OR v₁ below and watch forward signals ripple right to the amber loss tower — or hover/click any 3D node or edge for its live readout popup.',
+      'DRAG w₁₁ OR v₁ below and watch both the amber loss tower and the 2D XOR FOLD plate shift — or click TRACE WAVE to sweep forward and backward.',
     digression: AUTODIFF_DIGRESSION,
     defaultView: 'iso',
   },
   {
     id: '02-chain',
     code: '02',
-    shortLabel: 'CHAIN RULE',
+    shortLabel: 'CHAIN',
     era: 'BACKWARD PASS · LOCAL × UPSTREAM',
     title: 'MULTIPLYING LOCAL SLOPES',
     lede: 'Backpropagation sends blame backward from L, multiplying each step’s local slope by the blame arriving at it.',
@@ -394,14 +395,14 @@ export const CHAPTER_03_BEATS: readonly ChapterBeatSpec<Chapter03BeatId>[] = [
       'This [[reverse-mode autodiff|autodiff]] sweep gives every weight’s exact gradient in one backward pass (magenta rails).',
     ],
     prompt:
-      'CLICK ANY 3D NODE (like h₁ or ŷ) OR EDGE (like w₁₁) to pin its live chain-rule multiplication popup, then toggle RAILS: BACKWARD ONLY or press STEP.',
+      'CLICK ANY 3D NODE (like h₁ or ŷ) OR EDGE (like w₁₁) to pin its live chain-rule popup, then hit TRACE WAVE or toggle RAILS.',
     digression: AUTODIFF_DIGRESSION,
     defaultView: 'iso',
   },
   {
     id: '03-vanish',
     code: '03',
-    shortLabel: 'DEAD ZONES',
+    shortLabel: 'VANISH',
     era: 'SATURATION & DEAD RELU',
     title: 'SATURATION & DEAD ZONES',
     lede: 'Because backprop multiplies local slopes along the chain, a single flat neuron can choke gradients for every weight behind it.',
@@ -440,13 +441,13 @@ export const CHAPTER_03_BEATS: readonly ChapterBeatSpec<Chapter03BeatId>[] = [
       '[[ReLU|relu]] avoids saturation for positive inputs (slope = 1), but if z₁ ≤ 0 it becomes a [[dead ReLU|dead-relu]] with slope exactly 0.',
     ],
     prompt:
-      'SCRUB DRIVE z₁ between 0.0 (ACTIVE) and +3.1 (SATURATED), then switch UNIT to RELU and try −1.4 (DEAD RELU) while watching the magenta pulses into h₁.',
+      'SCRUB DRIVE z₁ between 0.0 (ACTIVE) and +3.1 (SATURATED), or switch to RELU (−1.4) and hit TRACE WAVE to watch the blame pulse die at h₁.',
     defaultView: 'iso',
   },
   {
     id: '04-xor-backprop',
     code: '04',
-    shortLabel: 'XOR TRAIN',
+    shortLabel: 'XOR',
     era: 'PUTTING IT ALL TOGETHER',
     title: 'BACKPROP SOLVES XOR',
     lede: 'Repeat forward → loss → backward → update across all four XOR corners and the hidden layer carves a 100% solution automatically.',
@@ -468,10 +469,127 @@ export const CHAPTER_03_BEATS: readonly ChapterBeatSpec<Chapter03BeatId>[] = [
     ],
     narrative: [
       'Now Chapters 01, 02, and 03 run together: the [[computational graph|computational-graph]] evaluates all four [[XOR|xor]] corners, averages the [[loss]], and sums exact [[chain rule|chain-rule]] gradients.',
-      'Each step nudges w₁₁..w₂₂, v₁, v₂, and biases downhill — turning the 50% starting network into the folded 100% XOR solver from Chapter 01.',
+      'Watch the 2D XOR FOLD plate on the right carve out its diagonal band as all 4 pads turn phosphor green.',
     ],
     prompt:
-      'WATCH ALL 4 XOR PADS turn phosphor green as training converges to 100%. Click any corner pad selector or 3D edge to inspect live batch gradients.',
+      'CLICK ANY CORNER on the 2D XOR plate (or floor pads) to inspect its live trace, then advance to Beat 05 to see what breaks in a 6-layer chain.',
+    defaultView: 'iso',
+  },
+  {
+    id: '05-deep',
+    code: '05',
+    shortLabel: 'DEEP',
+    era: '1991 · HOCHREITER · 6-LAYER CHAIN',
+    title: 'DEEP CHAINS: VANISHING & EXPLODING',
+    lede: 'Stack six layers deep and multiplying local slopes six times either starves Layer 1 to zero or blows gradients sky-high.',
+    equation: '‖∂L/∂a₁‖  ≈  ‖∂L/∂a₆‖ · ∏ (‖Wℓ‖ · f′ℓ)',
+    equationParts: [
+      {
+        text: '‖∂L/∂a₁‖',
+        label: 'Layer 1 blame',
+        gloss: 'Gradient magnitude reaching the very first layer — shown as the leftmost skyline bar.',
+        sceneKey: 'deep:L1',
+      },
+      { text: '  ≈  ' },
+      {
+        text: '‖∂L/∂a₆‖',
+        label: 'Layer 6 blame',
+        gloss: 'Gradient entering the final hidden layer closest to the loss tower.',
+        sceneKey: 'deep:L6',
+      },
+      { text: ' · ' },
+      {
+        text: '∏ (‖Wℓ‖ · f′ℓ)',
+        label: '6-layer product',
+        gloss: 'Multiplying six factors below 1 shrinks exponentially (0.25⁶ ≈ 0.0002); above 1 explodes exponentially!',
+        sceneKey: 'deep-skyline',
+      },
+    ],
+    narrative: [
+      'A 6-layer sigmoid chain multiplies by σ′ ≤ 0.25 at every layer, producing a [[vanishing gradient|vanishing-gradient]] where Layer 1 is frozen (L₁/L₆ ≈ 0.001×).',
+      'With large ReLU weights, the same product causes an [[exploding gradient|exploding-gradient]]. [[Xavier / He initialization|xavier-he-init]] balances the scale, and [[gradient clipping|gradient-clipping]] caps runaway spikes.',
+    ],
+    prompt:
+      'COMPARE SIGMOID vs RELU, test TINY (0.55×), BALANCED (1.12×), and WIDE (1.65×), toggle CLIP ∇, and click any skyline bar to inspect its gradient norm.',
+    digression: {
+      buttonLabel: 'DIGRESSION · WHY TRANSFORMERS NEED SKIP RAILS',
+      era: '2015–2017 · RESNET → TRANSFORMER',
+      title: 'IDENTITY HIGHWAYS IN DEEP ARCHITECTURES',
+      equation: '∂a₆/∂a₁  =  ∏ (I + ∂Fℓ/∂aℓ)',
+      sections: [
+        {
+          heading: '1. WHY DEPTH BROKE EARLY NETWORKS',
+          body: 'Plain deep stacks multiply Jacobians across every layer. Even well-tuned initial weights drift below or above 1.0 as networks grow past 10–20 layers.',
+        },
+        {
+          heading: '2. THE RESNET BREAKTHROUGH (2015)',
+          body: 'Adding a +x shortcut around each block turns the derivative into (1 + ∂F/∂x). Expanding the product leaves a pure 1 term that delivers loss gradients untouched from layer 100 back to layer 1.',
+        },
+        {
+          heading: '3. EVERY MODERN TRANSFORMER',
+          body: 'Every attention block and MLP block in GPT/Gemini wraps itself in a residual skip connection (x + Attn(x), x + MLP(x)). Without those cyan arches, deep language models cannot train.',
+        },
+      ],
+    },
+    defaultView: 'iso',
+  },
+  {
+    id: '06-skip',
+    code: '06',
+    shortLabel: 'SKIP',
+    era: '2015 · HE ET AL. · RESNET HIGHWAYS',
+    title: 'RESIDUAL SKIP HIGHWAYS',
+    lede: 'Adding a +x shortcut around every layer creates an uninterrupted highway so backward blame reaches Layer 1 even through saturated activations.',
+    equation: 'aℓ = aℓ₋₁ + F(aℓ₋₁)   ⇒   ∂L/∂aℓ₋₁ = (∂L/∂aℓ) · (1 + ∂F/∂aℓ₋₁)',
+    equationParts: [
+      {
+        text: 'aℓ = aℓ₋₁ + F(aℓ₋₁)',
+        label: 'Residual forward block',
+        gloss: 'Each cyan arch adds the layer’s input straight onto its output, so the layer only learns a small correction F.',
+        sceneKey: 'deep-skip',
+      },
+      { text: '   ⇒   ' },
+      {
+        text: '∂L/∂aℓ₋₁',
+        label: 'Rescued blame',
+        gloss: 'Gradient reaching the previous layer stays strong all the way back to L₁.',
+        sceneKey: 'deep:L1',
+      },
+      { text: ' = (∂L/∂aℓ) · (' },
+      {
+        text: '1',
+        label: '+1 identity highway',
+        gloss: 'The derivative of aℓ₋₁ with respect to itself is always 1 — even when f′ ≈ 0!',
+        sceneKey: 'deep-skip',
+      },
+      { text: ' + ∂F/∂aℓ₋₁)' },
+    ],
+    narrative: [
+      'A [[residual skip connection|skip-connection]] routes an identity copy of the input over each layer along the elevated cyan arches.',
+      'Even on the exact same 6-layer sigmoid chain that froze Layer 1 in Beat 05, the +1 derivative term keeps Layer 1’s skyline bar alive.',
+    ],
+    prompt:
+      'TOGGLE +x SKIP RAILS ON / OFF on the 6-layer sigmoid stack and watch Layer 1’s skyline bar jump back to life — or click any cyan arch.',
+    digression: {
+      buttonLabel: 'DIGRESSION · WHY TRANSFORMERS NEED SKIP RAILS',
+      era: '2015–2017 · RESNET → TRANSFORMER',
+      title: 'IDENTITY HIGHWAYS IN DEEP ARCHITECTURES',
+      equation: '∂a₆/∂a₁  =  ∏ (I + ∂Fℓ/∂aℓ)',
+      sections: [
+        {
+          heading: '1. WHY DEPTH BROKE EARLY NETWORKS',
+          body: 'Plain deep stacks multiply Jacobians across every layer. Even well-tuned initial weights drift below or above 1.0 as networks grow past 10–20 layers.',
+        },
+        {
+          heading: '2. THE RESNET BREAKTHROUGH (2015)',
+          body: 'Adding a +x shortcut around each block turns the derivative into (1 + ∂F/∂x). Expanding the product leaves a pure 1 term that delivers loss gradients untouched from layer 100 back to layer 1.',
+        },
+        {
+          heading: '3. EVERY MODERN TRANSFORMER',
+          body: 'Every attention block and MLP block in GPT/Gemini wraps itself in a residual skip connection (x + Attn(x), x + MLP(x)). Without those cyan arches, deep language models cannot train.',
+        },
+      ],
+    },
     defaultView: 'iso',
   },
 ];
@@ -567,7 +685,9 @@ export class ChapterController {
   private readonly ledeEl: HTMLElement;
   private readonly equationEl: HTMLElement;
   private readonly proseEl: HTMLElement;
+  private readonly liveHintEl: HTMLElement;
   private readonly promptEl: HTMLElement;
+  private readonly navResizeObserver: ResizeObserver | null = null;
   private readonly explainTip: ExplainTip;
   private readonly beatProgressEl: HTMLElement;
   private readonly prevBeatBtn: HTMLButtonElement;
@@ -652,6 +772,7 @@ export class ChapterController {
         <code class="chapter-equation" data-ch-field="equation"></code>
         <div class="chapter-prose" data-ch-field="prose"></div>
         <button type="button" class="chapter-digression-btn" data-chapter-action="digression" aria-expanded="false" hidden></button>
+        <div class="chapter-live-hint" data-ch-field="liveHint" hidden></div>
         <div class="chapter-prompt" data-ch-field="prompt"></div>
         <div class="chapter-card-footer">
           <button type="button" data-chapter-action="prev-beat">◂ PREV</button>
@@ -740,7 +861,14 @@ export class ChapterController {
     this.ledeEl = this.query(this.cardEl, '[data-ch-field="lede"]');
     this.equationEl = this.query(this.cardEl, '[data-ch-field="equation"]');
     this.proseEl = this.query(this.cardEl, '[data-ch-field="prose"]');
+    this.liveHintEl = this.query(this.cardEl, '[data-ch-field="liveHint"]');
     this.promptEl = this.query(this.cardEl, '[data-ch-field="prompt"]');
+
+    if (typeof ResizeObserver !== 'undefined') {
+      this.navResizeObserver = new ResizeObserver(() => this.syncTopNavClearance());
+      this.navResizeObserver.observe(this.topNavEl);
+    }
+    this.syncTopNavClearance();
     this.beatProgressEl = this.query(this.cardEl, '[data-ch-field="beatProgress"]');
     this.prevBeatBtn = this.query(this.cardEl, '[data-chapter-action="prev-beat"]');
     this.nextBeatBtn = this.query(this.cardEl, '[data-chapter-action="next-beat"]');
@@ -886,6 +1014,18 @@ export class ChapterController {
       get saturationDrive() {
         return self.ch03Engine.saturationDrive;
       },
+      get deepActivation() {
+        return self.ch03Engine.deepActivation;
+      },
+      get deepWeightScale() {
+        return self.ch03Engine.deepWeightScale;
+      },
+      get skipConnections() {
+        return self.ch03Engine.skipConnections;
+      },
+      get clipGradients() {
+        return self.ch03Engine.clipGradients;
+      },
       selectChapter: (chapterId) => this.selectChapter(chapterId),
       selectBeat: (beatId) => this.selectBeat(beatId),
       setRunning: (running) => this.setRunning(running),
@@ -920,6 +1060,11 @@ export class ChapterController {
       setBackpropWeight: (edgeId, value) => this.setBackpropWeight(edgeId as BackpropEdgeId, value),
       setSaturationDrive: (drive) => this.setSaturationDrive(drive),
       setPassMode: (mode) => this.setPassMode(mode),
+      setDeepActivation: (act) => this.setDeepActivation(act),
+      setDeepWeightScale: (scale) => this.setDeepWeightScale(scale),
+      setSkipConnections: (enabled) => this.setSkipConnections(enabled),
+      setClipGradients: (enabled) => this.setClipGradients(enabled),
+      triggerWave: () => this.backpropView?.triggerWave(2.0),
       openLab: () => this.onOpenLabCallback?.(),
       getStats: () => this.scene.getStats(),
     };
@@ -984,6 +1129,9 @@ export class ChapterController {
     this.running = false;
     this.stepAccumulatorSec = 0;
     this.stepActiveEngine();
+    if (this.activeChapterId === '03' && this.ch03Engine.mode === 'single-sample') {
+      this.backpropView?.triggerWave(1.4);
+    }
     this.publishSnapshot();
     this.syncPlaybackHud();
     this.scene.update(0.25);
@@ -1087,6 +1235,40 @@ export class ChapterController {
     this.renderContextControls();
   }
 
+  setDeepActivation(act: DeepActivation): void {
+    if (this.activeChapterId !== '03') return;
+    this.running = false;
+    this.ch03Engine.setDeepActivation(act);
+    this.publishSnapshot();
+    this.renderContextControls();
+    this.syncPlaybackHud();
+  }
+
+  setDeepWeightScale(scale: number): void {
+    if (this.activeChapterId !== '03') return;
+    this.running = false;
+    this.ch03Engine.setDeepWeightScale(scale);
+    this.publishSnapshot();
+    this.renderContextControls();
+    this.syncPlaybackHud();
+  }
+
+  setSkipConnections(enabled: boolean): void {
+    if (this.activeChapterId !== '03') return;
+    this.running = false;
+    this.ch03Engine.setSkipConnections(enabled);
+    this.publishSnapshot();
+    this.renderContextControls();
+    this.syncPlaybackHud();
+  }
+
+  setClipGradients(enabled: boolean): void {
+    if (this.activeChapterId !== '03') return;
+    this.ch03Engine.setClipGradients(enabled);
+    this.publishSnapshot();
+    this.renderContextControls();
+  }
+
   private setBackpropActivation(activation: FoldActivation): void {
     if (this.activeChapterId !== '03') return;
     const resetWeights = this.activeBeat.id === '04-xor-backprop';
@@ -1166,6 +1348,7 @@ export class ChapterController {
     this.hudEl.removeEventListener('click', this.onHudClick);
     this.hudEl.removeEventListener('input', this.onHudInput);
     window.removeEventListener('keydown', this.onKeyDown);
+    this.navResizeObserver?.disconnect();
     this.explainTip.dispose();
     this.scene.dispose();
     this.foldView = null;
@@ -1228,6 +1411,10 @@ export class ChapterController {
             }
             return;
           }
+          if (id.startsWith('corner:')) {
+            const idx = Number(id.slice(7));
+            if (Number.isFinite(idx)) this.setSelectedSample(idx);
+          }
           if (this.explainTip.virtualId === id && this.explainTip.isPinned) {
             this.explainTip.hide();
             return;
@@ -1286,10 +1473,11 @@ export class ChapterController {
     }
 
     if (this.activeChapterId === '03') {
-      if (preset === 'top') {
-        this.scene.focusPoint(0.1, 0.2, 0.1, 0.96);
+      const isDeep = this.activeBeat.id === '05-deep' || this.activeBeat.id === '06-skip';
+      if (isDeep) {
+        this.scene.focusPoint(0.15, preset === 'top' ? 0.2 : 1.45, 0.05, 0.92);
       } else {
-        this.scene.focusPoint(0.1, 1.35, 0.1, 0.95);
+        this.scene.focusPoint(0.45, preset === 'top' ? 0.2 : 1.35, 0.05, 0.9);
       }
       return;
     }
@@ -1472,7 +1660,7 @@ export class ChapterController {
         resetWeights: true,
       });
       this.running = false;
-    } else {
+    } else if (id === '04-xor-backprop') {
       this.ch03Engine.configure({
         mode: 'xor-batch',
         activation: 'tanh',
@@ -1482,6 +1670,26 @@ export class ChapterController {
         resetWeights: true,
       });
       this.running = !opts.immediate;
+    } else if (id === '05-deep') {
+      this.ch03Engine.configure({
+        mode: 'deep-chain',
+        deepActivation: 'sigmoid',
+        deepWeightScale: 1.0,
+        skipConnections: false,
+        clipGradients: false,
+        resetWeights: true,
+      });
+      this.running = false;
+    } else {
+      this.ch03Engine.configure({
+        mode: 'deep-chain',
+        deepActivation: 'sigmoid',
+        deepWeightScale: 1.0,
+        skipConnections: true,
+        clipGradients: false,
+        resetWeights: true,
+      });
+      this.running = false;
     }
   }
 
@@ -1504,6 +1712,7 @@ export class ChapterController {
         (this.activeBeat.id === '03-fold' && this.latestCh01Snapshot.errorCount === 0) ||
         (this.activeBeat.id === '04-toy' && this.latestCh01Snapshot.errorCount === 0);
       this.nextBeatBtn.classList.toggle('is-ready', readyForNext);
+      this.syncLiveHint();
       return;
     }
 
@@ -1522,6 +1731,7 @@ export class ChapterController {
         (this.activeBeat.id === '03-ravine' && this.latestCh02Snapshot.step >= 12) ||
         (this.activeBeat.id === '04-optimizers' && this.latestCh02Snapshot.step >= 12);
       this.nextBeatBtn.classList.toggle('is-ready', readyForNext);
+      this.syncLiveHint();
       return;
     }
 
@@ -1533,6 +1743,10 @@ export class ChapterController {
       this.metricLabelEl.textContent = 'ACC';
       this.accOutEl.textContent = `${Math.round(this.latestCh03Snapshot.batchAccuracy * 100)}%`;
       this.accOutEl.classList.toggle('is-solved', this.latestCh03Snapshot.errorCount === 0);
+    } else if (this.ch03Engine.mode === 'deep-chain') {
+      this.metricLabelEl.textContent = 'LOSS';
+      this.accOutEl.textContent = this.latestCh03Snapshot.deepLoss.toFixed(3);
+      this.accOutEl.classList.toggle('is-solved', this.latestCh03Snapshot.deepConverged);
     } else {
       this.metricLabelEl.textContent = 'LOSS';
       this.accOutEl.textContent = this.latestCh03Snapshot.loss.toFixed(3);
@@ -1551,8 +1765,87 @@ export class ChapterController {
       beatIdx < beats.length - 1 &&
       ((this.activeBeat.id === '01-credit' && this.latestCh03Snapshot.step >= 1) ||
         (this.activeBeat.id === '02-chain' && this.latestCh03Snapshot.step >= 1) ||
-        (this.activeBeat.id === '03-vanish' && this.latestCh03Snapshot.h1Saturated));
+        (this.activeBeat.id === '03-vanish' && this.latestCh03Snapshot.h1Saturated) ||
+        (this.activeBeat.id === '04-xor-backprop' && this.latestCh03Snapshot.errorCount === 0) ||
+        (this.activeBeat.id === '05-deep' &&
+          this.latestCh03Snapshot.deepLayers[0]?.status === 'frozen'));
     this.nextBeatBtn.classList.toggle('is-ready', readyForNext);
+    this.syncLiveHint();
+  }
+
+  private syncLiveHint(): void {
+    let text = '';
+    let tone: 'info' | 'warn' | 'good' = 'info';
+
+    if (this.activeChapterId === '01') {
+      const s = this.latestCh01Snapshot;
+      if (this.activeBeat.id === '02-xor' && s.step >= 4 && s.accuracy <= 0.75) {
+        text = 'Stuck at ≤75%: every straight cut that fixes one corner breaks the opposite diagonal.';
+        tone = 'warn';
+      } else if (this.activeBeat.id === '01-linear' && s.errorCount === 0) {
+        text = '100% separated — one straight line is enough for linearly separable gates.';
+        tone = 'good';
+      } else if (
+        (this.activeBeat.id === '03-fold' || this.activeBeat.id === '04-toy') &&
+        s.errorCount === 0
+      ) {
+        text = 'Solved! A flat 3D cut projects back down onto the floor as a curved boundary.';
+        tone = 'good';
+      }
+    } else if (this.activeChapterId === '02') {
+      const s = this.latestCh02Snapshot;
+      if (s.racers.some((r) => r.diverged)) {
+        text = 'Overshot the valley! Learning rate η is too large for this curvature.';
+        tone = 'warn';
+      } else if (s.stalledOnPlateau) {
+        text = 'Stuck at ∇L = 0 — flat step terraces give calculus no downhill direction.';
+        tone = 'warn';
+      } else if (s.converged) {
+        text = 'Converged at the bottom of the valley (∇L ≈ 0).';
+        tone = 'good';
+      }
+    } else {
+      const s = this.latestCh03Snapshot;
+      if (this.activeBeat.id === '03-vanish' && s.h1Saturated) {
+        text =
+          s.activation === 'tanh'
+            ? 'h₁ saturated (tanh′ ≈ 0): blame drops to a trickle before reaching w₁₁ and w₁₂.'
+            : 'Dead ReLU (z₁ ≤ 0): slope is exactly 0 — backward gradient stops cold at h₁.';
+        tone = 'warn';
+      } else if (this.activeBeat.id === '04-xor-backprop' && s.errorCount === 0) {
+        text = 'Backprop solved XOR (100%): look at the carved diagonal band on the 2D plate.';
+        tone = 'good';
+      } else if (s.mode === 'deep-chain') {
+        if (s.skipConnections && s.deepGradRatio > 0.35) {
+          text = `Skip highway active: L₁/L₆ blame ratio jumped to ${s.deepGradRatio.toFixed(2)}×!`;
+          tone = 'good';
+        } else if (s.deepLayers.some((l) => l.status === 'exploding')) {
+          text = s.clipGradients
+            ? `Exploding gradient caught! Clipping scaled updates by ${s.deepClipScale.toFixed(2)}×.`
+            : 'Exploding gradient across layers — toggle CLIP ∇ or lower init scale.';
+          tone = 'warn';
+        } else if (s.deepLayers[0]?.status === 'frozen') {
+          text = `Vanishing gradient: Layer 1 blame collapsed to ${s.deepGradRatio.toExponential(1)}× of Layer 6.`;
+          tone = 'warn';
+        }
+      }
+    }
+
+    if (text) {
+      this.liveHintEl.textContent = text;
+      this.liveHintEl.dataset.tone = tone;
+      this.liveHintEl.hidden = false;
+    } else {
+      this.liveHintEl.textContent = '';
+      this.liveHintEl.hidden = true;
+    }
+  }
+
+  private syncTopNavClearance(): void {
+    const h = this.topNavEl.offsetHeight;
+    if (h > 0) {
+      this.hudEl.style.setProperty('--chapter-card-top', `${Math.round(14 + h + 10)}px`);
+    }
   }
 
   private renderNarrativeCard(): void {
@@ -1854,6 +2147,7 @@ export class ChapterController {
           <div class="toy-row">
             <span class="toy-label">CORNER</span>
             ${cornerButtons}
+            <button type="button" class="breakthrough-chip" data-chapter-action="trace-wave">⚡ TRACE WAVE</button>
           </div>
           <label class="toy-slider">
             <span class="toy-label">w₁₁</span>
@@ -1882,11 +2176,12 @@ export class ChapterController {
             <button type="button" data-ch-pass="both" class="${pass === 'both' ? 'active' : ''}">BOTH</button>
             <button type="button" data-ch-pass="forward" class="${pass === 'forward' ? 'active' : ''}">FORWARD</button>
             <button type="button" data-ch-pass="backward" class="${pass === 'backward' ? 'active' : ''}">BACKWARD</button>
-            <button type="button" class="breakthrough-chip" data-beat-jump="03-vanish">TEST SATURATION ▸</button>
+            <button type="button" class="breakthrough-chip" data-chapter-action="trace-wave">⚡ TRACE WAVE</button>
           </div>
           <div class="toy-row">
             <span class="toy-label">CORNER</span>
             ${cornerButtons}
+            <button type="button" class="breakthrough-chip" data-beat-jump="03-vanish">TEST SATURATION ▸</button>
           </div>
         </div>
       `;
@@ -1902,8 +2197,9 @@ export class ChapterController {
             <button type="button" data-ch-bp-act="tanh" class="${act === 'tanh' ? 'active' : ''}">TANH</button>
             <button type="button" data-ch-bp-act="relu" class="${act === 'relu' ? 'active' : ''}">RELU</button>
             <button type="button" data-ch-drive="0" class="${near(0) ? 'active' : ''}">ACTIVE (0.0)</button>
-            <button type="button" data-ch-drive="3.1" class="${near(3.1) ? 'active' : ''}">SATURATED (+3.1)</button>
+            <button type="button" data-ch-drive="3.1" class="${near(3.1) ? 'active' : ''}">SAT (+3.1)</button>
             <button type="button" data-ch-drive="-1.4" class="${near(-1.4) ? 'active' : ''}">DEAD (−1.4)</button>
+            <button type="button" class="breakthrough-chip" data-chapter-action="trace-wave">⚡ TRACE WAVE</button>
           </div>
           <label class="toy-slider">
             <span class="toy-label">DRIVE z₁</span>
@@ -1912,6 +2208,52 @@ export class ChapterController {
             <span class="fold-end">+3.5</span>
             <output data-ch-field="driveOut">${drive.toFixed(2)}</output>
           </label>
+        </div>
+      `;
+      return;
+    }
+
+    if (b.id === '05-deep') {
+      const da = snap.deepActivation;
+      const sc = snap.deepWeightScale;
+      const nearS = (t: number) => Math.abs(sc - t) < 0.05;
+      this.contextControlsEl.innerHTML = /* html */ `
+        <div class="toy-grid-rows">
+          <div class="toy-row">
+            <span class="toy-label">UNIT</span>
+            <button type="button" data-ch-deep-act="sigmoid" class="${da === 'sigmoid' ? 'active' : ''}">SIGMOID</button>
+            <button type="button" data-ch-deep-act="tanh" class="${da === 'tanh' ? 'active' : ''}">TANH</button>
+            <button type="button" data-ch-deep-act="relu" class="${da === 'relu' ? 'active' : ''}">RELU</button>
+            <button type="button" data-chapter-action="toggle-clip" class="${snap.clipGradients ? 'active' : ''}">CLIP ∇</button>
+          </div>
+          <div class="toy-row">
+            <span class="toy-label">INIT SCALE</span>
+            <button type="button" data-ch-deep-scale="0.55" class="${nearS(0.55) ? 'active' : ''}">TINY 0.55×</button>
+            <button type="button" data-ch-deep-scale="1.12" class="${nearS(1.12) ? 'active' : ''}">BALANCED 1.12×</button>
+            <button type="button" data-ch-deep-scale="1.65" class="${nearS(1.65) ? 'active' : ''}">WIDE 1.65×</button>
+            <button type="button" class="breakthrough-chip" data-beat-jump="06-skip">ADD +x SKIP RAILS ▸</button>
+          </div>
+        </div>
+      `;
+      return;
+    }
+
+    if (b.id === '06-skip') {
+      const skip = snap.skipConnections;
+      this.contextControlsEl.innerHTML = /* html */ `
+        <div class="toy-grid-rows">
+          <div class="toy-row">
+            <span class="toy-label">HIGHWAY</span>
+            <button type="button" data-ch-skip="on" class="${skip ? 'active' : ''}">+x SKIP RAILS ON</button>
+            <button type="button" data-ch-skip="off" class="${!skip ? 'active' : ''}">NO SKIPS (PLAIN)</button>
+            <button type="button" data-chapter-action="toggle-clip" class="${snap.clipGradients ? 'active' : ''}">CLIP ∇</button>
+          </div>
+          <div class="toy-row">
+            <span class="toy-label">STRESS TEST</span>
+            <button type="button" data-ch-deep-preset="sigmoid-1" class="${snap.deepActivation === 'sigmoid' ? 'active' : ''}">6-LAYER SIGMOID</button>
+            <button type="button" data-ch-deep-preset="tanh-tiny" class="${snap.deepActivation === 'tanh' && Math.abs(snap.deepWeightScale - 0.55) < 0.05 ? 'active' : ''}">TINY TANH (0.55×)</button>
+            <button type="button" data-ch-deep-preset="relu-1" class="${snap.deepActivation === 'relu' ? 'active' : ''}">DEEP RELU (1.0×)</button>
+          </div>
         </div>
       `;
       return;
@@ -2137,6 +2479,41 @@ export class ChapterController {
       return;
     }
 
+    const deepAct = btn.dataset.chDeepAct as DeepActivation | undefined;
+    if (deepAct) {
+      this.setDeepActivation(deepAct);
+      return;
+    }
+
+    const deepScaleStr = btn.dataset.chDeepScale;
+    if (deepScaleStr !== undefined) {
+      const parsed = Number(deepScaleStr);
+      if (Number.isFinite(parsed)) this.setDeepWeightScale(parsed);
+      return;
+    }
+
+    const skipStr = btn.dataset.chSkip;
+    if (skipStr === 'on' || skipStr === 'off') {
+      this.setSkipConnections(skipStr === 'on');
+      return;
+    }
+
+    const deepPreset = btn.dataset.chDeepPreset;
+    if (deepPreset) {
+      this.running = false;
+      if (deepPreset === 'sigmoid-1') {
+        this.ch03Engine.configure({ deepActivation: 'sigmoid', deepWeightScale: 1.0, resetWeights: true });
+      } else if (deepPreset === 'tanh-tiny') {
+        this.ch03Engine.configure({ deepActivation: 'tanh', deepWeightScale: 0.55, resetWeights: true });
+      } else if (deepPreset === 'relu-1') {
+        this.ch03Engine.configure({ deepActivation: 'relu', deepWeightScale: 1.0, resetWeights: true });
+      }
+      this.publishSnapshot();
+      this.renderContextControls();
+      this.syncPlaybackHud();
+      return;
+    }
+
     const view = btn.dataset.chView as ViewPreset | undefined;
     if (view) {
       this.setView(view);
@@ -2178,6 +2555,10 @@ export class ChapterController {
       this.setDigressionOpen(!this.showDigression);
     } else if (action === 'close-digression') {
       this.setDigressionOpen(false);
+    } else if (action === 'trace-wave') {
+      this.backpropView?.triggerWave(2.0);
+    } else if (action === 'toggle-clip') {
+      this.setClipGradients(!this.ch03Engine.clipGradients);
     } else if (action === 'open-lab') {
       this.onOpenLabCallback?.();
     }

@@ -1,6 +1,31 @@
-import type { BackpropPassMode, FoldActivation } from '../types';
+import type { BackpropPassMode, DeepActivation, FoldActivation } from '../types';
 
-export type BackpropMode = 'single-sample' | 'xor-batch';
+export type BackpropMode = 'single-sample' | 'xor-batch' | 'deep-chain';
+
+export const XOR_GRID_RES = 13;
+export const XOR_GRID_MIN = -0.2;
+export const XOR_GRID_MAX = 1.2;
+export const DEEP_LAYER_COUNT = 6;
+
+export interface XorHingeLine {
+  readonly id: 'h1' | 'h2';
+  readonly x1: number;
+  readonly y1: number;
+  readonly x2: number;
+  readonly y2: number;
+  readonly saturated: boolean;
+}
+
+export interface DeepLayerSnapshot {
+  readonly index: number;
+  readonly label: string;
+  readonly actNorm: number;
+  readonly meanLocalSlope: number;
+  readonly upstreamGradNorm: number;
+  readonly weightGradNorm: number;
+  readonly effectiveWeightGradNorm: number;
+  readonly status: 'frozen' | 'healthy' | 'exploding';
+}
 
 export type BackpropNodeId = 'x1' | 'x2' | 'h1' | 'h2' | 'yhat' | 'loss';
 export type BackpropEdgeId = 'w11' | 'w12' | 'w21' | 'w22' | 'v1' | 'v2';
@@ -96,6 +121,22 @@ export interface BackpropPayload {
   readonly corners: readonly BackpropCornerSnapshot[];
   readonly maxAbsGrad: number;
   readonly h1Saturated: boolean;
+  /** Coupled 2D XOR probability grid (`XOR_GRID_RES^2` row-major over `[XOR_GRID_MIN, XOR_GRID_MAX]^2`). */
+  readonly xorGridRes: number;
+  readonly xorGridProbs: Float32Array;
+  readonly xorHingeLines: readonly XorHingeLine[];
+  /** Deep 6-layer chain state & gradient skyline (`'deep-chain'` mode). */
+  readonly deepActivation: DeepActivation;
+  readonly deepWeightScale: number;
+  readonly skipConnections: boolean;
+  readonly clipGradients: boolean;
+  readonly deepLoss: number;
+  readonly deepDiverged: boolean;
+  readonly deepConverged: boolean;
+  readonly deepGlobalGradNorm: number;
+  readonly deepClipScale: number;
+  readonly deepGradRatio: number;
+  readonly deepLayers: readonly DeepLayerSnapshot[];
 }
 
 export interface BackpropConfigureOptions {
@@ -104,6 +145,10 @@ export interface BackpropConfigureOptions {
   readonly selectedSample?: number;
   readonly passMode?: BackpropPassMode;
   readonly saturationDrive?: number;
+  readonly deepActivation?: DeepActivation;
+  readonly deepWeightScale?: number;
+  readonly skipConnections?: boolean;
+  readonly clipGradients?: boolean;
   readonly resetWeights?: boolean;
 }
 
@@ -160,6 +205,215 @@ const INITIAL_PARAMS: Readonly<Params> = {
 const WEIGHT_CLAMP = 2.5;
 const DRIVE_MIN = -2.5;
 const DRIVE_MAX = 3.5;
+
+const DEEP_SAMPLES: readonly { readonly x: readonly [number, number]; readonly y: number }[] = [
+  { x: [-0.8, -0.6], y: -0.6 },
+  { x: [-0.7, 0.8], y: 0.7 },
+  { x: [0.8, -0.7], y: 0.7 },
+  { x: [0.7, 0.8], y: -0.6 },
+];
+const DEEP_ANGLES: readonly number[] = [0.45, -0.62, 0.53, -0.48, 0.58, -0.41];
+const DEEP_LR = 0.12;
+const DEEP_WEIGHT_CLAMP = 50;
+
+interface DeepParams {
+  W: number[][][];
+  b: number[][];
+  v: [number, number];
+  bo: number;
+}
+
+interface DeepEvalResult {
+  loss: number;
+  gW: number[][][];
+  gb: number[][];
+  gv: [number, number];
+  gbo: number;
+  globalGradNorm: number;
+  clipScale: number;
+  layers: DeepLayerSnapshot[];
+}
+
+function createDeepParams(scale: number): DeepParams {
+  const W = DEEP_ANGLES.map((th) => {
+    const c = Math.cos(th) * scale;
+    const s = Math.sin(th) * scale;
+    return [
+      [c, -s],
+      [s, c],
+    ];
+  });
+  const b = DEEP_ANGLES.map(() => [0.22, 0.21]);
+  return { W, b, v: [0.7, -0.7], bo: 0 };
+}
+
+function evalDeepAct(z: number, kind: DeepActivation): readonly [number, number] {
+  if (kind === 'sigmoid') {
+    const s = sigmoid(z);
+    return [s, s * (1 - s)];
+  }
+  if (kind === 'tanh') {
+    const t = Math.tanh(z);
+    return [t, 1 - t * t];
+  }
+  return z > 0 ? [z, 1] : [0, 0];
+}
+
+function evalDeepNetwork(
+  p: DeepParams,
+  kind: DeepActivation,
+  skipConnections: boolean,
+  clipGradients: boolean,
+): DeepEvalResult {
+  const gW = Array.from({ length: DEEP_LAYER_COUNT }, () => [
+    [0, 0],
+    [0, 0],
+  ]);
+  const gb = Array.from({ length: DEEP_LAYER_COUNT }, () => [0, 0]);
+  const gv: [number, number] = [0, 0];
+  let gbo = 0;
+  let sumLoss = 0;
+
+  const actSq = new Float64Array(DEEP_LAYER_COUNT);
+  const slopeSum = new Float64Array(DEEP_LAYER_COUNT);
+  const upSq = new Float64Array(DEEP_LAYER_COUNT);
+
+  const n = DEEP_SAMPLES.length;
+  for (const s of DEEP_SAMPLES) {
+    const a: [number, number][] = [[s.x[0], s.x[1]]];
+    const dfs: [number, number][] = [];
+    for (let l = 0; l < DEEP_LAYER_COUNT; l++) {
+      const prev = a[l];
+      const W = p.W[l];
+      const z0 = W[0][0] * prev[0] + W[0][1] * prev[1] + p.b[l][0];
+      const z1 = W[1][0] * prev[0] + W[1][1] * prev[1] + p.b[l][1];
+      const [f0, df0] = evalDeepAct(z0, kind);
+      const [f1, df1] = evalDeepAct(z1, kind);
+      const next: [number, number] = skipConnections ? [prev[0] + f0, prev[1] + f1] : [f0, f1];
+      a.push(next);
+      dfs.push([df0, df1]);
+      actSq[l] += next[0] * next[0] + next[1] * next[1];
+      slopeSum[l] += 0.5 * (df0 + df1);
+    }
+
+    const last = a[DEEP_LAYER_COUNT];
+    const yhat = p.v[0] * last[0] + p.v[1] * last[1] + p.bo;
+    const diff = yhat - s.y;
+    sumLoss += 0.5 * diff * diff;
+
+    gv[0] += diff * last[0];
+    gv[1] += diff * last[1];
+    gbo += diff;
+
+    let da0 = diff * p.v[0];
+    let da1 = diff * p.v[1];
+    for (let l = DEEP_LAYER_COUNT - 1; l >= 0; l--) {
+      upSq[l] += da0 * da0 + da1 * da1;
+      const [df0, df1] = dfs[l];
+      const dz0 = da0 * df0;
+      const dz1 = da1 * df1;
+      const prev = a[l];
+      gW[l][0][0] += dz0 * prev[0];
+      gW[l][0][1] += dz0 * prev[1];
+      gW[l][1][0] += dz1 * prev[0];
+      gW[l][1][1] += dz1 * prev[1];
+      gb[l][0] += dz0;
+      gb[l][1] += dz1;
+      const W = p.W[l];
+      const nextDa0 = W[0][0] * dz0 + W[1][0] * dz1 + (skipConnections ? da0 : 0);
+      const nextDa1 = W[0][1] * dz0 + W[1][1] * dz1 + (skipConnections ? da1 : 0);
+      da0 = nextDa0;
+      da1 = nextDa1;
+    }
+  }
+
+  let globalSq = 0;
+  for (let l = 0; l < DEEP_LAYER_COUNT; l++) {
+    for (let r = 0; r < 2; r++) {
+      gb[l][r] /= n;
+      globalSq += gb[l][r] * gb[l][r];
+      for (let c = 0; c < 2; c++) {
+        gW[l][r][c] /= n;
+        globalSq += gW[l][r][c] * gW[l][r][c];
+      }
+    }
+  }
+  gv[0] /= n;
+  gv[1] /= n;
+  gbo /= n;
+  globalSq += gv[0] * gv[0] + gv[1] * gv[1] + gbo * gbo;
+
+  const globalGradNorm = Math.sqrt(globalSq);
+  const clipScale =
+    clipGradients && Number.isFinite(globalGradNorm) && globalGradNorm > 1.0
+      ? 1.0 / globalGradNorm
+      : 1.0;
+
+  const layers: DeepLayerSnapshot[] = [];
+  for (let l = 0; l < DEEP_LAYER_COUNT; l++) {
+    const wSq =
+      gW[l][0][0] * gW[l][0][0] +
+      gW[l][0][1] * gW[l][0][1] +
+      gW[l][1][0] * gW[l][1][0] +
+      gW[l][1][1] * gW[l][1][1];
+    const weightGradNorm = Math.sqrt(wSq);
+    const upstreamGradNorm = Math.sqrt(upSq[l] / n);
+    const status: DeepLayerSnapshot['status'] =
+      weightGradNorm < 0.008
+        ? 'frozen'
+        : weightGradNorm > 2.5 || upstreamGradNorm > 4.0
+          ? 'exploding'
+          : 'healthy';
+    layers.push({
+      index: l + 1,
+      label: `L${l + 1}`,
+      actNorm: Math.sqrt(actSq[l] / n),
+      meanLocalSlope: slopeSum[l] / n,
+      upstreamGradNorm,
+      weightGradNorm,
+      effectiveWeightGradNorm: weightGradNorm * clipScale,
+      status,
+    });
+  }
+
+  return {
+    loss: sumLoss / n,
+    gW,
+    gb,
+    gv,
+    gbo,
+    globalGradNorm,
+    clipScale,
+    layers,
+  };
+}
+
+function clipLineToBox(
+  w1: number,
+  w2: number,
+  b: number,
+  minV: number,
+  maxV: number,
+): readonly [number, number, number, number] | null {
+  const pts: [number, number][] = [];
+  const addIfUnique = (x: number, y: number): void => {
+    if (x < minV - 1e-6 || x > maxV + 1e-6 || y < minV - 1e-6 || y > maxV + 1e-6) return;
+    const cx = clamp(x, minV, maxV);
+    const cy = clamp(y, minV, maxV);
+    if (pts.some((p) => Math.hypot(p[0] - cx, p[1] - cy) < 1e-4)) return;
+    pts.push([cx, cy]);
+  };
+  if (Math.abs(w2) > 1e-6) {
+    addIfUnique(minV, -(w1 * minV + b) / w2);
+    addIfUnique(maxV, -(w1 * maxV + b) / w2);
+  }
+  if (Math.abs(w1) > 1e-6) {
+    addIfUnique(-(w2 * minV + b) / w1, minV);
+    addIfUnique(-(w2 * maxV + b) / w1, maxV);
+  }
+  if (pts.length < 2) return null;
+  return [pts[0][0], pts[0][1], pts[1][0], pts[1][1]];
+}
 
 function sigmoid(z: number): number {
   if (z >= 0) {
@@ -254,6 +508,13 @@ export class BackpropEngine {
   private _saturationDrive = 0;
   private _step = 0;
 
+  private _deepActivation: DeepActivation = 'sigmoid';
+  private _deepWeightScale = 1.0;
+  private _skipConnections = false;
+  private _clipGradients = false;
+  private deepParams: DeepParams = createDeepParams(1.0);
+  private _deepDiverged = false;
+
   get mode(): BackpropMode {
     return this._mode;
   }
@@ -278,7 +539,24 @@ export class BackpropEngine {
     return this._step;
   }
 
+  get deepActivation(): DeepActivation {
+    return this._deepActivation;
+  }
+
+  get deepWeightScale(): number {
+    return this._deepWeightScale;
+  }
+
+  get skipConnections(): boolean {
+    return this._skipConnections;
+  }
+
+  get clipGradients(): boolean {
+    return this._clipGradients;
+  }
+
   get learningRate(): number {
+    if (this._mode === 'deep-chain') return DEEP_LR;
     if (this._mode === 'single-sample') return 0.65;
     return this._activation === 'tanh' ? 1.15 : 0.85;
   }
@@ -293,10 +571,53 @@ export class BackpropEngine {
     if (opts.saturationDrive !== undefined) {
       this._saturationDrive = clamp(opts.saturationDrive, DRIVE_MIN, DRIVE_MAX);
     }
-    if (opts.resetWeights) {
+    if (opts.deepActivation !== undefined) {
+      this._deepActivation = opts.deepActivation;
+    }
+    let scaleChanged = false;
+    if (opts.deepWeightScale !== undefined) {
+      const next = clamp(opts.deepWeightScale, 0.25, 2.0);
+      scaleChanged = Math.abs(next - this._deepWeightScale) > 1e-6;
+      this._deepWeightScale = next;
+    }
+    if (opts.skipConnections !== undefined) {
+      this._skipConnections = opts.skipConnections;
+    }
+    if (opts.clipGradients !== undefined) {
+      this._clipGradients = opts.clipGradients;
+    }
+    if (opts.resetWeights || scaleChanged) {
       this.params = { ...INITIAL_PARAMS };
+      this.deepParams = createDeepParams(this._deepWeightScale);
+      this._deepDiverged = false;
       this._step = 0;
     }
+  }
+
+  setDeepActivation(act: DeepActivation): void {
+    this._deepActivation = act;
+    this.deepParams = createDeepParams(this._deepWeightScale);
+    this._deepDiverged = false;
+    this._step = 0;
+  }
+
+  setDeepWeightScale(scale: number): void {
+    if (!Number.isFinite(scale)) return;
+    this._deepWeightScale = clamp(scale, 0.25, 2.0);
+    this.deepParams = createDeepParams(this._deepWeightScale);
+    this._deepDiverged = false;
+    this._step = 0;
+  }
+
+  setSkipConnections(enabled: boolean): void {
+    this._skipConnections = enabled;
+    this.deepParams = createDeepParams(this._deepWeightScale);
+    this._deepDiverged = false;
+    this._step = 0;
+  }
+
+  setClipGradients(enabled: boolean): void {
+    this._clipGradients = enabled;
   }
 
   setWeight(edgeId: BackpropEdgeId, value: number): void {
@@ -320,10 +641,69 @@ export class BackpropEngine {
 
   reset(): void {
     this.params = { ...INITIAL_PARAMS };
+    this.deepParams = createDeepParams(this._deepWeightScale);
+    this._deepDiverged = false;
     this._step = 0;
   }
 
   trainStep(): void {
+    if (this._mode === 'deep-chain') {
+      const res = evalDeepNetwork(
+        this.deepParams,
+        this._deepActivation,
+        this._skipConnections,
+        this._clipGradients,
+      );
+      if (!Number.isFinite(res.globalGradNorm)) {
+        this._deepDiverged = true;
+        this._step++;
+        return;
+      }
+      const scale = DEEP_LR * res.clipScale;
+      for (let l = 0; l < DEEP_LAYER_COUNT; l++) {
+        for (let r = 0; r < 2; r++) {
+          this.deepParams.b[l][r] = clamp(
+            this.deepParams.b[l][r] - scale * res.gb[l][r],
+            -DEEP_WEIGHT_CLAMP,
+            DEEP_WEIGHT_CLAMP,
+          );
+          for (let c = 0; c < 2; c++) {
+            this.deepParams.W[l][r][c] = clamp(
+              this.deepParams.W[l][r][c] - scale * res.gW[l][r][c],
+              -DEEP_WEIGHT_CLAMP,
+              DEEP_WEIGHT_CLAMP,
+            );
+          }
+        }
+      }
+      this.deepParams.v[0] = clamp(
+        this.deepParams.v[0] - scale * res.gv[0],
+        -DEEP_WEIGHT_CLAMP,
+        DEEP_WEIGHT_CLAMP,
+      );
+      this.deepParams.v[1] = clamp(
+        this.deepParams.v[1] - scale * res.gv[1],
+        -DEEP_WEIGHT_CLAMP,
+        DEEP_WEIGHT_CLAMP,
+      );
+      this.deepParams.bo = clamp(
+        this.deepParams.bo - scale * res.gbo,
+        -DEEP_WEIGHT_CLAMP,
+        DEEP_WEIGHT_CLAMP,
+      );
+      const after = evalDeepNetwork(
+        this.deepParams,
+        this._deepActivation,
+        this._skipConnections,
+        this._clipGradients,
+      );
+      if (!Number.isFinite(after.loss) || after.loss > 50) {
+        this._deepDiverged = true;
+      }
+      this._step++;
+      return;
+    }
+
     const lr = this.learningRate;
     const grads = this.computeActiveGrads();
     this.params.w11 -= lr * grads.w11;
@@ -336,6 +716,37 @@ export class BackpropEngine {
     this.params.v2 -= lr * grads.v2;
     this.params.bo -= lr * grads.bo;
     this._step++;
+  }
+
+  /** Analytic unclipped mean gradient `∂L/∂W[l][row][col]` for unit-test verification. */
+  getDeepWeightGrad(layerIdx0Based: number, row: 0 | 1, col: 0 | 1): number {
+    return evalDeepNetwork(
+      this.deepParams,
+      this._deepActivation,
+      this._skipConnections,
+      false,
+    ).gW[layerIdx0Based][row][col];
+  }
+
+  /** Central finite-difference derivative of mean deep loss w.r.t. `W[l][row][col]`. */
+  computeDeepNumericGrad(layerIdx0Based: number, row: 0 | 1, col: 0 | 1, eps = 1e-5): number {
+    const base = this.deepParams.W[layerIdx0Based][row][col];
+    this.deepParams.W[layerIdx0Based][row][col] = base + eps;
+    const plus = evalDeepNetwork(
+      this.deepParams,
+      this._deepActivation,
+      this._skipConnections,
+      false,
+    ).loss;
+    this.deepParams.W[layerIdx0Based][row][col] = base - eps;
+    const minus = evalDeepNetwork(
+      this.deepParams,
+      this._deepActivation,
+      this._skipConnections,
+      false,
+    ).loss;
+    this.deepParams.W[layerIdx0Based][row][col] = base;
+    return (plus - minus) / (2 * eps);
   }
 
   /**
@@ -526,6 +937,58 @@ export class BackpropEngine {
       maxAbsGrad = Math.max(maxAbsGrad, Math.abs(edges[id].grad));
     }
 
+    // Coupled 2D XOR decision plate grid & hidden crease lines
+    const xorGridProbs = new Float32Array(XOR_GRID_RES * XOR_GRID_RES);
+    const span = XOR_GRID_MAX - XOR_GRID_MIN;
+    for (let row = 0; row < XOR_GRID_RES; row++) {
+      const x2 = XOR_GRID_MIN + (row / (XOR_GRID_RES - 1)) * span;
+      for (let col = 0; col < XOR_GRID_RES; col++) {
+        const x1 = XOR_GRID_MIN + (col / (XOR_GRID_RES - 1)) * span;
+        xorGridProbs[row * XOR_GRID_RES + col] = evalSample(
+          p,
+          x1,
+          x2,
+          0,
+          this._activation,
+          this._saturationDrive,
+        ).yhat;
+      }
+    }
+    const xorHingeLines: XorHingeLine[] = [];
+    const h1Seg = clipLineToBox(p.w11, p.w12, p.b1 + this._saturationDrive, XOR_GRID_MIN, XOR_GRID_MAX);
+    if (h1Seg) {
+      xorHingeLines.push({
+        id: 'h1',
+        x1: h1Seg[0],
+        y1: h1Seg[1],
+        x2: h1Seg[2],
+        y2: h1Seg[3],
+        saturated: activeEval.h1Saturated,
+      });
+    }
+    const h2Seg = clipLineToBox(p.w21, p.w22, p.b2, XOR_GRID_MIN, XOR_GRID_MAX);
+    if (h2Seg) {
+      xorHingeLines.push({
+        id: 'h2',
+        x1: h2Seg[0],
+        y1: h2Seg[1],
+        x2: h2Seg[2],
+        y2: h2Seg[3],
+        saturated: activeEval.h2Saturated,
+      });
+    }
+
+    const deepEval = evalDeepNetwork(
+      this.deepParams,
+      this._deepActivation,
+      this._skipConnections,
+      this._clipGradients,
+    );
+    const deepGradRatio =
+      deepEval.layers[0].upstreamGradNorm /
+      Math.max(1e-9, deepEval.layers[DEEP_LAYER_COUNT - 1].upstreamGradNorm);
+    const deepConverged = !this._deepDiverged && deepEval.loss < 0.015;
+
     return {
       mode: this._mode,
       step: this._step,
@@ -538,7 +1001,7 @@ export class BackpropEngine {
       batchLoss,
       batchAccuracy,
       errorCount,
-      converged,
+      converged: this._mode === 'deep-chain' ? deepConverged : converged,
       nodes,
       edges,
       biases: { b1: p.b1, b2: p.b2, bo: p.bo },
@@ -550,6 +1013,20 @@ export class BackpropEngine {
       corners,
       maxAbsGrad,
       h1Saturated: activeEval.h1Saturated,
+      xorGridRes: XOR_GRID_RES,
+      xorGridProbs,
+      xorHingeLines,
+      deepActivation: this._deepActivation,
+      deepWeightScale: this._deepWeightScale,
+      skipConnections: this._skipConnections,
+      clipGradients: this._clipGradients,
+      deepLoss: deepEval.loss,
+      deepDiverged: this._deepDiverged,
+      deepConverged,
+      deepGlobalGradNorm: deepEval.globalGradNorm,
+      deepClipScale: deepEval.clipScale,
+      deepGradRatio,
+      deepLayers: deepEval.layers,
     };
   }
 
@@ -693,6 +1170,63 @@ export function formatBackpropInspectPopup(
         `Local slope (∂z/∂${edge.label} = ${fromNode.label}): ${edge.localSlope.toFixed(3)}`,
         `Upstream blame (∂L/∂z_${toNode.label}): ${fmt(edge.upstreamGrad)}`,
         gradLine,
+      ].join('\n'),
+      sceneKey: inspectId,
+    };
+  }
+
+  if (inspectId.startsWith('corner:')) {
+    const idx = Number(inspectId.slice(7));
+    const c = payload.corners[idx];
+    if (!c) return null;
+    return {
+      heading: `XOR CORNER ${c.label}`,
+      body: [
+        `Prediction ŷ: ${c.predictedY.toFixed(3)}  (target ${c.targetY})`,
+        `Corner loss L: ${c.loss.toFixed(4)}`,
+        c.correct ? '✓ SOLVED — click to trace this corner' : '✗ MISCLASSIFIED — click to trace this corner',
+      ].join('\n'),
+      sceneKey: inspectId,
+    };
+  }
+
+  if (inspectId.startsWith('deep:L')) {
+    const idx = Number(inspectId.slice(6)) - 1;
+    const layer = payload.deepLayers[idx];
+    if (!layer) return null;
+    const clipLine =
+      payload.deepClipScale < 0.999
+        ? `\nClipped ‖∂L/∂W‖: ${layer.effectiveWeightGradNorm.toFixed(4)} (scale ${payload.deepClipScale.toFixed(2)})`
+        : '';
+    const statusText =
+      layer.status === 'frozen'
+        ? '⚠ FROZEN (gradient vanished!)'
+        : layer.status === 'exploding'
+          ? '⚠ EXPLODING (gradient amplified!)'
+          : 'HEALTHY (gradient flows cleanly)';
+    return {
+      heading: `DEEP LAYER ${layer.label} · ${payload.deepActivation.toUpperCase()}`,
+      body: [
+        `Forward norm ‖a${layer.index}‖: ${layer.actNorm.toFixed(3)}`,
+        `Mean local slope f′: ${layer.meanLocalSlope.toFixed(3)}`,
+        `Upstream blame ‖∂L/∂a${layer.index}‖: ${layer.upstreamGradNorm.toFixed(4)}`,
+        `Weight grad ‖∂L/∂W${layer.index}‖: ${layer.weightGradNorm.toFixed(4)}${clipLine}`,
+        statusText,
+      ].join('\n'),
+      sceneKey: inspectId,
+    };
+  }
+
+  if (inspectId.startsWith('deep:skip')) {
+    const idx = Number(inspectId.slice(9));
+    const layer = payload.deepLayers[idx - 1];
+    if (!layer) return null;
+    return {
+      heading: `RESIDUAL SKIP ARCH (+x) · L${idx}`,
+      body: [
+        `Forward: a${idx} = a${idx - 1} + F(a${idx - 1})`,
+        `Backward Jacobian: 1 + ∂F/∂a${idx - 1}`,
+        `The +1 identity highway carries blame straight past weak f′ slopes (${layer.meanLocalSlope.toFixed(3)}).`,
       ].join('\n'),
       sceneKey: inspectId,
     };

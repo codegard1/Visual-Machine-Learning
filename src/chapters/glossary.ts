@@ -182,6 +182,26 @@ export const GLOSSARY = {
     definition:
       'Computing every weight’s exact gradient in one forward pass plus one backward sweep through the graph, rather than nudging and re-evaluating each weight separately.',
   },
+  'exploding-gradient': {
+    term: 'exploding gradient',
+    definition:
+      'When repeated multiplication by large weights (> 1) amplifies backward blame exponentially across layers, causing updates to overshoot or overflow.',
+  },
+  'xavier-he-init': {
+    term: 'Xavier / He initialization',
+    definition:
+      'Scaling starting weights to match layer width so signals and gradients neither shrink to zero nor blow up as they cross many layers.',
+  },
+  'gradient-clipping': {
+    term: 'gradient clipping',
+    definition:
+      'Capping the global gradient norm at a safe ceiling (e.g. 1.0) so exploding spikes cannot wreck the weights in a single step.',
+  },
+  'skip-connection': {
+    term: 'residual skip connection',
+    definition:
+      'A shortcut rail adding a layer’s input directly to its output (aₗ = aₗ₋₁ + F(aₗ₋₁)). During backprop it adds a +1 identity term so gradients flow straight back to early layers.',
+  },
 } as const satisfies Record<string, GlossaryEntry>;
 
 export type GlossaryId = keyof typeof GLOSSARY;
