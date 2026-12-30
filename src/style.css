@@ -2015,12 +2015,13 @@ pre {
   margin-bottom: 8px;
   padding: 5px 7px;
   font-size: 11px;
+  line-height: 1.55;
   color: var(--cyan);
   background: rgba(60, 230, 255, 0.06);
   border: 1px solid var(--dim);
   border-left: 2px solid var(--cyan);
-  white-space: nowrap;
-  overflow-x: auto;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 .chapter-prose p {
@@ -2096,6 +2097,7 @@ pre {
   padding: 0 2px;
   border-bottom: 1px dotted rgba(60, 230, 255, 0.55);
   border-radius: 2px;
+  white-space: nowrap;
 }
 
 .eq-sym:hover,
