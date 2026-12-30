@@ -39,10 +39,31 @@ export const CHAPTER_01_BEATS: readonly ChapterBeatSpec<Chapter01BeatId>[] = [
     shortLabel: 'LINEAR CUT',
     era: '1958 · ROSENBLATT PERCEPTRON',
     title: 'THE SINGLE STRAIGHT CUT',
+    lede: 'A single neuron draws one straight line across the floor to separate two groups of points.',
     equation: 'ŷ = step(w₁·x₁ + w₂·x₂ + b)',
+    equationParts: [
+      { text: 'ŷ', label: 'ŷ · prediction', gloss: 'The model’s 0-or-1 guess for a point on the floor.' },
+      { text: ' = ' },
+      { text: 'step', label: 'step(·)', gloss: 'Outputs 1 if the total inside is ≥ 0, otherwise 0.' },
+      { text: '(' },
+      {
+        text: 'w₁·x₁ + w₂·x₂',
+        label: 'w · weighted sum',
+        gloss: 'Multiplies each coordinate (x₁, x₂) by a weight (w₁, w₂). The weight arrow sets the line’s angle.',
+        sceneKey: 'weight-tip',
+      },
+      { text: ' + ' },
+      {
+        text: 'b',
+        label: 'b · bias',
+        gloss: 'Offsets the sum to slide the line back and forth without rotating it.',
+        sceneKey: 'bias-anchor',
+      },
+      { text: ')' },
+    ],
     narrative: [
-      'Frank Rosenblatt’s Mark I Perceptron classifies inputs by taking a weighted sum of two coordinates and slicing the 2D plane along a single straight line.',
-      'For logic gates like OR and AND, one flat boundary is enough to put every amber (1) and phosphor (0) point on its own side.',
+      'Frank Rosenblatt’s 1958 [[perceptron]] multiplies each coordinate by [[weights]], adds a [[bias]], and slices the 2D plane along one straight [[decision boundary|decision-boundary]].',
+      'For logic gates like OR and AND, the data is [[linearly separable|linearly-separable]]: one flat line puts every amber (1) and green (0) point on its own side.',
     ],
     prompt:
       'DRAG ◆ DRAG w on the floor to rotate the weight vector by hand, drag ● SLIDE b to shift the line, or press STEP / RUN to watch Rosenblatt’s vector-addition rule.',
@@ -91,10 +112,21 @@ export const CHAPTER_01_BEATS: readonly ChapterBeatSpec<Chapter01BeatId>[] = [
     shortLabel: '3D FOLD',
     era: '1986 · HIDDEN LAYER & BACKPROP',
     title: 'FOLDING SPACE INTO 3D',
+    lede: 'If the line can’t bend, a hidden layer bends the floor itself into 3D so one flat cut separates XOR.',
     equation: 'h = tanh(W₁·x + b₁) ∈ ℝ³   →   ŷ = σ(w₂ᵀ·h + b₂)',
+    equationParts: [
+      { text: 'h', label: 'h · hidden coordinates', gloss: 'Three new coordinates (H₁, H₂, H₃) computed for every floor point, lifting it into 3D.' },
+      { text: ' = ' },
+      { text: 'tanh', label: 'tanh(·)', gloss: 'Smooth S-curve that squashes values between −1 and +1, bending the sheet.' },
+      { text: '(W₁·x + b₁) ∈ ℝ³   →   ' },
+      { text: 'ŷ', label: 'ŷ · output probability', gloss: 'Final 0-to-1 score after slicing the 3D sheet with one flat plane.' },
+      { text: ' = ' },
+      { text: 'σ', label: 'σ · sigmoid', gloss: 'Smooth S-curve turning the 3D plane’s distance into a probability between 0 and 1.' },
+      { text: '(w₂ᵀ·h + b₂)' },
+    ],
     narrative: [
-      'Instead of bending the output neuron—which is still just a flat plane—a 3-unit hidden layer warps the 2D floor itself into 3D space (X = H₁, Y = H₂, Z = H₃).',
-      'Backpropagation lifts the two amber XOR corners up while pressing the phosphor corners down, letting one flat cyan 3D sheet slice cleanly between them.',
+      'Instead of bending the output neuron — which is still just a flat plane — a 3-unit [[hidden layer|hidden-layer]] warps the 2D floor into 3D space (X = H₁, Y = H₂, Z = H₃) using [[tanh]].',
+      '[[Backpropagation|backpropagation]] lifts the two amber [[XOR|xor]] corners up while pressing the green corners down, letting one flat cyan 3D sheet slice cleanly between them.',
     ],
     prompt:
       'DRAG ANYWHERE ON THE STAGE to turn the 3D manifold over in space, or scrub SPACE FOLD below to watch the flat 3D cut project onto the floor as a curved 2D boundary.',
@@ -106,10 +138,17 @@ export const CHAPTER_01_BEATS: readonly ChapterBeatSpec<Chapter01BeatId>[] = [
     shortLabel: 'ORIGAMI TOY',
     era: 'UNIVERSAL APPROXIMATION · 3 → 9 → 81',
     title: 'ORIGAMI CREASES & DOMES',
+    lede: 'Each ReLU neuron folds the floor along one straight crease; stack enough creases and they form any 3D shape.',
     equation: 'h = ReLU(W₁·x + b₁) ∈ ℝᴴ,   H ∈ { 3, 9, 81 }',
+    equationParts: [
+      { text: 'h = ' },
+      { text: 'ReLU', label: 'ReLU · origami crease', gloss: 'Outputs 0 on one side of a hinge line and ramps up linearly on the other, creasing the sheet.' },
+      { text: '(W₁·x + b₁) ∈ ℝᴴ,   ' },
+      { text: 'H ∈ { 3, 9, 81 }', label: 'H · hidden units', gloss: 'Number of creases available: 3 makes a triangle tent; 81 coalesces into a smooth dome.' },
+    ],
     narrative: [
-      'Each ReLU hidden unit folds the input sheet along one dashed hinge line on the floor. On CONCENTRIC RINGS, 3 units can only fold a 3-sided triangle tent around the center.',
-      'Scale up to 9 and 81 units (3¹ → 3² → 9²): 81 straight piecewise-linear creases coalesce into a smooth 3D dome—demonstrating universal approximation in space.',
+      'Each [[ReLU|relu]] hidden unit folds the input sheet along one dashed [[hinge line|hinge-line]] on the floor. On CONCENTRIC RINGS, 3 units can only fold a 3-sided triangle tent around the center.',
+      'Scale up to 9 and 81 units (3¹ → 3² → 9²): 81 straight creases coalesce into a smooth 3D dome — demonstrating [[universal approximation|universal-approximation]] in space.',
     ],
     prompt:
       'SWITCH DATA to RINGS, toggle RELU (ORIGAMI), and step through UNITS: 3 → 9 → 81—then continue to Chapter 02 to see how weights actually navigate 3D loss mountains.',
@@ -124,10 +163,19 @@ export const CHAPTER_02_BEATS: readonly ChapterBeatSpec<Chapter02BeatId>[] = [
     shortLabel: 'STEP CLIFF',
     era: '1960 · PERCEPTRON vs ADALINE',
     title: 'WHY STEP FUNCTIONS BLIND CALCULUS',
+    lede: 'Hard 0-or-1 step errors create flat terraces with zero slope, so calculus has no clue which way is downhill.',
     equation: 'L₀/₁(w) = ∑ [ŷᵢ ≠ yᵢ]  (∇L = 0)   →   L_MSE(w) = ½∑(w₁xᵢ + w₂ − yᵢ)²',
+    equationParts: [
+      { text: 'L₀/₁(w) = ∑ [ŷᵢ ≠ yᵢ]', label: 'L₀/₁ · mistake count', gloss: 'Counts discrete misclassified points. Moving w slightly changes nothing until a point crosses the line.' },
+      { text: '  (' },
+      { text: '∇L = 0', label: '∇L = 0 · zero slope', gloss: 'On a flat terrace the gradient is zero, leaving gradient descent completely stuck.' },
+      { text: ')   →   ' },
+      { text: 'L_MSE(w)', label: 'L_MSE · squared error', gloss: 'Measures how far each prediction is from the target, turning terraces into a smooth bowl.' },
+      { text: ' = ½∑(w₁xᵢ + w₂ − yᵢ)²' },
+    ],
     narrative: [
-      'In Chapter 01, backpropagation folded space automatically—but how do weights know which way to turn? On the left, horizontal axes are WEIGHTS (w₁, w₂) and height is error L(w); on the right is the live model line ŷ = w₁·x + w₂.',
-      'Counting discrete threshold mistakes creates flat terraces with vertical cliffs. On any flat terrace, the slope ∇L is zero everywhere—leaving calculus completely blind.',
+      'On the left, the floor shows weights (w₁, w₂) and height shows [[loss]] L(w); on the right is the live model line ŷ = w₁·x + w₂.',
+      'Counting [[step-function|step-function]] mistakes makes flat terraces with vertical cliffs where the [[gradient]] ∇L is zero. Switching to [[mean squared error|mse]] melts those cliffs into a smooth slope.',
     ],
     prompt:
       'DRAG ◆ DRAG (w₁,w₂) across the staircase terraces and watch the coupled Data Fit line move on the right. Press STEP (stuck at ∇L = 0!), then click SMOOTH MSE BOWL to melt the cliffs into a continuous slope.',
@@ -139,10 +187,18 @@ export const CHAPTER_02_BEATS: readonly ChapterBeatSpec<Chapter02BeatId>[] = [
     shortLabel: 'STEP SIZE',
     era: 'COUPLED SPACES · LEARNING RATE η',
     title: 'RIDING THE GRADIENT & OVERSHOOT',
+    lede: 'The slope tells you which way is downhill, but the learning rate sets how far you leap.',
     equation: 'w ← w − η · ∇L(w)',
+    equationParts: [
+      { text: 'w', label: 'w · weights', gloss: 'Current position (w₁, w₂) on the loss surface.' },
+      { text: ' ← w − ' },
+      { text: 'η', label: 'η · learning rate', gloss: 'Step-size multiplier: tiny η crawls; huge η jumps across the valley and diverges.' },
+      { text: ' · ' },
+      { text: '∇L(w)', label: '∇L(w) · gradient', gloss: 'Slope vector at w; subtracting it steps straight downhill.' },
+    ],
     narrative: [
-      'Widrow & Hoff’s 1960 ADALINE measured continuous error before thresholding, turning flat terraces into a smooth paraboloid where −∇L points downhill everywhere.',
-      'Yet the gradient only gives direction, not distance: too small a learning rate η crawls; too large leaps clear across the valley onto a higher opposite wall and explodes.',
+      'Widrow & Hoff’s 1960 ADALINE measured continuous error before thresholding, turning flat terraces into a smooth [[paraboloid]] where −[[gradient|gradient]] points downhill everywhere.',
+      'Yet the gradient only gives direction, not distance: too small a [[learning rate|learning-rate]] η crawls; too large leaps clear across the valley onto a higher opposite wall and explodes.',
     ],
     prompt:
       'DRAG ◆ DRAG (w₁,w₂) anywhere up the 3D bowl rim, then test CREEP (0.08), IDEAL (0.32), ZIG-ZAG (0.94), and EXPLODE (1.12) while watching the coupled data residuals.',
@@ -154,10 +210,17 @@ export const CHAPTER_02_BEATS: readonly ChapterBeatSpec<Chapter02BeatId>[] = [
     shortLabel: 'THE RAVINE',
     era: 'ILL-CONDITIONED CURVATURE',
     title: 'TRAPPED IN A NARROW CANYON',
+    lede: 'When one direction is much steeper than another, plain gradient descent wastes steps bouncing wall to wall.',
     equation: 'κ = λ_max / λ_min > 100 : 1   (−∇L ⊥ contours)',
+    equationParts: [
+      { text: 'κ = λ_max / λ_min > 100 : 1', label: 'κ · condition number', gloss: 'Ratio of steepest to shallowest wall slope. Over 100:1 means a steep, narrow canyon.' },
+      { text: '   (' },
+      { text: '−∇L ⊥ contours', label: '−∇L ⊥ contours', gloss: 'Downhill always points perpendicular to elevation rings — across the canyon walls instead of along the floor.' },
+      { text: ')' },
+    ],
     narrative: [
-      'Real networks rarely see round bowls. When one weight direction is 100× steeper than another, the bowl stretches into a narrow canyon.',
-      'Because gradients always point perpendicular to contour lines, −∇L points almost straight across the narrow walls instead of down the canyon floor—forcing SGD to ricochet side-to-side.',
+      'Real networks rarely see round bowls. When one weight direction has a high [[condition number|condition-number]], the bowl stretches into a narrow canyon.',
+      'Because gradients always point perpendicular to [[contour lines|contour]], −[[gradient|gradient]] aims almost straight across the narrow walls instead of down the canyon floor — forcing [[SGD|sgd]] to ricochet side-to-side.',
     ],
     prompt:
       'SCRUB RELIEF to 2D (or switch to TOP view) to see −∇L pointing perpendicular to the contour ovals, then lift back to 3D and advance to Beat 04 to unleash Momentum and Adam.',
@@ -169,10 +232,17 @@ export const CHAPTER_02_BEATS: readonly ChapterBeatSpec<Chapter02BeatId>[] = [
     shortLabel: 'OPTIMIZER RACE',
     era: '1964–2014 · POLYAK TO ADAM',
     title: 'MOMENTUM, SADDLES & ADAPTIVE STEPS',
+    lede: 'Modern optimizers carry speed along the valley floor and shrink wild bounces on steep walls.',
     equation: 'v ← β·v − η·∇L  (Momentum)   ·   m̂ / (√v̂ + ε)  (Adam)',
+    equationParts: [
+      { text: 'v ← β·v − η·∇L', label: 'Momentum update', gloss: 'Blends past velocity (β·v) with the current downhill step so zig-zags cancel and valley speed builds.' },
+      { text: '  (Momentum)   ·   ' },
+      { text: 'm̂ / (√v̂ + ε)', label: 'Adam adaptive step', gloss: 'Divides each axis’s smoothed gradient m̂ by its recent scale √v̂, taming steep walls and boosting flat saddles.' },
+      { text: '  (Adam)' },
+    ],
     narrative: [
-      'Polyak’s 1964 Momentum gives the weight ball inertia: opposing wall bounces cancel out while downhill canyon velocity compounds.',
-      'RMSProp (2012) and Adam (2014) go further, dividing each axis by its running gradient scale—damping steep canyon walls and amplifying whisper-small slopes to rocket off flat saddle ridges where SGD stalls.',
+      'Polyak’s 1964 [[Momentum|momentum]] gives the weight ball inertia: opposing wall bounces cancel out while downhill canyon velocity compounds.',
+      '[[RMSProp|rmsprop]] (2012) and [[Adam|adam]] (2014) go further, dividing each axis by its running gradient scale — damping steep canyon walls and amplifying tiny slopes to escape flat [[saddle|saddle]] ridges where [[SGD|sgd]] stalls.',
     ],
     prompt:
       'DRAG ◆ DROP START anywhere across the 3D mountain to drop all 4 racers! Switch TERRAIN to SADDLE RIDGE (watch SGD stall while RMSProp/Adam escape) or DUAL BASINS (cross the watershed divide).',
@@ -982,6 +1052,7 @@ export class ChapterController {
     }
 
     if (b.equationParts && b.equationParts.length > 0) {
+      this.equationEl.dataset.hasParts = 'true';
       this.equationEl.replaceChildren(
         ...b.equationParts.map((part) => {
           if (!part.gloss) {
@@ -999,6 +1070,7 @@ export class ChapterController {
         }),
       );
     } else {
+      this.equationEl.dataset.hasParts = 'false';
       this.equationEl.textContent = b.equation;
     }
 

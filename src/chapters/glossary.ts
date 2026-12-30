@@ -52,6 +52,101 @@ export const GLOSSARY = {
     definition:
       'A number added after the weighted sum. It slides the decision boundary without rotating it.',
   },
+  'hidden-layer': {
+    term: 'hidden layer',
+    definition:
+      'Neurons between the input and output. Each hidden neuron transforms the input coordinates into a new feature, letting the network warp space before the final cut.',
+  },
+  backpropagation: {
+    term: 'backpropagation',
+    definition:
+      'The algorithm that nudges every weight in the network — even hidden layers — by tracing how much each weight contributed to the final error.',
+  },
+  tanh: {
+    term: 'tanh',
+    definition:
+      'A smooth S-shaped curve that squashes any number into the range −1 to +1, giving each hidden unit a smooth bend.',
+  },
+  relu: {
+    term: 'ReLU',
+    definition:
+      'Rectified Linear Unit: outputs 0 for negative inputs and passes positive inputs unchanged, creating a sharp origami crease.',
+  },
+  'hinge-line': {
+    term: 'hinge line',
+    definition:
+      'The straight boundary on the 2D floor where a ReLU neuron switches from flat (0) to sloping upward — like the fold line of a sheet of paper.',
+  },
+  'universal-approximation': {
+    term: 'universal approximation',
+    definition:
+      'The principle that a neural network with enough hidden units can approximate any smooth shape or decision boundary.',
+  },
+  loss: {
+    term: 'loss',
+    definition:
+      'A single score measuring how wrong the model’s predictions are. Training tries to move the weights to the lowest point on the loss surface.',
+  },
+  gradient: {
+    term: 'gradient (∇L)',
+    definition:
+      'A vector pointing in the direction where the loss rises fastest. Moving in the opposite direction (−∇L) steps downhill.',
+  },
+  'learning-rate': {
+    term: 'learning rate (η)',
+    definition:
+      'The step-size multiplier used when updating weights. Too small crawls; too large overshoots the valley and can explode.',
+  },
+  mse: {
+    term: 'mean squared error (MSE)',
+    definition:
+      'A smooth loss that averages the squared distance between each prediction and its target, giving calculus a continuous slope everywhere.',
+  },
+  'step-function': {
+    term: 'step function',
+    definition:
+      'A hard 0-or-1 threshold. Because its output stays flat almost everywhere and jumps at cliffs, its slope is zero and gradient descent cannot tell which way to move.',
+  },
+  paraboloid: {
+    term: 'paraboloid',
+    definition:
+      'A smooth bowl-shaped 3D surface with a single lowest point at the bottom.',
+  },
+  contour: {
+    term: 'contour line',
+    definition:
+      'A loop connecting weight pairs that have the exact same loss — like elevation rings on a topographic map.',
+  },
+  'condition-number': {
+    term: 'condition number (κ)',
+    definition:
+      'The ratio of steepest to shallowest curvature (λ_max / λ_min). When κ is large, the loss bowl stretches into a narrow canyon.',
+  },
+  sgd: {
+    term: 'SGD',
+    definition:
+      'Stochastic Gradient Descent: updates weights purely by taking a step of size η in the −∇L direction.',
+  },
+  momentum: {
+    term: 'Momentum',
+    definition:
+      'Adds velocity to gradient descent so opposing wall bounces cancel out while steady downhill progress builds speed.',
+  },
+  rmsprop: {
+    term: 'RMSProp',
+    definition:
+      'Scales each weight’s step by its recent gradient size, shrinking wild oscillations on steep walls and boosting tiny slopes.',
+  },
+  adam: {
+    term: 'Adam',
+    definition:
+      'Combines Momentum (running average of gradients) with RMSProp (per-axis step scaling) for fast, stable progress across ravines and saddles.',
+  },
+  saddle: {
+    term: 'saddle point',
+    definition:
+      'A flat ridge where the slope is nearly zero even though the surface drops away in another direction — like the middle of a horse saddle.',
+  },
 } as const satisfies Record<string, GlossaryEntry>;
 
 export type GlossaryId = keyof typeof GLOSSARY;

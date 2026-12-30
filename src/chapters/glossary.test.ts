@@ -28,14 +28,14 @@ describe('Monograph glossary & progressive-disclosure card (#45)', () => {
   it('resolves every glossary reference and equationParts string across all beats', () => {
     const allBeats = [...CHAPTER_01_BEATS, ...CHAPTER_02_BEATS];
     for (const beat of allBeats) {
+      expect(beat.lede?.trim().length, `Missing lede on beat ${beat.id}`).toBeGreaterThan(0);
+      expect(beat.equationParts?.length, `Missing equationParts on beat ${beat.id}`).toBeGreaterThan(0);
       const refs = collectGlossaryRefs(beat.narrative);
       for (const id of refs) {
         expect(isGlossaryId(id), `Missing glossary entry "${id}" in beat ${beat.id}`).toBe(true);
       }
-      if (beat.equationParts) {
-        const joined = beat.equationParts.map((p) => p.text).join('');
-        expect(joined).toBe(beat.equation);
-      }
+      const joined = beat.equationParts!.map((p) => p.text).join('');
+      expect(joined).toBe(beat.equation);
     }
   });
 

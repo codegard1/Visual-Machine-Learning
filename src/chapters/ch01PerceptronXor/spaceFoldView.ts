@@ -234,6 +234,7 @@ export class SpaceFoldView implements VisualizationScene<SpaceFoldPayload> {
       this.xorDiag1Mat.opacity =
         this.emphasisKey === 'xor-diag-1' ? 1.0 : this.emphasisKey === 'xor-diag-0' ? 0.18 : 0.45;
     }
+    this.syncHandleScales();
   }
 
   dragHandle(handleId: string, ray: THREE.Ray): void {
@@ -1131,13 +1132,17 @@ export class SpaceFoldView implements VisualizationScene<SpaceFoldPayload> {
   private syncHandleScales(): void {
     if (this.anchorHandleGroup) {
       const active =
-        this.activeHandle === 'bias-anchor' || this.hoveredHandle === 'bias-anchor';
-      this.anchorHandleGroup.scale.setScalar(active ? 1.28 : 1.0);
+        this.activeHandle === 'bias-anchor' ||
+        this.hoveredHandle === 'bias-anchor' ||
+        this.emphasisKey === 'bias-anchor';
+      this.anchorHandleGroup.scale.setScalar(active ? 1.32 : 1.0);
     }
     if (this.tipHandleGroup) {
       const active =
-        this.activeHandle === 'weight-tip' || this.hoveredHandle === 'weight-tip';
-      this.tipHandleGroup.scale.setScalar(active ? 1.28 : 1.0);
+        this.activeHandle === 'weight-tip' ||
+        this.hoveredHandle === 'weight-tip' ||
+        this.emphasisKey === 'weight-tip';
+      this.tipHandleGroup.scale.setScalar(active ? 1.32 : 1.0);
     }
   }
 }
