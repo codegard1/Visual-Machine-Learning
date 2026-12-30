@@ -150,6 +150,25 @@ test.describe('Chapter 01 Monograph Mode (Perceptron -> XOR -> 3D Space Fold)', 
     await waitTwoFrames(page);
     expect(await page.evaluate(() => window.__VML_CHAPTER__!.loss)).toBeLessThan(0.05);
 
+    // Advance into Chapter 03 (Backpropagation & Chain Rule) and verify all 4 beats converge
+    await page.locator('button[data-chapter-tab="03"]').click();
+    await waitTwoFrames(page);
+    expect(await page.evaluate(() => window.__VML_CHAPTER__!.chapterId)).toBe('03');
+    expect(await page.evaluate(() => window.__VML_CHAPTER__!.activeBeatId)).toBe('01-credit');
+    await page.locator('button[data-beat-tab="02-chain"]').click();
+    await expect(page.locator('[data-ch-field="title"]')).toHaveText('MULTIPLYING LOCAL SLOPES');
+    await page.locator('button[data-beat-tab="03-vanish"]').click();
+    await expect(page.locator('[data-ch-field="title"]')).toHaveText('SATURATION & DEAD ZONES');
+    await page.locator('button[data-beat-tab="04-xor-backprop"]').click();
+    await page.evaluate(() => {
+      const ch = window.__VML_CHAPTER__!;
+      ch.setRunning(false);
+      for (let i = 0; i < 65 && ch.errorCount > 0; i++) ch.stepOnce();
+    });
+    await waitTwoFrames(page);
+    expect(await page.evaluate(() => window.__VML_CHAPTER__!.errorCount)).toBe(0);
+    await expect(page.locator('[data-ch-field="accOut"]')).toHaveText('100%');
+
     // Switch live into CAD Lab and back to Monograph Mode
     await page.locator('button[data-chapter-action="open-lab"]').click();
     await page.waitForFunction(() => window.__VML_WORKSTATION__ !== undefined, null, {

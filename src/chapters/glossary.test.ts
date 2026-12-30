@@ -1,6 +1,12 @@
 // @vitest-environment happy-dom
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { CHAPTER_01_BEATS, CHAPTER_02_BEATS, ChapterController } from './chapterController';
+import {
+  CHAPTER_01_BEATS,
+  CHAPTER_02_BEATS,
+  CHAPTER_03_BEATS,
+  ChapterController,
+} from './chapterController';
+import { ExplainTip } from './explainTip';
 import {
   collectGlossaryRefs,
   isGlossaryId,
@@ -32,7 +38,7 @@ describe('Monograph glossary & progressive-disclosure card (#45)', () => {
   });
 
   it('resolves every glossary reference and equationParts string across all beats', () => {
-    const allBeats = [...CHAPTER_01_BEATS, ...CHAPTER_02_BEATS];
+    const allBeats = [...CHAPTER_01_BEATS, ...CHAPTER_02_BEATS, ...CHAPTER_03_BEATS];
     for (const beat of allBeats) {
       expect(beat.lede?.trim().length, `Missing lede on beat ${beat.id}`).toBeGreaterThan(0);
       expect(beat.equationParts?.length, `Missing equationParts on beat ${beat.id}`).toBeGreaterThan(0);
@@ -190,5 +196,53 @@ describe('Monograph glossary & progressive-disclosure card (#45)', () => {
     expect(btn.hidden).toBe(true);
 
     controller.dispose();
+  });
+
+  it('supports virtual 3D popups in ExplainTip (show, live update, hide unpinned, Escape)', () => {
+    const host = document.createElement('div');
+    const container = document.createElement('div');
+    host.appendChild(container);
+    document.body.appendChild(host);
+
+    const emphasis = vi.fn();
+    const tip = new ExplainTip(host, container, { onEmphasis: emphasis });
+
+    tip.showVirtual({
+      id: 'node:h1',
+      heading: 'HIDDEN h₁',
+      body: 'slope = 0.84',
+      clientX: 150,
+      clientY: 160,
+      sceneKey: 'node:h1',
+      pinned: false,
+    });
+    expect(tip.isOpen).toBe(true);
+    expect(tip.virtualId).toBe('node:h1');
+    expect(tip.element.hidden).toBe(false);
+    expect(emphasis).toHaveBeenLastCalledWith('node:h1');
+
+    tip.hideUnpinnedVirtual();
+    expect(tip.isOpen).toBe(false);
+    expect(emphasis).toHaveBeenLastCalledWith(null);
+
+    tip.showVirtual({
+      id: 'edge:w11',
+      heading: 'WEIGHT w₁₁',
+      body: 'grad = +0.10',
+      clientX: 220,
+      clientY: 180,
+      sceneKey: 'edge:w11',
+      pinned: true,
+    });
+    tip.hideUnpinnedVirtual();
+    expect(tip.isOpen).toBe(true);
+
+    tip.updateVirtualContent('edge:w11', 'WEIGHT w₁₁', 'grad = +0.25');
+    expect(tip.element.textContent).toContain('grad = +0.25');
+
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+    expect(tip.isOpen).toBe(false);
+    expect(tip.virtualId).toBeNull();
+    tip.dispose();
   });
 });

@@ -2,6 +2,7 @@ export {
   beatsForChapter,
   CHAPTER_01_BEATS,
   CHAPTER_02_BEATS,
+  CHAPTER_03_BEATS,
   ChapterController,
   inferChapterFromBeat,
   type ChapterControllerOptions,
@@ -28,10 +29,25 @@ export {
   type StartWeightDragCallback,
 } from './ch02LossLandscapes/lossLandscapeView';
 export {
+  BackpropEngine,
+  formatBackpropInspectPopup,
+  XOR_SAMPLES,
+  type BackpropEdgeId,
+  type BackpropMode,
+  type BackpropNodeId,
+  type BackpropPayload,
+} from './ch03Backprop/backpropEngine';
+export {
+  BackpropView,
+  type BackpropViewOptions,
+} from './ch03Backprop/backpropView';
+export {
   MONOGRAPH_CHAPTERS,
+  type BackpropPassMode,
   type Chapter01BeatId,
   type Chapter01Dataset,
   type Chapter02BeatId,
+  type Chapter03BeatId,
   type ChapterBeatId,
   type ChapterBeatSpec,
   type ChapterHandle,

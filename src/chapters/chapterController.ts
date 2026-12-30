@@ -16,10 +16,20 @@ import {
 } from './ch02LossLandscapes/lossLandscapeEngine';
 import { LossLandscapeView } from './ch02LossLandscapes/lossLandscapeView';
 import {
+  BackpropEngine,
+  formatBackpropInspectPopup,
+  XOR_SAMPLES,
+  type BackpropEdgeId,
+  type BackpropPayload,
+} from './ch03Backprop/backpropEngine';
+import { BackpropView } from './ch03Backprop/backpropView';
+import {
   MONOGRAPH_CHAPTERS,
+  type BackpropPassMode,
   type Chapter01BeatId,
   type Chapter01Dataset,
   type Chapter02BeatId,
+  type Chapter03BeatId,
   type ChapterBeatId,
   type ChapterBeatSpec,
   type ChapterDigression,
@@ -274,9 +284,202 @@ export const CHAPTER_02_BEATS: readonly ChapterBeatSpec<Chapter02BeatId>[] = [
   },
 ];
 
+const AUTODIFF_DIGRESSION: ChapterDigression = {
+  buttonLabel: 'DIGRESSION · WHY NOT NUDGE EVERY WEIGHT?',
+  era: '1970–1986 · LINNAINMAA · RUMELHART',
+  title: 'REVERSE-MODE AUTODIFF VS FINITE DIFFERENCES',
+  equation: 'O(1) backward pass   vs   O(W) nudged forward passes',
+  sections: [
+    {
+      heading: '1. THE NAIVE NUDGE APPROACH',
+      body: 'To measure ∂L/∂w without calculus, you could nudge one weight by +0.0001 and re-run the whole network. That works for 6 weights — but a million-weight model would need a million forward passes per step.',
+    },
+    {
+      heading: '2. SHARING WORK WITH THE CHAIN RULE',
+      body: 'Every weight feeding into h₁ shares the exact same downstream blame (∂L/∂z₁). Reverse-mode autodiff computes ∂L/∂z once, caches it at the node, and hands it straight to every incoming edge.',
+    },
+    {
+      heading: '3. ONE SWEEP FOR EVERY WEIGHT',
+      body: 'One forward pass plus one backward pass gives the exact gradient for every weight simultaneously — the engine behind PyTorch, JAX, and every modern neural network.',
+    },
+  ],
+};
+
+export const CHAPTER_03_BEATS: readonly ChapterBeatSpec<Chapter03BeatId>[] = [
+  {
+    id: '01-credit',
+    code: '01',
+    shortLabel: 'CREDIT',
+    era: '1986 · RUMELHART, HINTON & WILLIAMS',
+    title: 'THE CREDIT ASSIGNMENT PROBLEM',
+    lede: 'A buried weight changes the loss only through the nodes ahead of it — how do we measure its share of the blame?',
+    equation: 'x → h = f(w·x + b) → ŷ → L',
+    equationParts: [
+      {
+        text: 'x → h = f(w·x + b)',
+        label: 'Forward hidden step',
+        gloss: 'Inputs multiply by hidden weights (w₁₁..w₂₂) and pass through f to produce h₁ and h₂.',
+        sceneKey: 'hidden-weights',
+      },
+      { text: ' → ' },
+      {
+        text: 'ŷ',
+        label: 'ŷ · prediction',
+        gloss: 'Output sigmoid neuron combining h₁ and h₂ into a 0-to-1 probability.',
+        sceneKey: 'node:yhat',
+      },
+      { text: ' → ' },
+      {
+        text: 'L',
+        label: 'L · loss tower',
+        gloss: 'Squared error ½(ŷ − y)². Backprop starts right here with ∂L/∂ŷ = ŷ − y.',
+        sceneKey: 'loss-node',
+      },
+    ],
+    narrative: [
+      'In a [[computational graph|computational-graph]], early weights like w₁₁ never touch the [[loss]] directly. Changing w₁₁ ripples through h₁, then ŷ, and finally L.',
+      '[[Credit assignment|credit-assignment]] asks: when L is too high, how much should each buried weight move — and in which direction?',
+    ],
+    prompt:
+      'DRAG w₁₁ OR v₁ below and watch forward signals ripple right to the amber loss tower — or hover/click any 3D node or edge for its live readout popup.',
+    digression: AUTODIFF_DIGRESSION,
+    defaultView: 'iso',
+  },
+  {
+    id: '02-chain',
+    code: '02',
+    shortLabel: 'CHAIN RULE',
+    era: 'BACKWARD PASS · LOCAL × UPSTREAM',
+    title: 'MULTIPLYING LOCAL SLOPES',
+    lede: 'Backpropagation sends blame backward from L, multiplying each step’s local slope by the blame arriving at it.',
+    equation: '∂L/∂w₁₁ = (∂L/∂ŷ) · (∂ŷ/∂h₁) · (∂h₁/∂z₁) · (∂z₁/∂w₁₁)',
+    equationParts: [
+      {
+        text: '∂L/∂w₁₁',
+        label: '∂L/∂w₁₁ · target gradient',
+        gloss: 'Final blame assigned to weight w₁₁ — exact slope telling SGD how to nudge w₁₁.',
+        sceneKey: 'edge:w11',
+      },
+      { text: ' = ' },
+      {
+        text: '(∂L/∂ŷ)',
+        label: '∂L/∂ŷ · output blame',
+        gloss: 'Initial error signal leaving the loss tower: ŷ − y.',
+        sceneKey: 'loss-node',
+      },
+      { text: ' · ' },
+      {
+        text: '(∂ŷ/∂h₁)',
+        label: '∂ŷ/∂h₁ · through output',
+        gloss: 'Blame passing through sigmoid (σ′) and output weight v₁.',
+        sceneKey: 'output-slope',
+      },
+      { text: ' · ' },
+      {
+        text: '(∂h₁/∂z₁)',
+        label: '∂h₁/∂z₁ · hidden slope',
+        gloss: 'Local slope of h₁’s activation function (tanh′ or ReLU′). If this hits 0, blame stops!',
+        sceneKey: 'hidden-slope',
+      },
+      { text: ' · ' },
+      {
+        text: '(∂z₁/∂w₁₁)',
+        label: '∂z₁/∂w₁₁ · input factor',
+        gloss: 'Simply equals the input x₁. If x₁ = 0, w₁₁ did not affect h₁ on this example.',
+        sceneKey: 'edge:w11',
+      },
+    ],
+    narrative: [
+      'The [[chain rule|chain-rule]] breaks one hard derivative into simple pieces. Each node only needs its own [[local slope|local-derivative]] times the upstream blame arriving from the right.',
+      'This [[reverse-mode autodiff|autodiff]] sweep gives every weight’s exact gradient in one backward pass (magenta rails).',
+    ],
+    prompt:
+      'CLICK ANY 3D NODE (like h₁ or ŷ) OR EDGE (like w₁₁) to pin its live chain-rule multiplication popup, then toggle RAILS: BACKWARD ONLY or press STEP.',
+    digression: AUTODIFF_DIGRESSION,
+    defaultView: 'iso',
+  },
+  {
+    id: '03-vanish',
+    code: '03',
+    shortLabel: 'DEAD ZONES',
+    era: 'SATURATION & DEAD RELU',
+    title: 'SATURATION & DEAD ZONES',
+    lede: 'Because backprop multiplies local slopes along the chain, a single flat neuron can choke gradients for every weight behind it.',
+    equation: 'δ₁ = (∂L/∂h₁) · f′(z₁)   →   if f′(z₁) ≈ 0,  ∂L/∂w₁ ≈ 0',
+    equationParts: [
+      {
+        text: 'δ₁',
+        label: 'δ₁ · hidden blame',
+        gloss: 'Gradient reaching h₁’s incoming weights (w₁₁, w₁₂, b₁).',
+        sceneKey: 'node:h1',
+      },
+      { text: ' = ' },
+      {
+        text: '(∂L/∂h₁)',
+        label: 'Upstream blame',
+        gloss: 'Error blame arriving from ŷ through weight v₁.',
+        sceneKey: 'edge:v1',
+      },
+      { text: ' · ' },
+      {
+        text: 'f′(z₁)',
+        label: 'f′(z₁) · gatekeeper slope',
+        gloss: 'Near 0 for saturated tanh (|z₁| > 2) and exactly 0 for inactive ReLU (z₁ ≤ 0).',
+        sceneKey: 'hidden-slope',
+      },
+      { text: '   →   if f′(z₁) ≈ 0,  ' },
+      {
+        text: '∂L/∂w₁ ≈ 0',
+        label: 'Blocked weights',
+        gloss: 'No matter how big the error at L is, w₁₁ and w₁₂ receive almost zero update signal.',
+        sceneKey: 'hidden-weights',
+      },
+    ],
+    narrative: [
+      'When [[tanh]] is pushed far past ±2, its curve flattens out — causing a [[vanishing gradient|vanishing-gradient]] where the backward magenta pulses starve to zero.',
+      '[[ReLU|relu]] avoids saturation for positive inputs (slope = 1), but if z₁ ≤ 0 it becomes a [[dead ReLU|dead-relu]] with slope exactly 0.',
+    ],
+    prompt:
+      'SCRUB DRIVE z₁ between 0.0 (ACTIVE) and +3.1 (SATURATED), then switch UNIT to RELU and try −1.4 (DEAD RELU) while watching the magenta pulses into h₁.',
+    defaultView: 'iso',
+  },
+  {
+    id: '04-xor-backprop',
+    code: '04',
+    shortLabel: 'XOR TRAIN',
+    era: 'PUTTING IT ALL TOGETHER',
+    title: 'BACKPROP SOLVES XOR',
+    lede: 'Repeat forward → loss → backward → update across all four XOR corners and the hidden layer carves a 100% solution automatically.',
+    equation: 'w ← w − η · ∑ᵢ (∂Lᵢ/∂w)   for i ∈ { 00, 01, 10, 11 }',
+    equationParts: [
+      {
+        text: 'w ← w − η · ',
+        label: 'Gradient descent update',
+        gloss: 'Uses the Chapter 02 step rule on all 9 weights and biases simultaneously.',
+        sceneKey: 'hidden-weights',
+      },
+      {
+        text: '∑ᵢ (∂Lᵢ/∂w)',
+        label: 'Batch gradient sum',
+        gloss: 'Sums the backward chain-rule gradients from all 4 XOR corners before each weight step.',
+        sceneKey: 'bwd-pass',
+      },
+      { text: '   for i ∈ { 00, 01, 10, 11 }' },
+    ],
+    narrative: [
+      'Now Chapters 01, 02, and 03 run together: the [[computational graph|computational-graph]] evaluates all four [[XOR|xor]] corners, averages the [[loss]], and sums exact [[chain rule|chain-rule]] gradients.',
+      'Each step nudges w₁₁..w₂₂, v₁, v₂, and biases downhill — turning the 50% starting network into the folded 100% XOR solver from Chapter 01.',
+    ],
+    prompt:
+      'WATCH ALL 4 XOR PADS turn phosphor green as training converges to 100%. Click any corner pad selector or 3D edge to inspect live batch gradients.',
+    defaultView: 'iso',
+  },
+];
+
 const PERCEPTRON_STEP_INTERVAL_SEC = 0.38;
 const MLP_STEP_INTERVAL_SEC = 0.08;
 const LANDSCAPE_STEP_INTERVAL_SEC = 0.11;
+const BACKPROP_STEP_INTERVAL_SEC = 0.09;
 const FOLD_REVEAL_RATE_PER_SEC = 0.95;
 const ALL_RACERS: readonly OptimizerRacerId[] = ['sgd', 'momentum', 'rmsprop', 'adam'];
 
@@ -328,12 +531,14 @@ export class ChapterController {
 
   private readonly scene: ChapterSceneHost;
 
-  // Chapter 01 & Chapter 02 engines + active 3D scene
+  // Chapter 01, 02 & 03 engines + active 3D scene
   private activeChapterId: ChapterId;
   private readonly ch01Engine: PerceptronFoldEngine;
   private readonly ch02Engine: LossLandscapeEngine;
+  private readonly ch03Engine: BackpropEngine;
   private foldView: SpaceFoldView | null = null;
   private lossView: LossLandscapeView | null = null;
+  private backpropView: BackpropView | null = null;
 
   private activeBeat: ChapterBeatSpec;
   private activeView: ViewPreset;
@@ -350,6 +555,7 @@ export class ChapterController {
   private manualFoldValue = 1;
   private latestCh01Snapshot: SpaceFoldPayload;
   private latestCh02Snapshot: LossLandscapePayload;
+  private latestCh03Snapshot: BackpropPayload;
 
   private rafId: number | null = null;
   private lastFrameMs = 0;
@@ -543,6 +749,7 @@ export class ChapterController {
     this.explainTip = new ExplainTip(this.hudEl, this.cardBodyEl, {
       onEmphasis: (sceneKey) => {
         this.foldView?.setEmphasis(sceneKey);
+        this.backpropView?.setEmphasis(sceneKey);
       },
     });
 
@@ -569,8 +776,10 @@ export class ChapterController {
 
     this.ch01Engine = new PerceptronFoldEngine({ seed: this.baseSeed });
     this.ch02Engine = new LossLandscapeEngine();
+    this.ch03Engine = new BackpropEngine();
     this.latestCh01Snapshot = this.ch01Engine.snapshot();
     this.latestCh02Snapshot = this.ch02Engine.snapshot();
+    this.latestCh03Snapshot = this.ch03Engine.snapshot();
 
     this.hudEl.addEventListener('click', this.onHudClick);
     this.hudEl.addEventListener('input', this.onHudInput);
@@ -599,7 +808,7 @@ export class ChapterController {
           this.activeBeat.id === '03-fold' || this.activeBeat.id === '04-toy' ? 1 : 0;
         this.manualFoldValue = targetMorph;
         this.foldView?.setFoldMorph(targetMorph, true);
-      } else {
+      } else if (this.activeChapterId === '02') {
         this.manualFoldValue = 1;
         this.lossView?.setReliefMorph(1, true);
       }
@@ -623,18 +832,26 @@ export class ChapterController {
         return self.activeBeat.id;
       },
       get step() {
-        return self.activeChapterId === '01' ? self.ch01Engine.step : self.ch02Engine.step;
+        if (self.activeChapterId === '01') return self.ch01Engine.step;
+        if (self.activeChapterId === '02') return self.ch02Engine.step;
+        return self.ch03Engine.step;
       },
       get accuracy() {
-        return self.activeChapterId === '01' ? self.latestCh01Snapshot.accuracy : 0;
+        if (self.activeChapterId === '01') return self.latestCh01Snapshot.accuracy;
+        if (self.activeChapterId === '03') return self.latestCh03Snapshot.batchAccuracy;
+        return 0;
       },
       get errorCount() {
-        return self.activeChapterId === '01' ? self.latestCh01Snapshot.errorCount : 0;
+        if (self.activeChapterId === '01') return self.latestCh01Snapshot.errorCount;
+        if (self.activeChapterId === '03') return self.latestCh03Snapshot.errorCount;
+        return 0;
       },
       get loss() {
-        return self.activeChapterId === '01'
-          ? self.latestCh01Snapshot.loss
-          : self.latestCh02Snapshot.primaryLoss;
+        if (self.activeChapterId === '01') return self.latestCh01Snapshot.loss;
+        if (self.activeChapterId === '02') return self.latestCh02Snapshot.primaryLoss;
+        return self.ch03Engine.mode === 'xor-batch'
+          ? self.latestCh03Snapshot.batchLoss
+          : self.latestCh03Snapshot.loss;
       },
       get foldMorph() {
         return self.activeChapterId === '01'
@@ -645,7 +862,9 @@ export class ChapterController {
         return self.ch01Engine.hiddenUnits;
       },
       get activation() {
-        return self.ch01Engine.activation;
+        return self.activeChapterId === '03'
+          ? self.ch03Engine.activation
+          : self.ch01Engine.activation;
       },
       get dataset() {
         return self.ch01Engine.dataset;
@@ -654,7 +873,18 @@ export class ChapterController {
         return self.ch02Engine.landscape;
       },
       get learningRate() {
-        return self.ch02Engine.learningRate;
+        return self.activeChapterId === '03'
+          ? self.ch03Engine.learningRate
+          : self.ch02Engine.learningRate;
+      },
+      get selectedSample() {
+        return self.ch03Engine.selectedSample;
+      },
+      get passMode() {
+        return self.ch03Engine.passMode;
+      },
+      get saturationDrive() {
+        return self.ch03Engine.saturationDrive;
       },
       selectChapter: (chapterId) => this.selectChapter(chapterId),
       selectBeat: (beatId) => this.selectBeat(beatId),
@@ -686,6 +916,10 @@ export class ChapterController {
       },
       setLandscape: (kind) => this.setLandscape(kind),
       setLearningRate: (lr) => this.setLearningRate(lr),
+      setSelectedSample: (index) => this.setSelectedSample(index),
+      setBackpropWeight: (edgeId, value) => this.setBackpropWeight(edgeId as BackpropEdgeId, value),
+      setSaturationDrive: (drive) => this.setSaturationDrive(drive),
+      setPassMode: (mode) => this.setPassMode(mode),
       openLab: () => this.onOpenLabCallback?.(),
       getStats: () => this.scene.getStats(),
     };
@@ -733,6 +967,12 @@ export class ChapterController {
       ) {
         this.ch02Engine.reset();
         this.publishSnapshot();
+      } else if (
+        this.activeChapterId === '03' &&
+        this.latestCh03Snapshot.converged
+      ) {
+        this.ch03Engine.reset();
+        this.publishSnapshot();
       }
     }
     this.running = running;
@@ -756,9 +996,12 @@ export class ChapterController {
       this.ch01Engine.reset();
       this.running =
         this.activeBeat.id === '03-fold' || this.activeBeat.id === '04-toy';
-    } else {
+    } else if (this.activeChapterId === '02') {
       this.ch02Engine.reset();
       this.running = this.ch02Engine.landscape !== 'step-staircase';
+    } else {
+      this.ch03Engine.reset();
+      this.running = this.activeBeat.id === '04-xor-backprop';
     }
     this.publishSnapshot();
     this.syncPlaybackHud();
@@ -801,10 +1044,57 @@ export class ChapterController {
   }
 
   setActivation(activation: FoldActivation): void {
+    if (this.activeChapterId === '03') {
+      this.setBackpropActivation(activation);
+      return;
+    }
     if (this.activeChapterId !== '01') return;
     this.ch01Engine.configure({ mode: 'mlp-fold', activation });
     this.publishSnapshot();
     this.running = true;
+    this.renderContextControls();
+    this.syncPlaybackHud();
+  }
+
+  setSelectedSample(index: number): void {
+    if (this.activeChapterId !== '03') return;
+    this.ch03Engine.setSelectedSample(index);
+    this.publishSnapshot();
+    this.renderContextControls();
+  }
+
+  setBackpropWeight(edgeId: BackpropEdgeId, value: number): void {
+    if (this.activeChapterId !== '03') return;
+    this.running = false;
+    this.ch03Engine.setWeight(edgeId, value);
+    this.publishSnapshot();
+    this.syncPlaybackHud();
+  }
+
+  setSaturationDrive(drive: number): void {
+    if (this.activeChapterId !== '03') return;
+    this.running = false;
+    this.ch03Engine.setSaturationDrive(drive);
+    this.publishSnapshot();
+    this.renderContextControls();
+    this.syncPlaybackHud();
+  }
+
+  setPassMode(mode: BackpropPassMode): void {
+    if (this.activeChapterId !== '03') return;
+    this.ch03Engine.setPassMode(mode);
+    this.publishSnapshot();
+    this.renderContextControls();
+  }
+
+  private setBackpropActivation(activation: FoldActivation): void {
+    if (this.activeChapterId !== '03') return;
+    const resetWeights = this.activeBeat.id === '04-xor-backprop';
+    this.ch03Engine.configure({ activation, resetWeights });
+    this.publishSnapshot();
+    if (this.activeBeat.id === '04-xor-backprop') {
+      this.running = true;
+    }
     this.renderContextControls();
     this.syncPlaybackHud();
   }
@@ -880,12 +1170,17 @@ export class ChapterController {
     this.scene.dispose();
     this.foldView = null;
     this.lossView = null;
+    this.backpropView = null;
     this.root.replaceChildren();
   }
 
   private mountChapterScene(chapterId: ChapterId): void {
+    this.foldView = null;
+    this.lossView = null;
+    this.backpropView = null;
+    this.explainTip.hide();
+
     if (chapterId === '01') {
-      this.lossView = null;
       this.foldView = new SpaceFoldView({
         onLinearWeightsDrag: (w1, w2, bias) => {
           this.running = false;
@@ -895,8 +1190,7 @@ export class ChapterController {
         },
       });
       this.scene.mountScene(this.foldView);
-    } else {
-      this.foldView = null;
+    } else if (chapterId === '02') {
       this.lossView = new LossLandscapeView({
         onStartWeightDrag: (w1, w2) => {
           this.running = false;
@@ -906,6 +1200,53 @@ export class ChapterController {
         },
       });
       this.scene.mountScene(this.lossView);
+    } else {
+      this.backpropView = new BackpropView({
+        onGraphHover: (id, clientX, clientY) => {
+          if (id === null) {
+            this.explainTip.hideUnpinnedVirtual();
+            return;
+          }
+          if (this.explainTip.isPinned) return;
+          const info = formatBackpropInspectPopup(id, this.latestCh03Snapshot);
+          if (info) {
+            this.explainTip.showVirtual({
+              id,
+              heading: info.heading,
+              body: info.body,
+              clientX,
+              clientY,
+              sceneKey: info.sceneKey,
+              pinned: false,
+            });
+          }
+        },
+        onGraphClick: (id, clientX, clientY) => {
+          if (id === null) {
+            if (this.explainTip.virtualId !== null) {
+              this.explainTip.hide();
+            }
+            return;
+          }
+          if (this.explainTip.virtualId === id && this.explainTip.isPinned) {
+            this.explainTip.hide();
+            return;
+          }
+          const info = formatBackpropInspectPopup(id, this.latestCh03Snapshot);
+          if (info) {
+            this.explainTip.showVirtual({
+              id,
+              heading: info.heading,
+              body: info.body,
+              clientX,
+              clientY,
+              sceneKey: info.sceneKey,
+              pinned: true,
+            });
+          }
+        },
+      });
+      this.scene.mountScene(this.backpropView);
     }
     this.syncChapterTabs();
   }
@@ -926,8 +1267,10 @@ export class ChapterController {
   private stepActiveEngine(): void {
     if (this.activeChapterId === '01') {
       this.ch01Engine.trainStep();
-    } else {
+    } else if (this.activeChapterId === '02') {
       this.ch02Engine.trainStep();
+    } else {
+      this.ch03Engine.trainStep();
     }
   }
 
@@ -938,6 +1281,15 @@ export class ChapterController {
       } else {
         const yFocus = (this.foldView?.getFoldMorph() ?? 0) > 0.25 ? 1.65 : 0.4;
         this.scene.focusPoint(0, yFocus, 0, 1.05);
+      }
+      return;
+    }
+
+    if (this.activeChapterId === '03') {
+      if (preset === 'top') {
+        this.scene.focusPoint(0.1, 0.2, 0.1, 0.96);
+      } else {
+        this.scene.focusPoint(0.1, 1.35, 0.1, 0.95);
       }
       return;
     }
@@ -960,8 +1312,10 @@ export class ChapterController {
 
     if (this.activeChapterId === '01') {
       this.applyChapter01Beat(beat.id as Chapter01BeatId, opts);
-    } else {
+    } else if (this.activeChapterId === '02') {
       this.applyChapter02Beat(beat.id as Chapter02BeatId, opts);
+    } else {
+      this.applyChapter03Beat(beat.id as Chapter03BeatId, opts);
     }
 
     this.publishSnapshot();
@@ -1083,6 +1437,54 @@ export class ChapterController {
     }
   }
 
+  private applyChapter03Beat(
+    id: Chapter03BeatId,
+    opts: { readonly immediate: boolean },
+  ): void {
+    this.foldRevealActive = false;
+    if (id === '01-credit') {
+      this.ch03Engine.configure({
+        mode: 'single-sample',
+        activation: 'tanh',
+        selectedSample: 3,
+        passMode: 'both',
+        saturationDrive: 0,
+        resetWeights: true,
+      });
+      this.running = false;
+    } else if (id === '02-chain') {
+      this.ch03Engine.configure({
+        mode: 'single-sample',
+        activation: 'tanh',
+        selectedSample: 3,
+        passMode: 'backward',
+        saturationDrive: 0,
+        resetWeights: true,
+      });
+      this.running = false;
+    } else if (id === '03-vanish') {
+      this.ch03Engine.configure({
+        mode: 'single-sample',
+        activation: 'tanh',
+        selectedSample: 3,
+        passMode: 'both',
+        saturationDrive: 3.1,
+        resetWeights: true,
+      });
+      this.running = false;
+    } else {
+      this.ch03Engine.configure({
+        mode: 'xor-batch',
+        activation: 'tanh',
+        selectedSample: 3,
+        passMode: 'both',
+        saturationDrive: 0,
+        resetWeights: true,
+      });
+      this.running = !opts.immediate;
+    }
+  }
+
   private publishSnapshot(): void {
     const beats = beatsForChapter(this.activeChapterId);
     const beatIdx = beats.findIndex((b) => b.id === this.activeBeat.id);
@@ -1105,19 +1507,51 @@ export class ChapterController {
       return;
     }
 
-    // Chapter 02 telemetry
-    this.latestCh02Snapshot = this.ch02Engine.snapshot();
-    this.lossView?.apply(this.latestCh02Snapshot);
-    this.stepOutEl.textContent = String(this.latestCh02Snapshot.step).padStart(3, '0');
-    this.metricLabelEl.textContent = 'LOSS';
-    this.accOutEl.textContent = this.latestCh02Snapshot.primaryLoss.toFixed(3);
-    this.accOutEl.classList.toggle('is-solved', this.latestCh02Snapshot.converged);
+    if (this.activeChapterId === '02') {
+      // Chapter 02 telemetry
+      this.latestCh02Snapshot = this.ch02Engine.snapshot();
+      this.lossView?.apply(this.latestCh02Snapshot);
+      this.stepOutEl.textContent = String(this.latestCh02Snapshot.step).padStart(3, '0');
+      this.metricLabelEl.textContent = 'LOSS';
+      this.accOutEl.textContent = this.latestCh02Snapshot.primaryLoss.toFixed(3);
+      this.accOutEl.classList.toggle('is-solved', this.latestCh02Snapshot.converged);
+
+      const readyForNext =
+        (this.activeBeat.id === '01-staircase' && this.latestCh02Snapshot.converged) ||
+        (this.activeBeat.id === '02-bowl' && this.latestCh02Snapshot.step >= 10) ||
+        (this.activeBeat.id === '03-ravine' && this.latestCh02Snapshot.step >= 12) ||
+        (this.activeBeat.id === '04-optimizers' && this.latestCh02Snapshot.step >= 12);
+      this.nextBeatBtn.classList.toggle('is-ready', readyForNext);
+      return;
+    }
+
+    // Chapter 03 telemetry
+    this.latestCh03Snapshot = this.ch03Engine.snapshot();
+    this.backpropView?.apply(this.latestCh03Snapshot);
+    this.stepOutEl.textContent = String(this.latestCh03Snapshot.step).padStart(3, '0');
+    if (this.ch03Engine.mode === 'xor-batch') {
+      this.metricLabelEl.textContent = 'ACC';
+      this.accOutEl.textContent = `${Math.round(this.latestCh03Snapshot.batchAccuracy * 100)}%`;
+      this.accOutEl.classList.toggle('is-solved', this.latestCh03Snapshot.errorCount === 0);
+    } else {
+      this.metricLabelEl.textContent = 'LOSS';
+      this.accOutEl.textContent = this.latestCh03Snapshot.loss.toFixed(3);
+      this.accOutEl.classList.toggle('is-solved', this.latestCh03Snapshot.converged);
+    }
+
+    const activeVirtualId = this.explainTip.virtualId;
+    if (activeVirtualId) {
+      const info = formatBackpropInspectPopup(activeVirtualId, this.latestCh03Snapshot);
+      if (info) {
+        this.explainTip.updateVirtualContent(activeVirtualId, info.heading, info.body);
+      }
+    }
 
     const readyForNext =
       beatIdx < beats.length - 1 &&
-      ((this.activeBeat.id === '01-staircase' && this.latestCh02Snapshot.converged) ||
-        (this.activeBeat.id === '02-bowl' && this.latestCh02Snapshot.step >= 10) ||
-        (this.activeBeat.id === '03-ravine' && this.latestCh02Snapshot.step >= 12));
+      ((this.activeBeat.id === '01-credit' && this.latestCh03Snapshot.step >= 1) ||
+        (this.activeBeat.id === '02-chain' && this.latestCh03Snapshot.step >= 1) ||
+        (this.activeBeat.id === '03-vanish' && this.latestCh03Snapshot.h1Saturated));
     this.nextBeatBtn.classList.toggle('is-ready', readyForNext);
   }
 
@@ -1189,14 +1623,27 @@ export class ChapterController {
     this.promptEl.textContent = b.prompt;
     this.beatProgressEl.textContent = `CH.${this.activeChapterId} · ${idx + 1}/${beats.length}`;
 
-    const hasPrevChapter = this.activeChapterId === '02' && idx === 0;
-    const hasNextChapter = this.activeChapterId === '01' && idx === beats.length - 1;
+    const hasPrevChapter =
+      (this.activeChapterId === '02' || this.activeChapterId === '03') && idx === 0;
+    const hasNextChapter =
+      (this.activeChapterId === '01' || this.activeChapterId === '02') &&
+      idx === beats.length - 1;
 
     this.prevBeatBtn.disabled = idx <= 0 && !hasPrevChapter;
-    this.prevBeatBtn.textContent = hasPrevChapter ? '◂ CH.01' : '◂ PREV';
+    this.prevBeatBtn.textContent =
+      hasPrevChapter
+        ? this.activeChapterId === '02'
+          ? '◂ CH.01'
+          : '◂ CH.02'
+        : '◂ PREV';
 
     this.nextBeatBtn.disabled = idx >= beats.length - 1 && !hasNextChapter;
-    this.nextBeatBtn.textContent = hasNextChapter ? 'CH.02: LOSS ▸' : 'NEXT ▸';
+    this.nextBeatBtn.textContent =
+      hasNextChapter
+        ? this.activeChapterId === '01'
+          ? 'CH.02: LOSS ▸'
+          : 'CH.03: BACKPROP ▸'
+        : 'NEXT ▸';
 
     if (b.digression) {
       this.digressionBtn.textContent = b.digression.buttonLabel;
@@ -1211,8 +1658,10 @@ export class ChapterController {
   private renderContextControls(): void {
     if (this.activeChapterId === '01') {
       this.renderChapter01Controls();
-    } else {
+    } else if (this.activeChapterId === '02') {
       this.renderChapter02Controls();
+    } else {
+      this.renderChapter03Controls();
     }
   }
 
@@ -1384,9 +1833,114 @@ export class ChapterController {
     `;
   }
 
+  private renderChapter03Controls(): void {
+    const b = this.activeBeat;
+    const snap = this.latestCh03Snapshot;
+    const sample = snap.selectedSample;
+    const pass = snap.passMode;
+    const act = snap.activation;
+    const drive = snap.saturationDrive;
+
+    const cornerButtons = XOR_SAMPLES.map(
+      (s) =>
+        `<button type="button" data-ch-sample="${s.index}" class="${sample === s.index ? 'active' : ''}">${s.label}</button>`,
+    ).join('');
+
+    if (b.id === '01-credit') {
+      const w11 = snap.edges.w11.weight;
+      const v1 = snap.edges.v1.weight;
+      this.contextControlsEl.innerHTML = /* html */ `
+        <div class="toy-grid-rows">
+          <div class="toy-row">
+            <span class="toy-label">CORNER</span>
+            ${cornerButtons}
+          </div>
+          <label class="toy-slider">
+            <span class="toy-label">w₁₁</span>
+            <span class="fold-end">-1.5</span>
+            <input type="range" data-ch-edge="w11" min="-1.5" max="1.5" step="0.02" value="${w11.toFixed(2)}" />
+            <span class="fold-end">+1.5</span>
+            <output data-ch-field="edgeOut-w11">${w11.toFixed(2)}</output>
+          </label>
+          <label class="toy-slider">
+            <span class="toy-label">v₁</span>
+            <span class="fold-end">-1.5</span>
+            <input type="range" data-ch-edge="v1" min="-1.5" max="1.5" step="0.02" value="${v1.toFixed(2)}" />
+            <span class="fold-end">+1.5</span>
+            <output data-ch-field="edgeOut-v1">${v1.toFixed(2)}</output>
+          </label>
+        </div>
+      `;
+      return;
+    }
+
+    if (b.id === '02-chain') {
+      this.contextControlsEl.innerHTML = /* html */ `
+        <div class="toy-grid-rows">
+          <div class="toy-row">
+            <span class="toy-label">RAILS</span>
+            <button type="button" data-ch-pass="both" class="${pass === 'both' ? 'active' : ''}">BOTH</button>
+            <button type="button" data-ch-pass="forward" class="${pass === 'forward' ? 'active' : ''}">FORWARD</button>
+            <button type="button" data-ch-pass="backward" class="${pass === 'backward' ? 'active' : ''}">BACKWARD</button>
+            <button type="button" class="breakthrough-chip" data-beat-jump="03-vanish">TEST SATURATION ▸</button>
+          </div>
+          <div class="toy-row">
+            <span class="toy-label">CORNER</span>
+            ${cornerButtons}
+          </div>
+        </div>
+      `;
+      return;
+    }
+
+    if (b.id === '03-vanish') {
+      const near = (t: number) => Math.abs(drive - t) < 0.08;
+      this.contextControlsEl.innerHTML = /* html */ `
+        <div class="toy-grid-rows">
+          <div class="toy-row">
+            <span class="toy-label">UNIT</span>
+            <button type="button" data-ch-bp-act="tanh" class="${act === 'tanh' ? 'active' : ''}">TANH</button>
+            <button type="button" data-ch-bp-act="relu" class="${act === 'relu' ? 'active' : ''}">RELU</button>
+            <button type="button" data-ch-drive="0" class="${near(0) ? 'active' : ''}">ACTIVE (0.0)</button>
+            <button type="button" data-ch-drive="3.1" class="${near(3.1) ? 'active' : ''}">SATURATED (+3.1)</button>
+            <button type="button" data-ch-drive="-1.4" class="${near(-1.4) ? 'active' : ''}">DEAD (−1.4)</button>
+          </div>
+          <label class="toy-slider">
+            <span class="toy-label">DRIVE z₁</span>
+            <span class="fold-end">-2.0</span>
+            <input type="range" data-ch-input="saturationDrive" min="-2.0" max="3.5" step="0.05" value="${drive.toFixed(2)}" />
+            <span class="fold-end">+3.5</span>
+            <output data-ch-field="driveOut">${drive.toFixed(2)}</output>
+          </label>
+        </div>
+      `;
+      return;
+    }
+
+    // Beat 04: XOR batch training
+    this.contextControlsEl.innerHTML = /* html */ `
+      <div class="toy-grid-rows">
+        <div class="toy-row">
+          <span class="toy-label">UNIT</span>
+          <button type="button" data-ch-bp-act="tanh" class="${act === 'tanh' ? 'active' : ''}">TANH</button>
+          <button type="button" data-ch-bp-act="relu" class="${act === 'relu' ? 'active' : ''}">RELU</button>
+          <span class="toy-label">RAILS</span>
+          <button type="button" data-ch-pass="both" class="${pass === 'both' ? 'active' : ''}">BOTH</button>
+          <button type="button" data-ch-pass="forward" class="${pass === 'forward' ? 'active' : ''}">FWD</button>
+          <button type="button" data-ch-pass="backward" class="${pass === 'backward' ? 'active' : ''}">BWD</button>
+        </div>
+        <div class="toy-row">
+          <span class="toy-label">INSPECT</span>
+          ${cornerButtons}
+        </div>
+      </div>
+    `;
+  }
+
   private renderViewRow(): void {
     const is3DBeat =
       this.activeChapterId === '02' ||
+      this.activeChapterId === '03' ||
       this.activeBeat.id === '03-fold' ||
       this.activeBeat.id === '04-toy';
     const presets: readonly ViewPreset[] = is3DBeat
@@ -1459,9 +2013,11 @@ export class ChapterController {
       const stepInterval =
         this.activeChapterId === '02'
           ? LANDSCAPE_STEP_INTERVAL_SEC
-          : this.ch01Engine.mode === 'perceptron'
-            ? PERCEPTRON_STEP_INTERVAL_SEC
-            : MLP_STEP_INTERVAL_SEC;
+          : this.activeChapterId === '03'
+            ? BACKPROP_STEP_INTERVAL_SEC
+            : this.ch01Engine.mode === 'perceptron'
+              ? PERCEPTRON_STEP_INTERVAL_SEC
+              : MLP_STEP_INTERVAL_SEC;
       this.stepAccumulatorSec += dt;
       let stepped = false;
       let guard = 0;
@@ -1476,9 +2032,11 @@ export class ChapterController {
         const shouldAutoHalt =
           this.activeChapterId === '01'
             ? this.latestCh01Snapshot.converged
-            : this.latestCh02Snapshot.converged ||
-              this.latestCh02Snapshot.stalledOnPlateau ||
-              this.latestCh02Snapshot.racers.every((r) => r.diverged);
+            : this.activeChapterId === '02'
+              ? this.latestCh02Snapshot.converged ||
+                this.latestCh02Snapshot.stalledOnPlateau ||
+                this.latestCh02Snapshot.racers.every((r) => r.diverged)
+              : this.latestCh03Snapshot.converged;
         if (shouldAutoHalt) {
           this.running = false;
           this.syncPlaybackHud();
@@ -1497,7 +2055,7 @@ export class ChapterController {
     btn.blur();
 
     const chapterTab = btn.dataset.chapterTab as ChapterId | undefined;
-    if (chapterTab === '01' || chapterTab === '02') {
+    if (chapterTab === '01' || chapterTab === '02' || chapterTab === '03') {
       if (chapterTab !== this.activeChapterId) {
         this.selectChapter(chapterTab);
       }
@@ -1550,6 +2108,32 @@ export class ChapterController {
     const racerId = btn.dataset.chRacer as OptimizerRacerId | undefined;
     if (racerId) {
       this.toggleRacer(racerId);
+      return;
+    }
+
+    const sampleStr = btn.dataset.chSample;
+    if (sampleStr !== undefined) {
+      const parsed = Number(sampleStr);
+      if (Number.isFinite(parsed)) this.setSelectedSample(parsed);
+      return;
+    }
+
+    const passMode = btn.dataset.chPass as BackpropPassMode | undefined;
+    if (passMode) {
+      this.setPassMode(passMode);
+      return;
+    }
+
+    const bpAct = btn.dataset.chBpAct as FoldActivation | undefined;
+    if (bpAct) {
+      this.setBackpropActivation(bpAct);
+      return;
+    }
+
+    const driveStr = btn.dataset.chDrive;
+    if (driveStr !== undefined) {
+      const parsed = Number(driveStr);
+      if (Number.isFinite(parsed)) this.setSaturationDrive(parsed);
       return;
     }
 
@@ -1690,8 +2274,12 @@ export class ChapterController {
     }
     if (delta === 1 && this.activeChapterId === '01') {
       this.selectChapter('02', CHAPTER_02_BEATS[0].id);
+    } else if (delta === 1 && this.activeChapterId === '02') {
+      this.selectChapter('03', CHAPTER_03_BEATS[0].id);
     } else if (delta === -1 && this.activeChapterId === '02') {
       this.selectChapter('01', CHAPTER_01_BEATS[CHAPTER_01_BEATS.length - 1].id);
+    } else if (delta === -1 && this.activeChapterId === '03') {
+      this.selectChapter('02', CHAPTER_02_BEATS[CHAPTER_02_BEATS.length - 1].id);
     }
   }
 
@@ -1709,6 +2297,31 @@ export class ChapterController {
         );
         if (out) out.textContent = lr.toFixed(2);
         this.publishSnapshot();
+      }
+    } else if (input.dataset.chInput === 'saturationDrive') {
+      const drive = Number(input.value);
+      if (Number.isFinite(drive)) {
+        this.running = false;
+        this.ch03Engine.setSaturationDrive(drive);
+        const out = this.contextControlsEl.querySelector<HTMLElement>(
+          'output[data-ch-field="driveOut"]',
+        );
+        if (out) out.textContent = drive.toFixed(2);
+        this.publishSnapshot();
+        this.syncPlaybackHud();
+      }
+    } else if (input.dataset.chEdge) {
+      const edgeId = input.dataset.chEdge as BackpropEdgeId;
+      const val = Number(input.value);
+      if (Number.isFinite(val)) {
+        this.running = false;
+        this.ch03Engine.setWeight(edgeId, val);
+        const out = this.contextControlsEl.querySelector<HTMLElement>(
+          `output[data-ch-field="edgeOut-${edgeId}"]`,
+        );
+        if (out) out.textContent = val.toFixed(2);
+        this.publishSnapshot();
+        this.syncPlaybackHud();
       }
     } else if (input.dataset.chInput === 'glossaryFilter') {
       this.renderGlossaryList(input.value);
@@ -1775,11 +2388,14 @@ export class ChapterController {
 }
 
 export function beatsForChapter(chapterId: ChapterId): readonly ChapterBeatSpec[] {
-  return chapterId === '02' ? CHAPTER_02_BEATS : CHAPTER_01_BEATS;
+  if (chapterId === '02') return CHAPTER_02_BEATS;
+  if (chapterId === '03') return CHAPTER_03_BEATS;
+  return CHAPTER_01_BEATS;
 }
 
 export function inferChapterFromBeat(beatId: ChapterBeatId | undefined): ChapterId | undefined {
   if (!beatId) return undefined;
+  if (CHAPTER_03_BEATS.some((b) => b.id === beatId)) return '03';
   if (CHAPTER_02_BEATS.some((b) => b.id === beatId)) return '02';
   if (CHAPTER_01_BEATS.some((b) => b.id === beatId)) return '01';
   return undefined;

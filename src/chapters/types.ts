@@ -1,10 +1,13 @@
 import type { RendererStats, ViewPreset } from '../scene';
 
-export type ChapterId = '01' | '02';
+export type ChapterId = '01' | '02' | '03';
 
 export type Chapter01BeatId = '01-linear' | '02-xor' | '03-fold' | '04-toy';
 export type Chapter02BeatId = '01-staircase' | '02-bowl' | '03-ravine' | '04-optimizers';
-export type ChapterBeatId = Chapter01BeatId | Chapter02BeatId;
+export type Chapter03BeatId = '01-credit' | '02-chain' | '03-vanish' | '04-xor-backprop';
+export type ChapterBeatId = Chapter01BeatId | Chapter02BeatId | Chapter03BeatId;
+
+export type BackpropPassMode = 'both' | 'forward' | 'backward';
 
 export type Chapter01Dataset =
   | 'or'
@@ -46,6 +49,12 @@ export const MONOGRAPH_CHAPTERS: readonly ChapterMeta[] = [
     dwg: 'DWG-002',
     shortTitle: '02 · LOSS & GRADIENTS',
     fullTitle: 'LOSS LANDSCAPES & GRADIENT DESCENT',
+  },
+  {
+    id: '03',
+    dwg: 'DWG-003',
+    shortTitle: '03 · BACKPROP',
+    fullTitle: 'BACKPROPAGATION & THE CHAIN RULE',
   },
 ];
 
@@ -108,6 +117,9 @@ export interface ChapterHandle {
   readonly dataset: Chapter01Dataset;
   readonly landscape?: LandscapeKind;
   readonly learningRate?: number;
+  readonly selectedSample?: number;
+  readonly passMode?: BackpropPassMode;
+  readonly saturationDrive?: number;
   selectChapter(chapterId: ChapterId): void;
   selectBeat(beatId: ChapterBeatId): void;
   setRunning(running: boolean): void;
@@ -122,6 +134,10 @@ export interface ChapterHandle {
   setStartWeights?(w1: number, w2: number): void;
   setLandscape?(kind: LandscapeKind): void;
   setLearningRate?(lr: number): void;
+  setSelectedSample?(index: number): void;
+  setBackpropWeight?(edgeId: string, value: number): void;
+  setSaturationDrive?(drive: number): void;
+  setPassMode?(mode: BackpropPassMode): void;
   openLab(): void;
   getStats(): RendererStats;
 }

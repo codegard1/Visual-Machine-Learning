@@ -2121,7 +2121,7 @@ pre {
 .explain-tip {
   position: fixed;
   z-index: 60;
-  max-width: 268px;
+  max-width: 292px;
   padding: 7px 9px;
   background: rgba(4, 12, 10, 0.96);
   border: 1px solid var(--cyan);
@@ -2142,6 +2142,8 @@ pre {
   font-size: 11px;
   line-height: 1.42;
   color: var(--text);
+  white-space: pre-line;
+  font-variant-numeric: tabular-nums;
 }
 
 .chapter-glossary {

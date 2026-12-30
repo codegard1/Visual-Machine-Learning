@@ -168,6 +168,7 @@ if (benchId) {
 function parseChapterParam(raw: string | null): ChapterId | undefined {
   if (!raw) return undefined;
   const clean = raw.trim().toLowerCase();
+  if (clean === '3' || clean === '03' || clean === 'ch03' || clean === 'dwg-003') return '03';
   if (clean === '2' || clean === '02' || clean === 'ch02' || clean === 'dwg-002') return '02';
   if (clean === '1' || clean === '01' || clean === 'ch01' || clean === 'dwg-001') return '01';
   return undefined;
@@ -177,7 +178,7 @@ function parseBeatParam(raw: string | null, chapterId?: ChapterId): ChapterBeatI
   if (!raw) return undefined;
   const candidates = chapterId
     ? beatsForChapter(chapterId)
-    : [...beatsForChapter('01'), ...beatsForChapter('02')];
+    : [...beatsForChapter('01'), ...beatsForChapter('02'), ...beatsForChapter('03')];
   const match = candidates.find((b) => b.id === raw || b.code === raw);
   return match?.id;
 }

@@ -147,6 +147,41 @@ export const GLOSSARY = {
     definition:
       'A flat ridge where the slope is nearly zero even though the surface drops away in another direction — like the middle of a horse saddle.',
   },
+  'credit-assignment': {
+    term: 'credit assignment',
+    definition:
+      'The problem of figuring out how much each buried weight in a multi-layer network helped or hurt the final loss.',
+  },
+  'chain-rule': {
+    term: 'chain rule',
+    definition:
+      'A calculus rule that finds how a change in an early variable affects the final loss by multiplying each step’s local slope along the path between them.',
+  },
+  'local-derivative': {
+    term: 'local slope',
+    definition:
+      'How steeply a single node’s output changes when its own input nudges slightly, ignoring the rest of the network. Backprop multiplies this by the incoming blame.',
+  },
+  'computational-graph': {
+    term: 'computational graph',
+    definition:
+      'A diagram of nodes (values) and directed edges (operations/weights). Signals flow forward to compute loss, and blame flows backward to compute gradients.',
+  },
+  'vanishing-gradient': {
+    term: 'vanishing gradient',
+    definition:
+      'When repeated multiplication by tiny local slopes (such as saturated tanh derivatives near 0) shrinks the backward blame signal until early weights barely learn.',
+  },
+  'dead-relu': {
+    term: 'dead ReLU',
+    definition:
+      'A ReLU neuron whose pre-activation stays ≤ 0, outputting 0 with a local slope of exactly 0 — completely blocking backward gradients through that unit.',
+  },
+  autodiff: {
+    term: 'reverse-mode autodiff',
+    definition:
+      'Computing every weight’s exact gradient in one forward pass plus one backward sweep through the graph, rather than nudging and re-evaluating each weight separately.',
+  },
 } as const satisfies Record<string, GlossaryEntry>;
 
 export type GlossaryId = keyof typeof GLOSSARY;

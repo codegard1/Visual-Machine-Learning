@@ -166,4 +166,72 @@ describe('ChapterController DOM & Choreography (Chapter 01)', () => {
     expect(stub.disposed()).toBe(true);
     expect(root.children.length).toBe(0);
   });
+
+  it('walks Chapter 02 -> Chapter 03 (DWG-003 Backpropagation) through all 4 beats to XOR convergence', () => {
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({
+      font: '',
+      textAlign: 'left',
+      textBaseline: 'middle',
+      fillStyle: '#fff',
+      clearRect: () => {},
+      fillText: () => {},
+      measureText: (t: string) => ({ width: t.length * 14 }),
+    } as unknown as CanvasRenderingContext2D);
+
+    const root = document.createElement('div');
+    document.body.appendChild(root);
+    const stub = createStubSceneHost();
+    const controller = new ChapterController({
+      root,
+      initialChapterId: '02',
+      initialBeatId: '04-optimizers',
+      initialPaused: true,
+      createSceneController: () => stub.host,
+    });
+    const handle = controller.createHandle();
+
+    // Advance seamlessly from Ch 02 Beat 04 to Ch 03 Beat 01
+    const nextBtn = root.querySelector<HTMLButtonElement>('[data-chapter-action="next-beat"]')!;
+    expect(nextBtn.textContent).toContain('CH.03');
+    nextBtn.click();
+    expect(handle.chapterId).toBe('03');
+    expect(handle.activeBeatId).toBe('01-credit');
+
+    // Scrub w11 slider and confirm loss updates
+    const lossBefore = handle.loss;
+    const w11Slider = root.querySelector<HTMLInputElement>('input[data-ch-edge="w11"]')!;
+    w11Slider.value = '-1.2';
+    w11Slider.dispatchEvent(new Event('input', { bubbles: true }));
+    expect(handle.loss).not.toBeCloseTo(lossBefore, 4);
+
+    // Beat 02: Chain rule & rails toggle
+    root.querySelector<HTMLButtonElement>('button[data-beat-tab="02-chain"]')?.click();
+    expect(handle.activeBeatId).toBe('02-chain');
+    expect(handle.passMode).toBe('backward');
+    root.querySelector<HTMLButtonElement>('button[data-ch-pass="forward"]')?.click();
+    expect(handle.passMode).toBe('forward');
+
+    // Beat 03: Saturation & Dead ReLU
+    root.querySelector<HTMLButtonElement>('button[data-beat-jump="03-vanish"]')?.click();
+    expect(handle.activeBeatId).toBe('03-vanish');
+    expect(handle.saturationDrive).toBeCloseTo(3.1, 2);
+    root.querySelector<HTMLButtonElement>('button[data-ch-bp-act="relu"]')?.click();
+    expect(handle.activation).toBe('relu');
+    root.querySelector<HTMLButtonElement>('button[data-ch-drive="-1.4"]')?.click();
+    expect(handle.saturationDrive).toBeCloseTo(-1.4, 2);
+
+    // Beat 04: Full XOR batch training to 100% accuracy
+    root.querySelector<HTMLButtonElement>('button[data-beat-tab="04-xor-backprop"]')?.click();
+    expect(handle.activeBeatId).toBe('04-xor-backprop');
+    for (let i = 0; i < 65 && handle.errorCount > 0; i++) {
+      handle.stepOnce();
+    }
+    expect(handle.errorCount).toBe(0);
+    expect(handle.accuracy).toBe(1);
+    expect(root.querySelector('[data-ch-field="accOut"]')?.textContent).toBe('100%');
+
+    // Clean teardown
+    controller.dispose();
+    expect(stub.disposed()).toBe(true);
+  });
 });
