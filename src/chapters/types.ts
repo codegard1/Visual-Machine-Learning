@@ -63,6 +63,18 @@ export interface EquationPart {
   readonly sceneKey?: string;
 }
 
+/** Optional side-note / deeper explanation opened on demand from a beat card. */
+export interface ChapterDigression {
+  readonly buttonLabel: string;
+  readonly era: string;
+  readonly title: string;
+  readonly equation?: string;
+  readonly sections: readonly {
+    readonly heading: string;
+    readonly body: string;
+  }[];
+}
+
 export interface ChapterBeatSpec<TBeatId extends string = ChapterBeatId> {
   readonly id: TBeatId;
   readonly code: string;
@@ -76,6 +88,8 @@ export interface ChapterBeatSpec<TBeatId extends string = ChapterBeatId> {
   readonly equationParts?: readonly EquationPart[];
   /** Paragraphs; may contain glossary markup such as `[[perceptron]]` or `[[text|id]]`. */
   readonly narrative: readonly string[];
+  /** Optional on-demand digression drawer (e.g. Least Squares vs brute-force weight search). */
+  readonly digression?: ChapterDigression;
   readonly prompt: string;
   readonly defaultView: ViewPreset;
 }

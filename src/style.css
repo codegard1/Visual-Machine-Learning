@@ -2239,6 +2239,67 @@ pre {
   color: var(--line);
 }
 
+.chapter-digression-btn {
+  display: block;
+  width: 100%;
+  margin: 6px 0 8px;
+  padding: 5px 8px;
+  text-align: left;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  color: var(--cyan);
+  background: rgba(60, 230, 255, 0.06);
+  border: 1px dashed rgba(60, 230, 255, 0.5);
+  cursor: pointer;
+}
+
+.chapter-digression-btn:hover,
+.chapter-digression-btn.active {
+  color: var(--bg);
+  background: var(--cyan);
+  border-style: solid;
+}
+
+.chapter-digression {
+  top: 64px;
+  right: 16px;
+  width: min(352px, calc(100% - 32px));
+  max-height: calc(100vh - 160px);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  z-index: 25;
+}
+
+.chapter-digression[hidden] {
+  display: none;
+}
+
+.chapter-digression-body {
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-right: 4px;
+}
+
+.chapter-digression-section h3 {
+  margin: 0 0 2px;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  color: var(--amber);
+}
+
+.chapter-digression-section p {
+  margin: 0;
+  font-size: 11px;
+  line-height: 1.44;
+  color: var(--text);
+}
+
 .chapter-toybar {
   bottom: 16px;
   left: 50%;

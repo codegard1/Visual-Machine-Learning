@@ -151,4 +151,44 @@ describe('Monograph glossary & progressive-disclosure card (#45)', () => {
 
     controller.dispose();
   });
+
+  it('opens the Least Squares digression drawer on Ch 02 Beats 01-02 and hides on beats without one', () => {
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({
+      font: '',
+      textAlign: 'left',
+      textBaseline: 'middle',
+      fillStyle: '#fff',
+      clearRect: () => {},
+      fillText: () => {},
+      measureText: (t: string) => ({ width: t.length * 14 }),
+    } as unknown as CanvasRenderingContext2D);
+
+    const root = document.createElement('div');
+    document.body.appendChild(root);
+    const controller = new ChapterController({
+      root,
+      initialChapterId: '02',
+      initialBeatId: '01-staircase',
+      initialPaused: true,
+      createSceneController: stubSceneHost,
+    });
+
+    const btn = root.querySelector<HTMLButtonElement>('[data-chapter-action="digression"]')!;
+    const drawer = root.querySelector<HTMLElement>('.chapter-digression')!;
+    expect(btn.hidden).toBe(false);
+    expect(drawer.hidden).toBe(true);
+
+    btn.click();
+    expect(drawer.hidden).toBe(false);
+    expect(drawer.textContent).toContain('LEAST SQUARES VS CHECKING EVERY WEIGHT');
+    expect(drawer.textContent).toContain('(XᵀX)⁻¹');
+
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+    expect(drawer.hidden).toBe(true);
+
+    controller.selectBeat('03-ravine');
+    expect(btn.hidden).toBe(true);
+
+    controller.dispose();
+  });
 });

@@ -22,6 +22,7 @@ import {
   type Chapter02BeatId,
   type ChapterBeatId,
   type ChapterBeatSpec,
+  type ChapterDigression,
   type ChapterHandle,
   type ChapterId,
   type FoldActivation,
@@ -156,6 +157,27 @@ export const CHAPTER_01_BEATS: readonly ChapterBeatSpec<Chapter01BeatId>[] = [
   },
 ];
 
+const LEAST_SQUARES_DIGRESSION: ChapterDigression = {
+  buttonLabel: 'DIGRESSION · WHY LEAST SQUARES?',
+  era: '1805 · LEGENDRE & GAUSS · OLS',
+  title: 'LEAST SQUARES VS CHECKING EVERY WEIGHT',
+  equation: 'w* = (XᵀX)⁻¹ Xᵀy',
+  sections: [
+    {
+      heading: '1. WHY NOT CHECK EVERY WEIGHT?',
+      body: 'Drawing this 3D surface checks a grid of (w₁, w₂) pairs. Testing 100 values per weight takes 100² = 10,000 checks for 2 weights — but 100¹⁰⁰⁰ for a small 1,000-weight network. Brute force explodes.',
+    },
+    {
+      heading: '2. THE LEAST SQUARES SHORTCUT',
+      body: 'Because L_MSE squares each error, a linear model forms one smooth bowl with a single bottom. Setting its slope ∇L = 0 gives the Normal Equation w* = (XᵀX)⁻¹Xᵀy — jumping straight to the exact best weights in one step.',
+    },
+    {
+      heading: '3. WHY GRADIENT DESCENT STILL WINS AT SCALE',
+      body: 'When a network has millions of weights or curved hidden layers, (XᵀX)⁻¹ is too huge or no closed-form formula exists. Squaring the error still gives a smooth slope −∇L, so gradient descent only evaluates one point per step.',
+    },
+  ],
+};
+
 export const CHAPTER_02_BEATS: readonly ChapterBeatSpec<Chapter02BeatId>[] = [
   {
     id: '01-staircase',
@@ -179,6 +201,7 @@ export const CHAPTER_02_BEATS: readonly ChapterBeatSpec<Chapter02BeatId>[] = [
     ],
     prompt:
       'DRAG ◆ DRAG (w₁,w₂) across the staircase terraces and watch the coupled Data Fit line move on the right. Press STEP (stuck at ∇L = 0!), then click SMOOTH MSE BOWL to melt the cliffs into a continuous slope.',
+    digression: LEAST_SQUARES_DIGRESSION,
     defaultView: 'iso',
   },
   {
@@ -202,6 +225,7 @@ export const CHAPTER_02_BEATS: readonly ChapterBeatSpec<Chapter02BeatId>[] = [
     ],
     prompt:
       'DRAG ◆ DRAG (w₁,w₂) anywhere up the 3D bowl rim, then test CREEP (0.08), IDEAL (0.32), ZIG-ZAG (0.94), and EXPLODE (1.12) while watching the coupled data residuals.',
+    digression: LEAST_SQUARES_DIGRESSION,
     defaultView: 'iso',
   },
   {
@@ -298,6 +322,7 @@ export class ChapterController {
   private readonly topSwitchEl: HTMLElement;
   private readonly cardEl: HTMLElement;
   private readonly glossaryEl: HTMLElement;
+  private readonly digressionEl: HTMLElement;
   private readonly toybarEl: HTMLElement;
   private readonly keysBannerEl: HTMLElement;
 
@@ -317,6 +342,7 @@ export class ChapterController {
   private cardCollapsed = false;
   private showKeys = false;
   private showGlossary = false;
+  private showDigression = false;
 
   private running = false;
   private stepAccumulatorSec = 0;
@@ -353,6 +379,11 @@ export class ChapterController {
   private readonly glossaryListEl: HTMLElement;
   private readonly glossaryFilterEl: HTMLInputElement;
   private readonly glossaryCountEl: HTMLElement;
+  private readonly digressionBtn: HTMLButtonElement;
+  private readonly digressionEraEl: HTMLElement;
+  private readonly digressionTitleEl: HTMLElement;
+  private readonly digressionEqEl: HTMLElement;
+  private readonly digressionBodyEl: HTMLElement;
 
   constructor(options: ChapterControllerOptions) {
     this.root = options.root;
@@ -414,6 +445,7 @@ export class ChapterController {
         <p class="chapter-lede" data-ch-field="lede" hidden></p>
         <code class="chapter-equation" data-ch-field="equation"></code>
         <div class="chapter-prose" data-ch-field="prose"></div>
+        <button type="button" class="chapter-digression-btn" data-chapter-action="digression" aria-expanded="false" hidden></button>
         <div class="chapter-prompt" data-ch-field="prompt"></div>
         <div class="chapter-card-footer">
           <button type="button" data-chapter-action="prev-beat">◂ PREV</button>
@@ -442,6 +474,21 @@ export class ChapterController {
         aria-label="Filter glossary terms"
       />
       <dl class="chapter-glossary-list" data-ch-field="glossaryList"></dl>
+    `;
+
+    // 3c. Right-side Digression drawer (toggled from beat card)
+    this.digressionEl = document.createElement('aside');
+    this.digressionEl.className = 'panel chapter-digression';
+    this.digressionEl.setAttribute('aria-label', 'Topic Digression');
+    this.digressionEl.hidden = true;
+    this.digressionEl.innerHTML = /* html */ `
+      <div class="chapter-glossary-header">
+        <span class="chapter-era" data-ch-field="digressionEra"></span>
+        <button type="button" class="chapter-collapse-btn" data-chapter-action="close-digression" title="Close digression (Esc)">×</button>
+      </div>
+      <h2 class="chapter-title" data-ch-field="digressionTitle"></h2>
+      <code class="chapter-equation" data-ch-field="digressionEq" hidden></code>
+      <div class="chapter-digression-body" data-ch-field="digressionBody"></div>
     `;
 
     // 4. Contextual bottom tactile control strip
@@ -474,6 +521,7 @@ export class ChapterController {
       this.topSwitchEl,
       this.cardEl,
       this.glossaryEl,
+      this.digressionEl,
       this.toybarEl,
       this.keysBannerEl,
     );
@@ -508,6 +556,11 @@ export class ChapterController {
     this.glossaryCountEl = this.query(this.glossaryEl, '[data-ch-field="glossaryCount"]');
     this.glossaryFilterEl = this.query(this.glossaryEl, '[data-ch-input="glossaryFilter"]');
     this.glossaryListEl = this.query(this.glossaryEl, '[data-ch-field="glossaryList"]');
+    this.digressionBtn = this.query(this.cardEl, '[data-chapter-action="digression"]');
+    this.digressionEraEl = this.query(this.digressionEl, '[data-ch-field="digressionEra"]');
+    this.digressionTitleEl = this.query(this.digressionEl, '[data-ch-field="digressionTitle"]');
+    this.digressionEqEl = this.query(this.digressionEl, '[data-ch-field="digressionEq"]');
+    this.digressionBodyEl = this.query(this.digressionEl, '[data-ch-field="digressionBody"]');
     this.renderGlossaryList();
 
     this.scene = options.createSceneController
@@ -1144,6 +1197,15 @@ export class ChapterController {
 
     this.nextBeatBtn.disabled = idx >= beats.length - 1 && !hasNextChapter;
     this.nextBeatBtn.textContent = hasNextChapter ? 'CH.02: LOSS ▸' : 'NEXT ▸';
+
+    if (b.digression) {
+      this.digressionBtn.textContent = b.digression.buttonLabel;
+      this.digressionBtn.hidden = false;
+      this.renderDigression(b.digression);
+    } else {
+      this.digressionBtn.hidden = true;
+      this.setDigressionOpen(false);
+    }
   }
 
   private renderContextControls(): void {
@@ -1528,6 +1590,10 @@ export class ChapterController {
       this.setGlossaryOpen(!this.showGlossary);
     } else if (action === 'close-glossary') {
       this.setGlossaryOpen(false);
+    } else if (action === 'digression') {
+      this.setDigressionOpen(!this.showDigression);
+    } else if (action === 'close-digression') {
+      this.setDigressionOpen(false);
     } else if (action === 'open-lab') {
       this.onOpenLabCallback?.();
     }
@@ -1539,8 +1605,42 @@ export class ChapterController {
     this.glossaryBtn.classList.toggle('active', open);
     this.glossaryBtn.setAttribute('aria-expanded', String(open));
     if (open) {
+      this.setDigressionOpen(false);
       this.renderGlossaryList(this.glossaryFilterEl.value);
     }
+  }
+
+  private setDigressionOpen(open: boolean): void {
+    this.showDigression = open && Boolean(this.activeBeat.digression);
+    this.digressionEl.hidden = !this.showDigression;
+    this.digressionBtn.classList.toggle('active', this.showDigression);
+    this.digressionBtn.setAttribute('aria-expanded', String(this.showDigression));
+    if (this.showDigression) {
+      this.setGlossaryOpen(false);
+    }
+  }
+
+  private renderDigression(d: ChapterDigression): void {
+    this.digressionEraEl.textContent = d.era;
+    this.digressionTitleEl.textContent = d.title;
+    if (d.equation) {
+      this.digressionEqEl.textContent = d.equation;
+      this.digressionEqEl.hidden = false;
+    } else {
+      this.digressionEqEl.hidden = true;
+    }
+    this.digressionBodyEl.replaceChildren(
+      ...d.sections.map((sec) => {
+        const block = document.createElement('div');
+        block.className = 'chapter-digression-section';
+        const h3 = document.createElement('h3');
+        h3.textContent = sec.heading;
+        const p = document.createElement('p');
+        p.textContent = sec.body;
+        block.append(h3, p);
+        return block;
+      }),
+    );
   }
 
   private renderGlossaryList(filter = ''): void {
@@ -1616,8 +1716,9 @@ export class ChapterController {
   };
 
   private readonly onKeyDown = (e: KeyboardEvent): void => {
-    if (e.key === 'Escape' && this.showGlossary) {
+    if (e.key === 'Escape' && (this.showGlossary || this.showDigression)) {
       this.setGlossaryOpen(false);
+      this.setDigressionOpen(false);
       return;
     }
     if (
