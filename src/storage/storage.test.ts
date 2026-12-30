@@ -244,6 +244,89 @@ function runRepositoryContractTests(label: string, createRepo: () => StorageRepo
       expect(overwritten.name).toBe('Fidelity Overwritten');
       expect(repo.listCheckpoints(run.id)).toHaveLength(2);
     });
+
+    it('maps duplicate primary keys to StorageConflictError and rolls back conflicting imports atomically', () => {
+      const repo = makeRepo();
+      repo.createRun({
+        id: 'dup-run',
+        name: 'First',
+        corpusName: 'default',
+        vocabSize: 8,
+        config: {},
+      });
+      expect(() =>
+        repo.createRun({
+          id: 'dup-run',
+          name: 'Second',
+          corpusName: 'default',
+          vocabSize: 8,
+          config: {},
+        }),
+      ).toThrow(StorageConflictError);
+
+      repo.saveCheckpoint({
+        id: 'dup-cp',
+        runId: 'dup-run',
+        step: 0,
+        loss: 1.5,
+        learningRate: 0.1,
+        context: 'ab',
+        topPredictions: [],
+        weights: { W1: new Float32Array([1, 2]) },
+      });
+      expect(() =>
+        repo.saveCheckpoint({
+          id: 'dup-cp',
+          runId: 'dup-run',
+          step: 1,
+          loss: 1.4,
+          learningRate: 0.1,
+          context: 'bc',
+          topPredictions: [],
+          weights: { W1: new Float32Array([3, 4]) },
+        }),
+      ).toThrow(StorageConflictError);
+
+      repo.savePrediction({
+        id: 'dup-pred',
+        runId: 'dup-run',
+        step: 0,
+        prompt: 'a',
+        generatedText: 'abc',
+      });
+      expect(() =>
+        repo.savePrediction({
+          id: 'dup-pred',
+          runId: 'dup-run',
+          step: 1,
+          prompt: 'b',
+          generatedText: 'bcd',
+        }),
+      ).toThrow(StorageConflictError);
+
+      // Importing a payload under a fresh run ID whose checkpoint ID collides with an
+      // existing checkpoint ('dup-cp') must throw StorageConflictError and roll back
+      // the newly inserted run row atomically.
+      const exported = repo.exportRunToJson('dup-run');
+      const collidingPayload = {
+        ...exported,
+        run: {
+          ...exported.run,
+          id: 'atomic-rollback-run',
+          name: 'Should Roll Back',
+        },
+        checkpoints: exported.checkpoints.map((cp) => ({
+          ...cp,
+          runId: 'atomic-rollback-run',
+        })),
+        savedPredictions: exported.savedPredictions.map((pred) => ({
+          ...pred,
+          runId: 'atomic-rollback-run',
+        })),
+      };
+      expect(() => repo.importRunFromJson(collidingPayload)).toThrow(StorageConflictError);
+      expect(repo.getRun('atomic-rollback-run')).toBeNull();
+    });
   });
 }
 

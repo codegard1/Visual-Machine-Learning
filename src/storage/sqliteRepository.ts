@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import Database, { type Database as SqliteDatabase, type Statement } from 'better-sqlite3';
+import { DatabaseSync, type StatementSync } from 'node:sqlite';
 import type { TokenProbability } from '../telemetry/types';
 import {
   cloneJson,
@@ -52,7 +52,7 @@ interface CheckpointRow {
   readonly learning_rate: number;
   readonly context: string;
   readonly top_predictions_json: string;
-  readonly weights_blob: Buffer;
+  readonly weights_blob: Uint8Array;
   readonly created_at: string;
 }
 
@@ -118,41 +118,30 @@ const SCHEMA_SQL = `
 `;
 
 /**
- * Node-only SQLite3 implementation of `StorageRepository` using `better-sqlite3`.
+ * Node-only SQLite3 implementation of `StorageRepository` using built-in `node:sqlite`.
  * Never import this module from browser code.
  */
 export class SqliteStorageRepository implements StorageRepository {
   readonly dbPath: string;
-  private readonly db: SqliteDatabase;
+  private readonly db: DatabaseSync;
   private closed = false;
+  private savepointCounter = 0;
 
-  private readonly insertRunStmt: Statement<
-    [string, string, string, string, number, string]
-  >;
-  private readonly getRunStmt: Statement<[string], RunRow>;
-  private readonly listRunsStmt: Statement<[], RunRow>;
-  private readonly deleteRunStmt: Statement<[string]>;
+  private readonly insertRunStmt: StatementSync;
+  private readonly getRunStmt: StatementSync;
+  private readonly listRunsStmt: StatementSync;
+  private readonly deleteRunStmt: StatementSync;
 
-  private readonly insertCheckpointStmt: Statement<
-    [string, string, number, number, number, string, string, Buffer, string]
-  >;
-  private readonly getCheckpointStmt: Statement<[string], CheckpointRow>;
-  private readonly getCheckpointByStepStmt: Statement<[string, number], CheckpointRow>;
-  private readonly listCheckpointsStmt: Statement<[string], CheckpointRow>;
-  private readonly listCheckpointSummariesStmt: Statement<[string], CheckpointSummaryRow>;
-  private readonly deleteCheckpointStmt: Statement<[string]>;
+  private readonly insertCheckpointStmt: StatementSync;
+  private readonly getCheckpointStmt: StatementSync;
+  private readonly getCheckpointByStepStmt: StatementSync;
+  private readonly listCheckpointsStmt: StatementSync;
+  private readonly listCheckpointSummariesStmt: StatementSync;
+  private readonly deleteCheckpointStmt: StatementSync;
 
-  private readonly insertPredictionStmt: Statement<
-    [string, string, number, string, string, string]
-  >;
-  private readonly listPredictionsStmt: Statement<[string], SavedPredictionRow>;
-  private readonly deletePredictionStmt: Statement<[string]>;
-
-  private readonly exportRunTx: (runId: string) => ExportedRunPayload;
-  private readonly importRunTx: (
-    payload: ExportedRunPayload | string,
-    options: ImportRunOptions,
-  ) => TrainingRunRecord;
+  private readonly insertPredictionStmt: StatementSync;
+  private readonly listPredictionsStmt: StatementSync;
+  private readonly deletePredictionStmt: StatementSync;
 
   constructor(dbPath: string = DEFAULT_DB_PATH) {
     this.dbPath = dbPath;
@@ -160,11 +149,16 @@ export class SqliteStorageRepository implements StorageRepository {
       fs.mkdirSync(path.dirname(dbPath), { recursive: true });
     }
 
-    this.db = new Database(dbPath);
-    this.db.pragma('journal_mode = WAL');
-    this.db.pragma('foreign_keys = ON');
-    this.db.pragma('synchronous = NORMAL');
-    this.db.pragma('busy_timeout = 5000');
+    this.db = new DatabaseSync(dbPath, {
+      enableForeignKeyConstraints: true,
+      timeout: 5000,
+    });
+    this.db.exec(`
+      PRAGMA journal_mode = WAL;
+      PRAGMA foreign_keys = ON;
+      PRAGMA synchronous = NORMAL;
+      PRAGMA busy_timeout = 5000;
+    `);
     this.db.exec(SCHEMA_SQL);
 
     this.insertRunStmt = this.db.prepare(
@@ -226,132 +220,38 @@ export class SqliteStorageRepository implements StorageRepository {
        ORDER BY step ASC, created_at ASC, id ASC`,
     );
     this.deletePredictionStmt = this.db.prepare(`DELETE FROM saved_predictions WHERE id = ?`);
+  }
 
-    this.exportRunTx = this.db.transaction((runId: string): ExportedRunPayload => {
-      const run = this.getRun(runId);
-      if (!run) {
-        throw new StorageNotFoundError(`Training run "${runId}" not found`);
+  private runInTransaction<T>(fn: () => T): T {
+    const savepoint = this.db.isTransaction ? `sp_${++this.savepointCounter}` : null;
+    this.db.exec(savepoint ? `SAVEPOINT ${savepoint}` : 'BEGIN');
+    try {
+      const result = fn();
+      this.db.exec(savepoint ? `RELEASE SAVEPOINT ${savepoint}` : 'COMMIT');
+      return result;
+    } catch (err) {
+      if (this.db.isOpen && this.db.isTransaction) {
+        this.db.exec(
+          savepoint
+            ? `ROLLBACK TO SAVEPOINT ${savepoint}; RELEASE SAVEPOINT ${savepoint}`
+            : 'ROLLBACK',
+        );
       }
-      const checkpoints = this.listCheckpoints(runId).map(serializeCheckpoint);
-      const savedPredictions = this.listPredictions(runId);
-      return {
-        schemaVersion: 1,
-        exportedAt: new Date().toISOString(),
-        run,
-        checkpoints,
-        savedPredictions,
-      };
-    });
-
-    this.importRunTx = this.db.transaction(
-      (payload: ExportedRunPayload | string, options: ImportRunOptions): TrainingRunRecord => {
-        const parsed = parseExportedRunPayload(payload);
-        const targetRunId =
-          options.newRunId !== undefined
-            ? requireNonEmptyString(options.newRunId, 'options.newRunId')
-            : parsed.run.id;
-        const remappingId = targetRunId !== parsed.run.id;
-        const overwrite = Boolean(options.overwrite);
-
-        const existing = this.getRunStmt.get(targetRunId);
-        if (existing && !overwrite) {
-          throw new StorageConflictError(
-            `Training run "${targetRunId}" already exists (pass overwrite: true to replace)`,
-          );
-        }
-
-        const nextRun: TrainingRunRecord = {
-          id: targetRunId,
-          name:
-            options.newName !== undefined
-              ? requireNonEmptyString(options.newName, 'options.newName')
-              : parsed.run.name,
-          createdAt: parsed.run.createdAt,
-          corpusName: parsed.run.corpusName,
-          vocabSize: parsed.run.vocabSize,
-          config: cloneJson(parsed.run.config),
-        };
-
-        const decodedCheckpoints = parsed.checkpoints.map((cp) => {
-          const decoded = deserializeCheckpoint(cp);
-          return {
-            ...decoded,
-            id: remappingId ? generateId() : decoded.id,
-            runId: targetRunId,
-          };
-        });
-
-        const nextPredictions = parsed.savedPredictions.map((pred) => ({
-          ...pred,
-          id: remappingId ? generateId() : pred.id,
-          runId: targetRunId,
-        }));
-
-        if (overwrite) {
-          if (existing) {
-            this.deleteRunStmt.run(targetRunId);
-          }
-          for (const cp of decodedCheckpoints) {
-            this.deleteCheckpointStmt.run(cp.id);
-          }
-          for (const pred of nextPredictions) {
-            this.deletePredictionStmt.run(pred.id);
-          }
-        }
-
-        try {
-          this.insertRunStmt.run(
-            nextRun.id,
-            nextRun.name,
-            nextRun.createdAt,
-            nextRun.corpusName,
-            nextRun.vocabSize,
-            JSON.stringify(nextRun.config),
-          );
-
-          for (const cp of decodedCheckpoints) {
-            const blob = toNodeBuffer(encodeWeightsToBinary(cp.weights));
-            this.insertCheckpointStmt.run(
-              cp.id,
-              cp.runId,
-              cp.step,
-              cp.loss,
-              cp.learningRate,
-              cp.context,
-              JSON.stringify(cp.topPredictions),
-              blob,
-              cp.createdAt,
-            );
-          }
-
-          for (const pred of nextPredictions) {
-            this.insertPredictionStmt.run(
-              pred.id,
-              pred.runId,
-              pred.step,
-              pred.prompt,
-              pred.generatedText,
-              pred.createdAt,
-            );
-          }
-        } catch (err) {
-          if (isConstraintError(err)) {
-            throw new StorageConflictError(
-              `Conflict while importing training run "${targetRunId}": ${(err as Error).message}`,
-            );
-          }
-          throw err;
-        }
-
-        return nextRun;
-      },
-    );
+      throw err;
+    }
   }
 
   getPragmas(): { journalMode: string; foreignKeys: number } {
-    const journalMode = String(this.db.pragma('journal_mode', { simple: true }));
-    const foreignKeys = Number(this.db.pragma('foreign_keys', { simple: true }));
-    return { journalMode, foreignKeys };
+    const journalRow = this.db.prepare('PRAGMA journal_mode').get() as
+      | { journal_mode?: string }
+      | undefined;
+    const fkRow = this.db.prepare('PRAGMA foreign_keys').get() as
+      | { foreign_keys?: number }
+      | undefined;
+    return {
+      journalMode: String(journalRow?.journal_mode ?? ''),
+      foreignKeys: Number(fkRow?.foreign_keys ?? 0),
+    };
   }
 
   createRun(input: CreateTrainingRunInput): TrainingRunRecord {
@@ -378,17 +278,18 @@ export class SqliteStorageRepository implements StorageRepository {
   }
 
   getRun(runId: string): TrainingRunRecord | null {
-    const row = this.getRunStmt.get(runId);
+    const row = this.getRunStmt.get(runId) as unknown as RunRow | undefined;
     return row ? mapRunRow(row) : null;
   }
 
   listRuns(): TrainingRunRecord[] {
-    return this.listRunsStmt.all().map(mapRunRow);
+    const rows = this.listRunsStmt.all() as unknown as RunRow[];
+    return rows.map(mapRunRow);
   }
 
   deleteRun(runId: string): boolean {
     const info = this.deleteRunStmt.run(runId);
-    return info.changes > 0;
+    return Number(info.changes) > 0;
   }
 
   saveCheckpoint(input: CreateCheckpointInput): CheckpointRecord {
@@ -409,7 +310,6 @@ export class SqliteStorageRepository implements StorageRepository {
         : new Date().toISOString();
 
     const encoded = encodeWeightsToBinary(input.weights);
-    const blob = toNodeBuffer(encoded);
 
     try {
       this.insertCheckpointStmt.run(
@@ -420,7 +320,7 @@ export class SqliteStorageRepository implements StorageRepository {
         learningRate,
         context,
         JSON.stringify(topPredictions),
-        blob,
+        encoded,
         createdAt,
       );
     } catch (err) {
@@ -444,21 +344,23 @@ export class SqliteStorageRepository implements StorageRepository {
   }
 
   getCheckpoint(checkpointId: string): CheckpointRecord | null {
-    const row = this.getCheckpointStmt.get(checkpointId);
+    const row = this.getCheckpointStmt.get(checkpointId) as unknown as CheckpointRow | undefined;
     return row ? mapCheckpointRow(row) : null;
   }
 
   getCheckpointByStep(runId: string, step: number): CheckpointRecord | null {
-    const row = this.getCheckpointByStepStmt.get(runId, step);
+    const row = this.getCheckpointByStepStmt.get(runId, step) as unknown as CheckpointRow | undefined;
     return row ? mapCheckpointRow(row) : null;
   }
 
   listCheckpoints(runId: string): CheckpointRecord[] {
-    return this.listCheckpointsStmt.all(runId).map(mapCheckpointRow);
+    const rows = this.listCheckpointsStmt.all(runId) as unknown as CheckpointRow[];
+    return rows.map(mapCheckpointRow);
   }
 
   listCheckpointSummaries(runId: string): CheckpointSummaryRecord[] {
-    return this.listCheckpointSummariesStmt.all(runId).map(mapCheckpointSummaryRow);
+    const rows = this.listCheckpointSummariesStmt.all(runId) as unknown as CheckpointSummaryRow[];
+    return rows.map(mapCheckpointSummaryRow);
   }
 
   savePrediction(input: CreateSavedPredictionInput): SavedPredictionRecord {
@@ -489,26 +391,143 @@ export class SqliteStorageRepository implements StorageRepository {
   }
 
   listPredictions(runId: string): SavedPredictionRecord[] {
-    return this.listPredictionsStmt.all(runId).map(mapPredictionRow);
+    const rows = this.listPredictionsStmt.all(runId) as unknown as SavedPredictionRow[];
+    return rows.map(mapPredictionRow);
   }
 
   deletePrediction(predictionId: string): boolean {
     const info = this.deletePredictionStmt.run(predictionId);
-    return info.changes > 0;
+    return Number(info.changes) > 0;
   }
 
   exportRunToJson(runId: string): ExportedRunPayload {
-    return this.exportRunTx(runId);
+    return this.runInTransaction((): ExportedRunPayload => {
+      const run = this.getRun(runId);
+      if (!run) {
+        throw new StorageNotFoundError(`Training run "${runId}" not found`);
+      }
+      const checkpoints = this.listCheckpoints(runId).map(serializeCheckpoint);
+      const savedPredictions = this.listPredictions(runId);
+      return {
+        schemaVersion: 1,
+        exportedAt: new Date().toISOString(),
+        run,
+        checkpoints,
+        savedPredictions,
+      };
+    });
   }
 
   importRunFromJson(payload: ExportedRunPayload | string, options: ImportRunOptions = {}): TrainingRunRecord {
-    return this.importRunTx(payload, options);
+    return this.runInTransaction((): TrainingRunRecord => {
+      const parsed = parseExportedRunPayload(payload);
+      const targetRunId =
+        options.newRunId !== undefined
+          ? requireNonEmptyString(options.newRunId, 'options.newRunId')
+          : parsed.run.id;
+      const remappingId = targetRunId !== parsed.run.id;
+      const overwrite = Boolean(options.overwrite);
+
+      const existing = this.getRunStmt.get(targetRunId);
+      if (existing && !overwrite) {
+        throw new StorageConflictError(
+          `Training run "${targetRunId}" already exists (pass overwrite: true to replace)`,
+        );
+      }
+
+      const nextRun: TrainingRunRecord = {
+        id: targetRunId,
+        name:
+          options.newName !== undefined
+            ? requireNonEmptyString(options.newName, 'options.newName')
+            : parsed.run.name,
+        createdAt: parsed.run.createdAt,
+        corpusName: parsed.run.corpusName,
+        vocabSize: parsed.run.vocabSize,
+        config: cloneJson(parsed.run.config),
+      };
+
+      const decodedCheckpoints = parsed.checkpoints.map((cp) => {
+        const decoded = deserializeCheckpoint(cp);
+        return {
+          ...decoded,
+          id: remappingId ? generateId() : decoded.id,
+          runId: targetRunId,
+        };
+      });
+
+      const nextPredictions = parsed.savedPredictions.map((pred) => ({
+        ...pred,
+        id: remappingId ? generateId() : pred.id,
+        runId: targetRunId,
+      }));
+
+      if (overwrite) {
+        if (existing) {
+          this.deleteRunStmt.run(targetRunId);
+        }
+        for (const cp of decodedCheckpoints) {
+          this.deleteCheckpointStmt.run(cp.id);
+        }
+        for (const pred of nextPredictions) {
+          this.deletePredictionStmt.run(pred.id);
+        }
+      }
+
+      try {
+        this.insertRunStmt.run(
+          nextRun.id,
+          nextRun.name,
+          nextRun.createdAt,
+          nextRun.corpusName,
+          nextRun.vocabSize,
+          JSON.stringify(nextRun.config),
+        );
+
+        for (const cp of decodedCheckpoints) {
+          const encoded = encodeWeightsToBinary(cp.weights);
+          this.insertCheckpointStmt.run(
+            cp.id,
+            cp.runId,
+            cp.step,
+            cp.loss,
+            cp.learningRate,
+            cp.context,
+            JSON.stringify(cp.topPredictions),
+            encoded,
+            cp.createdAt,
+          );
+        }
+
+        for (const pred of nextPredictions) {
+          this.insertPredictionStmt.run(
+            pred.id,
+            pred.runId,
+            pred.step,
+            pred.prompt,
+            pred.generatedText,
+            pred.createdAt,
+          );
+        }
+      } catch (err) {
+        if (isConstraintError(err)) {
+          throw new StorageConflictError(
+            `Conflict while importing training run "${targetRunId}": ${(err as Error).message}`,
+          );
+        }
+        throw err;
+      }
+
+      return nextRun;
+    });
   }
 
   close(): void {
     if (this.closed) return;
     this.closed = true;
-    this.db.close();
+    if (this.db.isOpen) {
+      this.db.close();
+    }
   }
 }
 
@@ -524,11 +543,11 @@ function mapRunRow(row: RunRow): TrainingRunRecord {
 }
 
 function mapCheckpointRow(row: CheckpointRow): CheckpointRecord {
-  const bytes = new Uint8Array(
-    row.weights_blob.buffer,
-    row.weights_blob.byteOffset,
-    row.weights_blob.byteLength,
-  );
+  const blob = row.weights_blob;
+  const bytes =
+    blob instanceof Uint8Array
+      ? new Uint8Array(blob.buffer, blob.byteOffset, blob.byteLength)
+      : new Uint8Array(0);
   return {
     id: row.id,
     runId: row.run_id,
@@ -567,12 +586,16 @@ function mapPredictionRow(row: SavedPredictionRow): SavedPredictionRecord {
   };
 }
 
-function toNodeBuffer(bytes: Uint8Array): Buffer {
-  return Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-}
+const SQLITE_CONSTRAINT = 19;
 
 function isConstraintError(err: unknown): boolean {
   if (typeof err !== 'object' || err === null) return false;
-  const code = (err as { code?: string }).code;
-  return typeof code === 'string' && code.startsWith('SQLITE_CONSTRAINT');
+  const sqliteErr = err as { code?: unknown; errcode?: unknown; errstr?: unknown };
+  if (typeof sqliteErr.errcode === 'number' && (sqliteErr.errcode & 0xff) === SQLITE_CONSTRAINT) {
+    return true;
+  }
+  if (sqliteErr.errstr === 'constraint failed') {
+    return true;
+  }
+  return typeof sqliteErr.code === 'string' && sqliteErr.code.startsWith('SQLITE_CONSTRAINT');
 }
