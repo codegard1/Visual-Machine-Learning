@@ -202,6 +202,11 @@ export const GLOSSARY = {
     definition:
       'A shortcut rail adding a layer’s input directly to its output (aₗ = aₗ₋₁ + F(aₗ₋₁)). During backprop it adds a +1 identity term so gradients flow straight back to early layers.',
   },
+  'layer-norm': {
+    term: 'LayerNorm / RMSNorm',
+    definition:
+      'Rescaling a layer’s activation vector to a steady unit size before the next weight matrix. Paired with +x skip connections, it prevents signals and gradients from compounding out of control across deep stacks.',
+  },
 } as const satisfies Record<string, GlossaryEntry>;
 
 export type GlossaryId = keyof typeof GLOSSARY;

@@ -592,6 +592,63 @@ export const CHAPTER_03_BEATS: readonly ChapterBeatSpec<Chapter03BeatId>[] = [
     },
     defaultView: 'iso',
   },
+  {
+    id: '07-norm',
+    code: '07',
+    shortLabel: 'NORM',
+    era: '2016–2019 · LAYERNORM & RMSNORM',
+    title: 'PRE-NORM + SKIP: THE MODERN BLOCK',
+    lede: 'Skip rails rescue vanishing gradients, but adding +x at every layer can still compound activations — Pre-Norm locks both forward and backward scales steady.',
+    equation: 'aℓ = aℓ₋₁ + F(Norm(aℓ₋₁))',
+    equationParts: [
+      {
+        text: 'aℓ = ',
+        label: 'Block output',
+        gloss: 'Updated activation vector flowing onward to the next layer.',
+      },
+      {
+        text: 'aℓ₋₁ + ',
+        label: '+x skip highway',
+        gloss: 'Unmodified residual path keeping backward blame alive.',
+        sceneKey: 'deep-skip',
+      },
+      { text: 'F(' },
+      {
+        text: 'Norm(aℓ₋₁)',
+        label: 'Pre-Norm stabilizer',
+        gloss: 'Rescales each layer’s input to steady unit RMS before weights multiply it — shown as glowing cyan base collars.',
+        sceneKey: 'deep-skyline',
+      },
+      { text: ')' },
+    ],
+    narrative: [
+      '[[Residual skip connection|skip-connection]] blocks solve vanishing gradients, yet repeated +x additions with large weights can still trigger an [[exploding gradient|exploding-gradient]] and blow up activations.',
+      'Wrapping F with [[LayerNorm / RMSNorm|layer-norm]] stabilizes both forward towers (green) and backward skyline bars (magenta) — the exact block inside modern Transformers.',
+    ],
+    prompt:
+      'TOGGLE PRE-NORM OFF on WIDE RELU (1.65×) + SKIP to watch green activations and magenta gradients blow past 200× — then turn PRE-NORM ON and press RUN.',
+    digression: {
+      buttonLabel: 'DIGRESSION · WHY TRANSFORMERS NEED SKIP RAILS',
+      era: '2015–2017 · RESNET → TRANSFORMER',
+      title: 'IDENTITY HIGHWAYS IN DEEP ARCHITECTURES',
+      equation: '∂a₆/∂a₁  =  ∏ (I + ∂Fℓ/∂aℓ)',
+      sections: [
+        {
+          heading: '1. WHY DEPTH BROKE EARLY NETWORKS',
+          body: 'Plain deep stacks multiply Jacobians across every layer. Even well-tuned initial weights drift below or above 1.0 as networks grow past 10–20 layers.',
+        },
+        {
+          heading: '2. THE RESNET BREAKTHROUGH (2015)',
+          body: 'Adding a +x shortcut around each block turns the derivative into (1 + ∂F/∂x). Expanding the product leaves a pure 1 term that delivers loss gradients untouched from layer 100 back to layer 1.',
+        },
+        {
+          heading: '3. EVERY MODERN TRANSFORMER',
+          body: 'Every attention block and MLP block in GPT/Gemini wraps itself in a residual skip connection (x + Attn(x), x + MLP(x)). Without those cyan arches, deep language models cannot train.',
+        },
+      ],
+    },
+    defaultView: 'iso',
+  },
 ];
 
 const PERCEPTRON_STEP_INTERVAL_SEC = 0.38;
@@ -1023,6 +1080,9 @@ export class ChapterController {
       get skipConnections() {
         return self.ch03Engine.skipConnections;
       },
+      get layerNorm() {
+        return self.ch03Engine.layerNorm;
+      },
       get clipGradients() {
         return self.ch03Engine.clipGradients;
       },
@@ -1063,6 +1123,7 @@ export class ChapterController {
       setDeepActivation: (act) => this.setDeepActivation(act),
       setDeepWeightScale: (scale) => this.setDeepWeightScale(scale),
       setSkipConnections: (enabled) => this.setSkipConnections(enabled),
+      setLayerNorm: (enabled) => this.setLayerNorm(enabled),
       setClipGradients: (enabled) => this.setClipGradients(enabled),
       triggerWave: () => this.backpropView?.triggerWave(2.0),
       openLab: () => this.onOpenLabCallback?.(),
@@ -1215,6 +1276,14 @@ export class ChapterController {
     if (this.activeChapterId !== '03') return;
     this.running = false;
     this.ch03Engine.setWeight(edgeId, value);
+    const slider = this.contextControlsEl.querySelector<HTMLInputElement>(
+      `input[data-ch-edge="${edgeId}"]`,
+    );
+    const out = this.contextControlsEl.querySelector<HTMLElement>(
+      `output[data-ch-field="edgeOut-${edgeId}"]`,
+    );
+    if (slider && document.activeElement !== slider) slider.value = value.toFixed(2);
+    if (out) out.textContent = value.toFixed(2);
     this.publishSnapshot();
     this.syncPlaybackHud();
   }
@@ -1257,6 +1326,15 @@ export class ChapterController {
     if (this.activeChapterId !== '03') return;
     this.running = false;
     this.ch03Engine.setSkipConnections(enabled);
+    this.publishSnapshot();
+    this.renderContextControls();
+    this.syncPlaybackHud();
+  }
+
+  setLayerNorm(enabled: boolean): void {
+    if (this.activeChapterId !== '03') return;
+    this.running = false;
+    this.ch03Engine.setLayerNorm(enabled);
     this.publishSnapshot();
     this.renderContextControls();
     this.syncPlaybackHud();
@@ -1432,6 +1510,12 @@ export class ChapterController {
             });
           }
         },
+        onWeightHandleDrag: (edgeId, value) => {
+          this.setBackpropWeight(edgeId, value);
+        },
+        onDriveHandleDrag: (drive) => {
+          this.setSaturationDrive(drive);
+        },
       });
       this.scene.mountScene(this.backpropView);
     }
@@ -1473,11 +1557,14 @@ export class ChapterController {
     }
 
     if (this.activeChapterId === '03') {
-      const isDeep = this.activeBeat.id === '05-deep' || this.activeBeat.id === '06-skip';
+      const isDeep =
+        this.activeBeat.id === '05-deep' ||
+        this.activeBeat.id === '06-skip' ||
+        this.activeBeat.id === '07-norm';
       if (isDeep) {
         this.scene.focusPoint(0.15, preset === 'top' ? 0.2 : 1.45, 0.05, 0.92);
       } else {
-        this.scene.focusPoint(0.45, preset === 'top' ? 0.2 : 1.35, 0.05, 0.9);
+        this.scene.focusPoint(0.45, preset === 'top' ? 0.2 : 1.55, 0.05, 0.88);
       }
       return;
     }
@@ -1631,61 +1718,85 @@ export class ChapterController {
   ): void {
     this.foldRevealActive = false;
     if (id === '01-credit') {
+      this.backpropView?.setHandleMode('weights');
       this.ch03Engine.configure({
         mode: 'single-sample',
         activation: 'tanh',
         selectedSample: 3,
         passMode: 'both',
         saturationDrive: 0,
+        layerNorm: false,
         resetWeights: true,
       });
       this.running = false;
     } else if (id === '02-chain') {
+      this.backpropView?.setHandleMode('weights');
       this.ch03Engine.configure({
         mode: 'single-sample',
         activation: 'tanh',
         selectedSample: 3,
         passMode: 'backward',
         saturationDrive: 0,
+        layerNorm: false,
         resetWeights: true,
       });
       this.running = false;
     } else if (id === '03-vanish') {
+      this.backpropView?.setHandleMode('drive');
       this.ch03Engine.configure({
         mode: 'single-sample',
         activation: 'tanh',
         selectedSample: 3,
         passMode: 'both',
         saturationDrive: 3.1,
+        layerNorm: false,
         resetWeights: true,
       });
       this.running = false;
     } else if (id === '04-xor-backprop') {
+      this.backpropView?.setHandleMode('none');
       this.ch03Engine.configure({
         mode: 'xor-batch',
         activation: 'tanh',
         selectedSample: 3,
         passMode: 'both',
         saturationDrive: 0,
+        layerNorm: false,
         resetWeights: true,
       });
       this.running = !opts.immediate;
     } else if (id === '05-deep') {
+      this.backpropView?.setHandleMode('none');
       this.ch03Engine.configure({
         mode: 'deep-chain',
         deepActivation: 'sigmoid',
         deepWeightScale: 1.0,
         skipConnections: false,
+        layerNorm: false,
         clipGradients: false,
         resetWeights: true,
       });
       this.running = false;
-    } else {
+    } else if (id === '06-skip') {
+      this.backpropView?.setHandleMode('none');
       this.ch03Engine.configure({
         mode: 'deep-chain',
         deepActivation: 'sigmoid',
         deepWeightScale: 1.0,
         skipConnections: true,
+        layerNorm: false,
+        clipGradients: false,
+        resetWeights: true,
+      });
+      this.running = false;
+    } else {
+      this.backpropView?.setHandleMode('none');
+      this.ch03Engine.configure({
+        mode: 'deep-chain',
+        deepActivation: 'relu',
+        deepWeightScale: 1.65,
+        skipConnections: true,
+        layerNorm: true,
         clipGradients: false,
         resetWeights: true,
       });
@@ -1816,7 +1927,13 @@ export class ChapterController {
         text = 'Backprop solved XOR (100%): look at the carved diagonal band on the 2D plate.';
         tone = 'good';
       } else if (s.mode === 'deep-chain') {
-        if (s.skipConnections && s.deepGradRatio > 0.35) {
+        if (this.activeBeat.id === '07-norm' && s.layerNorm && s.skipConnections) {
+          text = 'Pre-Norm + Skip block stable: both forward activations (green) and backward gradients (magenta) stay bounded.';
+          tone = 'good';
+        } else if (!s.layerNorm && s.deepLayers.some((l) => l.actBlowup)) {
+          text = 'Forward activation blowup! Adding +x without Pre-Norm compounded signals past 200×.';
+          tone = 'warn';
+        } else if (s.skipConnections && s.deepGradRatio > 0.35) {
           text = `Skip highway active: L₁/L₆ blame ratio jumped to ${s.deepGradRatio.toFixed(2)}×!`;
           tone = 'good';
         } else if (s.deepLayers.some((l) => l.status === 'exploding')) {
@@ -2247,12 +2364,36 @@ export class ChapterController {
             <button type="button" data-ch-skip="on" class="${skip ? 'active' : ''}">+x SKIP RAILS ON</button>
             <button type="button" data-ch-skip="off" class="${!skip ? 'active' : ''}">NO SKIPS (PLAIN)</button>
             <button type="button" data-chapter-action="toggle-clip" class="${snap.clipGradients ? 'active' : ''}">CLIP ∇</button>
+            <button type="button" class="breakthrough-chip" data-beat-jump="07-norm">ADD PRE-NORM ▸</button>
           </div>
           <div class="toy-row">
             <span class="toy-label">STRESS TEST</span>
             <button type="button" data-ch-deep-preset="sigmoid-1" class="${snap.deepActivation === 'sigmoid' ? 'active' : ''}">6-LAYER SIGMOID</button>
             <button type="button" data-ch-deep-preset="tanh-tiny" class="${snap.deepActivation === 'tanh' && Math.abs(snap.deepWeightScale - 0.55) < 0.05 ? 'active' : ''}">TINY TANH (0.55×)</button>
-            <button type="button" data-ch-deep-preset="relu-1" class="${snap.deepActivation === 'relu' ? 'active' : ''}">DEEP RELU (1.0×)</button>
+            <button type="button" data-ch-deep-preset="relu-1" class="${snap.deepActivation === 'relu' && Math.abs(snap.deepWeightScale - 1.0) < 0.05 ? 'active' : ''}">DEEP RELU (1.0×)</button>
+          </div>
+        </div>
+      `;
+      return;
+    }
+
+    if (b.id === '07-norm') {
+      const ln = snap.layerNorm;
+      const skip = snap.skipConnections;
+      this.contextControlsEl.innerHTML = /* html */ `
+        <div class="toy-grid-rows">
+          <div class="toy-row">
+            <span class="toy-label">BLOCK</span>
+            <button type="button" data-ch-norm="on" class="${ln ? 'active' : ''}">PRE-NORM ON</button>
+            <button type="button" data-ch-norm="off" class="${!ln ? 'active' : ''}">PRE-NORM OFF</button>
+            <button type="button" data-chapter-action="toggle-skip" class="${skip ? 'active' : ''}">+x SKIP ${skip ? 'ON' : 'OFF'}</button>
+            <button type="button" data-chapter-action="toggle-clip" class="${snap.clipGradients ? 'active' : ''}">CLIP ∇</button>
+          </div>
+          <div class="toy-row">
+            <span class="toy-label">SCENARIO</span>
+            <button type="button" data-ch-deep-preset="relu-wide" class="${snap.deepActivation === 'relu' && Math.abs(snap.deepWeightScale - 1.65) < 0.05 ? 'active' : ''}">WIDE RELU 1.65×</button>
+            <button type="button" data-ch-deep-preset="sigmoid-1" class="${snap.deepActivation === 'sigmoid' ? 'active' : ''}">6-LAYER SIGMOID</button>
+            <button type="button" data-ch-deep-preset="tanh-bal" class="${snap.deepActivation === 'tanh' && Math.abs(snap.deepWeightScale - 1.12) < 0.05 ? 'active' : ''}">BALANCED TANH</button>
           </div>
         </div>
       `;
@@ -2498,6 +2639,12 @@ export class ChapterController {
       return;
     }
 
+    const normStr = btn.dataset.chNorm;
+    if (normStr === 'on' || normStr === 'off') {
+      this.setLayerNorm(normStr === 'on');
+      return;
+    }
+
     const deepPreset = btn.dataset.chDeepPreset;
     if (deepPreset) {
       this.running = false;
@@ -2505,8 +2652,12 @@ export class ChapterController {
         this.ch03Engine.configure({ deepActivation: 'sigmoid', deepWeightScale: 1.0, resetWeights: true });
       } else if (deepPreset === 'tanh-tiny') {
         this.ch03Engine.configure({ deepActivation: 'tanh', deepWeightScale: 0.55, resetWeights: true });
+      } else if (deepPreset === 'tanh-bal') {
+        this.ch03Engine.configure({ deepActivation: 'tanh', deepWeightScale: 1.12, resetWeights: true });
       } else if (deepPreset === 'relu-1') {
         this.ch03Engine.configure({ deepActivation: 'relu', deepWeightScale: 1.0, resetWeights: true });
+      } else if (deepPreset === 'relu-wide') {
+        this.ch03Engine.configure({ deepActivation: 'relu', deepWeightScale: 1.65, resetWeights: true });
       }
       this.publishSnapshot();
       this.renderContextControls();
@@ -2559,6 +2710,8 @@ export class ChapterController {
       this.backpropView?.triggerWave(2.0);
     } else if (action === 'toggle-clip') {
       this.setClipGradients(!this.ch03Engine.clipGradients);
+    } else if (action === 'toggle-skip') {
+      this.setSkipConnections(!this.ch03Engine.skipConnections);
     } else if (action === 'open-lab') {
       this.onOpenLabCallback?.();
     }

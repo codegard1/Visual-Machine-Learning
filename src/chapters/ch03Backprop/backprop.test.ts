@@ -11,7 +11,9 @@ import {
 import {
   BackpropView,
   DEEP_STATION_X,
+  SCOPE_CENTER,
   SHALLOW_NODE_POS,
+  VERNIER_SPECS,
   xorToPlateXZ,
 } from './backpropView';
 
@@ -125,32 +127,65 @@ describe('BackpropEngine (Chapter 03 // DWG-003)', () => {
     expect(formatBackpropInspectPopup('unknown:id', snap)).toBeNull();
   });
 
-  it('computes finite-difference-verified deep gradients across all 6 layers (plain and skip)', () => {
+  it('computes finite-difference-verified deep gradients across all 6 layers (plain, skip, and Pre-Norm)', () => {
     for (const deepActivation of ['sigmoid', 'tanh', 'relu'] as const) {
       for (const skipConnections of [false, true]) {
-        const engine = new BackpropEngine();
-        engine.configure({
-          mode: 'deep-chain',
-          deepActivation,
-          deepWeightScale: 0.9,
-          skipConnections,
-          clipGradients: false,
-          resetWeights: true,
-        });
-        for (let l = 0; l < DEEP_LAYER_COUNT; l++) {
-          for (const r of [0, 1] as const) {
-            for (const c of [0, 1] as const) {
-              const analytic = engine.getDeepWeightGrad(l, r, c);
-              const numeric = engine.computeDeepNumericGrad(l, r, c, 1e-5);
-              expect(
-                analytic,
-                `Mismatch L${l + 1}[${r},${c}] (${deepActivation}, skip=${skipConnections})`,
-              ).toBeCloseTo(numeric, 4);
+        for (const layerNorm of [false, true]) {
+          const engine = new BackpropEngine();
+          engine.configure({
+            mode: 'deep-chain',
+            deepActivation,
+            deepWeightScale: 0.9,
+            skipConnections,
+            layerNorm,
+            clipGradients: false,
+            resetWeights: true,
+          });
+          for (let l = 0; l < DEEP_LAYER_COUNT; l++) {
+            for (const r of [0, 1] as const) {
+              for (const c of [0, 1] as const) {
+                const analytic = engine.getDeepWeightGrad(l, r, c);
+                const numeric = engine.computeDeepNumericGrad(l, r, c, 1e-5);
+                expect(
+                  analytic,
+                  `Mismatch L${l + 1}[${r},${c}] (${deepActivation}, skip=${skipConnections}, norm=${layerNorm})`,
+                ).toBeCloseTo(numeric, 4);
+              }
             }
           }
         }
       }
     }
+  });
+
+  it('stabilizes WIDE 1.65x RELU + SKIP blowup with Pre-RMSNorm and formats Next STEP + scope popups', () => {
+    const engine = new BackpropEngine();
+    engine.configure({
+      mode: 'deep-chain',
+      deepActivation: 'relu',
+      deepWeightScale: 1.65,
+      skipConnections: true,
+      layerNorm: false,
+      clipGradients: false,
+      resetWeights: true,
+    });
+    const raw = engine.snapshot();
+    expect(raw.deepLayers.some((l) => l.actBlowup)).toBe(true);
+    expect(raw.deepGlobalGradNorm).toBeGreaterThan(100);
+
+    engine.setLayerNorm(true);
+    const normed = engine.snapshot();
+    expect(normed.deepLayers.every((l) => !l.actBlowup)).toBe(true);
+    expect(normed.deepGlobalGradNorm).toBeLessThan(raw.deepGlobalGradNorm * 0.02);
+    expect(normed.deepGlobalGradNorm).toBeLessThan(50);
+
+    const shallow = new BackpropEngine();
+    shallow.configure({ mode: 'single-sample', activation: 'tanh', selectedSample: 3, resetWeights: true });
+    const sSnap = shallow.snapshot();
+    const edgePop = formatBackpropInspectPopup('edge:w11', sSnap);
+    expect(edgePop?.body).toContain('Next STEP (η=');
+    const scopePop = formatBackpropInspectPopup('scope:f1', sSnap);
+    expect(scopePop?.heading).toContain('ACTIVATION SCOPE');
   });
 
   it('shows 6-layer sigmoid vanishing, +x skip highway rescue, exploding relu clipping & 2D XOR grid', () => {
@@ -194,13 +229,21 @@ describe('BackpropEngine (Chapter 03 // DWG-003)', () => {
 });
 
 describe('BackpropView 3D lifecycle & ray-picking', () => {
-  it('applies shallow & deep snapshots, waves, picks nodes/edges/corners/skip arches, and disposes cleanly', () => {
+  it('applies shallow & deep snapshots, waves, picks nodes/edges/corners/scope/handles/skip arches, and disposes cleanly', () => {
     const onGraphHover = vi.fn();
     const onGraphClick = vi.fn();
-    const view = new BackpropView({ onGraphHover, onGraphClick });
+    const onWeightHandleDrag = vi.fn();
+    const onDriveHandleDrag = vi.fn();
+    const view = new BackpropView({
+      onGraphHover,
+      onGraphClick,
+      onWeightHandleDrag,
+      onDriveHandleDrag,
+    });
     const engine = new BackpropEngine();
-    engine.configure({ mode: 'xor-batch', activation: 'tanh', resetWeights: true });
+    engine.configure({ mode: 'single-sample', activation: 'tanh', resetWeights: true });
 
+    view.setHandleMode('weights');
     view.apply(engine.snapshot());
     view.triggerWave(1.5);
     view.update(0.15);
@@ -210,6 +253,35 @@ describe('BackpropView 3D lifecycle & ray-picking', () => {
     view.setOption('links', true);
     view.setOption('pulses', false);
     view.setOption('pulses', true);
+
+    // 3D vernier weight handle pick & drag
+    const wSpec = VERNIER_SPECS['weight:w11'];
+    const wVal = engine.snapshot().edges.w11.weight;
+    const wY = wSpec.minY + ((wVal - wSpec.minVal) / (wSpec.maxVal - wSpec.minVal)) * (wSpec.maxY - wSpec.minY);
+    const wRay = new THREE.Ray(new THREE.Vector3(wSpec.x, wY, 5), new THREE.Vector3(0, 0, -1));
+    expect(view.pickHandle(wRay)).toBe('weight:w11');
+    view.setHoveredHandle('weight:w11');
+    view.dragHandle('weight:w11', new THREE.Ray(new THREE.Vector3(wSpec.x, wSpec.maxY, 5), new THREE.Vector3(0, 0, -1)));
+    expect(onWeightHandleDrag).toHaveBeenCalledWith('w11', 1.5);
+    view.endDragHandle();
+
+    // 3D vernier drive handle pick & drag
+    view.setHandleMode('drive');
+    const dSpec = VERNIER_SPECS['drive:z1'];
+    const dY = dSpec.minY + ((0 - dSpec.minVal) / (dSpec.maxVal - dSpec.minVal)) * (dSpec.maxY - dSpec.minY);
+    const dRay = new THREE.Ray(new THREE.Vector3(dSpec.x, dY, 5), new THREE.Vector3(0, 0, -1));
+    expect(view.pickHandle(dRay)).toBe('drive:z1');
+    view.dragHandle('drive:z1', new THREE.Ray(new THREE.Vector3(dSpec.x, dSpec.maxY, 5), new THREE.Vector3(0, 0, -1)));
+    expect(onDriveHandleDrag).toHaveBeenCalledWith(3.5);
+    view.setHandleMode('none');
+    expect(view.pickHandle(dRay)).toBeNull();
+
+    // Ray through activation scope
+    const scopeRay = new THREE.Ray(
+      new THREE.Vector3(SCOPE_CENTER.x, SCOPE_CENTER.y, 5),
+      new THREE.Vector3(0, 0, -1),
+    );
+    expect(view.pickInspectable(scopeRay)).toBe('scope:f1');
 
     // Ray straight through hidden node h1
     const h1 = SHALLOW_NODE_POS.h1;

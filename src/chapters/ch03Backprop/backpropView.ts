@@ -18,9 +18,13 @@ import {
   type BackpropPayload,
 } from './backpropEngine';
 
+export type ShallowHandleMode = 'weights' | 'drive' | 'none';
+
 export interface BackpropViewOptions {
   readonly onGraphHover?: (id: string | null, clientX: number, clientY: number) => void;
   readonly onGraphClick?: (id: string | null, clientX: number, clientY: number) => void;
+  readonly onWeightHandleDrag?: (edgeId: 'w11' | 'v1', value: number) => void;
+  readonly onDriveHandleDrag?: (drive: number) => void;
 }
 
 const NODE_Y = 1.48;
@@ -48,6 +52,26 @@ const DEEP_NODE_Z = -0.55;
 const DEEP_BAR_Z = 0.78;
 const DEEP_NODE_Y = 1.15;
 const DEEP_SKIP_APEX_Y = 2.48;
+
+export const SCOPE_CENTER = new THREE.Vector3(-2.05, 2.95, -2.55);
+const SCOPE_W = 2.3;
+const SCOPE_H = 1.25;
+const SCOPE_SAMPLES = 41;
+
+export const VERNIER_SPECS = {
+  'weight:w11': { x: -3.35, z: -2.05, minY: 0.45, maxY: 2.35, minVal: -1.5, maxVal: 1.5, label: 'DRAG w₁₁', color: PALETTE.magenta },
+  'weight:v1': { x: -0.8, z: -1.55, minY: 0.45, maxY: 2.35, minVal: -1.5, maxVal: 1.5, label: 'DRAG v₁', color: PALETTE.magenta },
+  'drive:z1': { x: -2.05, z: -2.38, minY: 0.45, maxY: 2.45, minVal: -2.0, maxVal: 3.5, label: 'DRIVE z₁', color: PALETTE.cyan },
+} as const;
+type VernierId = keyof typeof VERNIER_SPECS;
+
+interface VernierVisual {
+  readonly id: VernierId;
+  readonly group: THREE.Group;
+  readonly thumbGroup: THREE.Group;
+  readonly hitPos: THREE.Vector3;
+  readonly spec: (typeof VERNIER_SPECS)[VernierId];
+}
 
 export function xorToPlateXZ(x1: number, x2: number): readonly [number, number] {
   const span = XOR_GRID_MAX - XOR_GRID_MIN;
@@ -134,9 +158,11 @@ interface PlateCornerVisual {
 interface DeepStationVisual {
   readonly index: number;
   readonly x: number;
-  readonly nodeFillMat: THREE.MeshBasicMaterial;
-  readonly nodeWireMat: THREE.LineBasicMaterial;
-  readonly coreMesh: THREE.Mesh;
+  readonly actMesh: THREE.Mesh;
+  readonly actFillMat: THREE.MeshBasicMaterial;
+  readonly actWire: THREE.LineSegments;
+  readonly actWireMat: THREE.LineBasicMaterial;
+  readonly normCollar: THREE.LineSegments;
   readonly barMesh: THREE.Mesh;
   readonly barFillMat: THREE.MeshBasicMaterial;
   readonly barWire: THREE.LineSegments;
@@ -149,9 +175,10 @@ interface DeepStationVisual {
   readonly skipCurvePoints: THREE.Vector3[];
   readonly skipPulse: THREE.Mesh;
   readonly skipApexCenter: THREE.Vector3;
+  lastTopText: string;
   lastGradText: string;
-  targetCoreScale: number;
-  currCoreScale: number;
+  targetActH: number;
+  currActH: number;
   targetBarH: number;
   currBarH: number;
   skipPhase: number;
@@ -212,6 +239,8 @@ export class BackpropView implements VisualizationSceneHandle {
   private readonly badgesGroup = new THREE.Group();
   private readonly cornersGroup = new THREE.Group();
   private readonly plateGroup = new THREE.Group();
+  private readonly scopeGroup = new THREE.Group();
+  private readonly handlesGroup = new THREE.Group();
 
   private readonly deepEdgesGroup = new THREE.Group();
   private readonly deepPulsesGroup = new THREE.Group();
@@ -221,13 +250,27 @@ export class BackpropView implements VisualizationSceneHandle {
   private readonly bottomBanner: DynamicTextSprite;
   private readonly onGraphHover: BackpropViewOptions['onGraphHover'] | null;
   private readonly onGraphClick: BackpropViewOptions['onGraphClick'] | null;
+  private readonly onWeightHandleDrag: BackpropViewOptions['onWeightHandleDrag'] | null;
+  private readonly onDriveHandleDrag: BackpropViewOptions['onDriveHandleDrag'] | null;
 
   private readonly nodeVisuals = new Map<BackpropNodeId, NodeVisual>();
   private readonly edgeVisuals = new Map<BackpropEdgeId, EdgeVisual>();
   private readonly cornerPads: CornerPadVisual[] = [];
   private readonly plateCorners: PlateCornerVisual[] = [];
+  private readonly verniers = new Map<VernierId, VernierVisual>();
   private readonly deepStations: DeepStationVisual[] = [];
   private readonly deepLinks: DeepLinkVisual[] = [];
+
+  private handleMode: ShallowHandleMode = 'weights';
+  private hoveredHandle: string | null = null;
+  private activeHandle: string | null = null;
+
+  // Activation-tangent scope dynamic buffers
+  private scopeCurvePos: THREE.BufferAttribute | null = null;
+  private scopeLastAct: string | null = null;
+  private scopePointMesh: THREE.Mesh | null = null;
+  private scopeTangentPos: THREE.BufferAttribute | null = null;
+  private scopeTangentMat: THREE.LineBasicMaterial | null = null;
 
   // Shallow plate dynamic buffers
   private plateColAttr: THREE.BufferAttribute | null = null;
@@ -274,6 +317,10 @@ export class BackpropView implements VisualizationSceneHandle {
   private readonly tmpVecA = new THREE.Vector3();
   private readonly tmpVecB = new THREE.Vector3();
   private readonly tmpColor = new THREE.Color();
+  private readonly tmpPlane = new THREE.Plane();
+  private readonly tmpPlaneNormal = new THREE.Vector3();
+  private readonly tmpPlaneAnchor = new THREE.Vector3();
+  private readonly tmpHitPoint = new THREE.Vector3();
   private readonly lossFwdStart = new THREE.Vector3(SHALLOW_NODE_POS.yhat.x + 0.5, FWD_RAIL_Y, 0);
   private readonly lossFwdEnd = new THREE.Vector3(SHALLOW_NODE_POS.loss.x - 0.42, FWD_RAIL_Y, 0);
   private readonly lossBwdStart = new THREE.Vector3(SHALLOW_NODE_POS.loss.x - 0.42, BWD_RAIL_Y, 0);
@@ -282,6 +329,8 @@ export class BackpropView implements VisualizationSceneHandle {
   constructor(options: BackpropViewOptions = {}) {
     this.onGraphHover = options.onGraphHover ?? null;
     this.onGraphClick = options.onGraphClick ?? null;
+    this.onWeightHandleDrag = options.onWeightHandleDrag ?? null;
+    this.onDriveHandleDrag = options.onDriveHandleDrag ?? null;
 
     this.root.name = 'backprop-view';
     this.chromeGroup.name = 'backprop-chrome';
@@ -293,6 +342,8 @@ export class BackpropView implements VisualizationSceneHandle {
     this.badgesGroup.name = 'backprop-badges';
     this.cornersGroup.name = 'backprop-corners';
     this.plateGroup.name = 'backprop-xor-plate';
+    this.scopeGroup.name = 'backprop-scope';
+    this.handlesGroup.name = 'backprop-handles';
 
     this.topBanner = createDynamicTextSprite({
       widthPx: 1024,
@@ -317,6 +368,8 @@ export class BackpropView implements VisualizationSceneHandle {
     this.buildEdges();
     this.buildCornerPads();
     this.buildXorDecisionPlate();
+    this.buildActivationScope();
+    this.buildVernierHandles();
     this.shallowGroup.add(
       this.edgesGroup,
       this.nodesGroup,
@@ -324,6 +377,8 @@ export class BackpropView implements VisualizationSceneHandle {
       this.badgesGroup,
       this.cornersGroup,
       this.plateGroup,
+      this.scopeGroup,
+      this.handlesGroup,
     );
 
     this.buildDeepChain();
@@ -333,11 +388,73 @@ export class BackpropView implements VisualizationSceneHandle {
   }
 
   getBounds(): PipelineBounds {
-    return { minX: -5.5, maxX: 6.45, minZ: -3.8, maxZ: 3.9, maxY: 4.4 };
+    return { minX: -5.5, maxX: 6.45, minZ: -3.8, maxZ: 3.9, maxY: 4.5 };
   }
 
   getFootprint() {
-    return { widthX: 11.95, depthZ: 7.7, heightY: 4.4 };
+    return { widthX: 11.95, depthZ: 7.7, heightY: 4.5 };
+  }
+
+  setHandleMode(mode: ShallowHandleMode): void {
+    this.handleMode = mode;
+    this.syncVernierVisibility();
+  }
+
+  pickHandle(ray: THREE.Ray): string | null {
+    if (this.latestPayload?.mode === 'deep-chain' || this.handleMode === 'none') return null;
+    const ids: VernierId[] =
+      this.handleMode === 'weights' ? ['weight:w11', 'weight:v1'] : ['drive:z1'];
+    let bestId: string | null = null;
+    let bestDistSq = 0.42 * 0.42;
+    for (const id of ids) {
+      const v = this.verniers.get(id);
+      if (!v) continue;
+      const dSq = ray.distanceSqToPoint(v.hitPos);
+      if (dSq <= bestDistSq) {
+        bestDistSq = dSq;
+        bestId = id;
+      }
+    }
+    return bestId;
+  }
+
+  setHoveredHandle(handleId: string | null): void {
+    if (this.hoveredHandle === handleId) return;
+    this.hoveredHandle = handleId;
+    this.syncVernierScales();
+  }
+
+  dragHandle(handleId: string, ray: THREE.Ray): void {
+    const v = this.verniers.get(handleId as VernierId);
+    if (!v) return;
+    this.activeHandle = handleId;
+    const nx = ray.origin.x - v.spec.x;
+    const nz = ray.origin.z - v.spec.z;
+    const len = Math.hypot(nx, nz);
+    if (len < 1e-4) {
+      this.tmpPlaneNormal.set(0, 0, 1);
+    } else {
+      this.tmpPlaneNormal.set(nx / len, 0, nz / len);
+    }
+    this.tmpPlaneAnchor.set(v.spec.x, 0, v.spec.z);
+    this.tmpPlane.setFromNormalAndCoplanarPoint(this.tmpPlaneNormal, this.tmpPlaneAnchor);
+    if (!ray.intersectPlane(this.tmpPlane, this.tmpHitPoint)) return;
+
+    const t = clamp01((this.tmpHitPoint.y - v.spec.minY) / (v.spec.maxY - v.spec.minY));
+    const val = v.spec.minVal + t * (v.spec.maxVal - v.spec.minVal);
+    if (handleId === 'weight:w11') {
+      this.onWeightHandleDrag?.('w11', val);
+    } else if (handleId === 'weight:v1') {
+      this.onWeightHandleDrag?.('v1', val);
+    } else if (handleId === 'drive:z1') {
+      this.onDriveHandleDrag?.(val);
+    }
+    this.syncVernierScales();
+  }
+
+  endDragHandle(): void {
+    this.activeHandle = null;
+    this.syncVernierScales();
   }
 
   triggerWave(durationSec = 2.0): void {
@@ -414,6 +531,10 @@ export class BackpropView implements VisualizationSceneHandle {
     }
     if (bestId !== null) return bestId;
 
+    if (ray.distanceSqToPoint(SCOPE_CENTER) <= 0.85 * 0.85) {
+      return 'scope:f1';
+    }
+
     const edgeTolSq = 0.34 * 0.34;
     for (const ev of this.edgeVisuals.values()) {
       const dFwd = ray.distanceSqToSegment(ev.fwdStart, ev.fwdEnd, this.tmpVecA, this.tmpVecB);
@@ -483,10 +604,16 @@ export class BackpropView implements VisualizationSceneHandle {
     disposeObject(this.root);
     this.nodeVisuals.clear();
     this.edgeVisuals.clear();
+    this.verniers.clear();
     this.cornerPads.length = 0;
     this.plateCorners.length = 0;
     this.deepStations.length = 0;
     this.deepLinks.length = 0;
+    this.scopeCurvePos = null;
+    this.scopeLastAct = null;
+    this.scopePointMesh = null;
+    this.scopeTangentPos = null;
+    this.scopeTangentMat = null;
     this.plateColAttr = null;
     this.hingeLine1 = null;
     this.hingePos1 = null;
@@ -680,13 +807,23 @@ export class BackpropView implements VisualizationSceneHandle {
         this.plateBracket.position.set(pc.hitCenter.x, 0.14, pc.hitCenter.z);
       }
     }
+
+    // Update 3D Vernier thumb positions
+    this.positionVernier('weight:w11', payload.edges.w11.weight);
+    this.positionVernier('weight:v1', payload.edges.v1.weight);
+    this.positionVernier('drive:z1', payload.saturationDrive);
+    this.syncVernierVisibility();
+
+    // Update Activation & Tangent-Slope Scope for h1
+    this.updateActivationScope(payload);
   }
 
   private applyDeepPayload(payload: BackpropPayload, snapImmediate: boolean): void {
     const skipTag = payload.skipConnections ? 'RESIDUAL +x SKIP ON' : 'PLAIN CHAIN (NO SKIPS)';
+    const normTag = payload.layerNorm ? ' · PRE-NORM ON' : '';
     const clipTag = payload.clipGradients ? ' · CLIP ∇≤1.0' : '';
     this.topBanner.setText(
-      `DWG-003 // 6-LAYER ${payload.deepActivation.toUpperCase()} (${payload.deepWeightScale.toFixed(2)}×) · ${skipTag}${clipTag}`,
+      `DWG-003 // 6-LAYER ${payload.deepActivation.toUpperCase()} (${payload.deepWeightScale.toFixed(2)}×) · ${skipTag}${normTag}${clipTag}`,
       payload.skipConnections ? PALETTE.phosphor : PALETTE.cyan,
     );
 
@@ -695,10 +832,10 @@ export class BackpropView implements VisualizationSceneHandle {
         ? payload.deepGradRatio.toExponential(1)
         : payload.deepGradRatio.toFixed(2);
     this.bottomBanner.setText(
-      `L₁/L₆ BLAME RATIO: ${ratioText}× · GLOBAL ‖∇‖ ${payload.deepGlobalGradNorm.toFixed(3)} · CLICK ANY BAR OR SKIP ARCH`,
+      `L₁/L₆ BLAME RATIO: ${ratioText}× · GLOBAL ‖∇‖ ${payload.deepGlobalGradNorm.toFixed(3)} · CLICK ANY TOWER OR SKIP ARCH`,
       payload.deepDiverged
         ? PALETTE.amber
-        : payload.skipConnections
+        : payload.skipConnections && payload.layerNorm
           ? PALETTE.phosphor
           : PALETTE.magenta,
     );
@@ -708,16 +845,33 @@ export class BackpropView implements VisualizationSceneHandle {
       const layer = payload.deepLayers[l];
       st.status = layer.status;
       st.skipArchGroup.visible = payload.skipConnections;
-      st.targetCoreScale = Math.max(0.1, Math.min(1.0, layer.actNorm * 0.72));
+      st.normCollar.visible = payload.layerNorm;
+      st.targetActH = Math.max(
+        0.14,
+        Math.min(3.5, Math.log10(1 + layer.actNorm * 3.5) * 1.9),
+      );
       st.targetBarH = Math.max(
         0.1,
         Math.min(3.5, Math.log10(1 + layer.effectiveWeightGradNorm * 18) * 2.1),
       );
       st.targetBwdMag = Math.min(1, Math.log10(1 + layer.upstreamGradNorm * 10) * 0.85);
       if (snapImmediate) {
-        st.currCoreScale = st.targetCoreScale;
+        st.currActH = st.targetActH;
         st.currBarH = st.targetBarH;
         st.currBwdMag = st.targetBwdMag;
+      }
+
+      const actCol = layer.actBlowup ? PALETTE.amber : PALETTE.phosphor;
+      st.actFillMat.color.copy(actCol);
+      st.actFillMat.opacity = layer.actBlowup ? 0.34 : 0.18;
+      st.actWireMat.color.copy(actCol);
+      const tText =
+        layer.actNorm >= 100
+          ? `L${l + 1} ‖a‖${Math.round(layer.actNorm)}`
+          : `L${l + 1} ‖a‖${layer.actNorm.toFixed(1)}`;
+      if (tText !== st.lastTopText) {
+        st.lastTopText = tText;
+        st.topLabel.setText(tText, actCol);
       }
 
       const barCol =
@@ -852,7 +1006,7 @@ export class BackpropView implements VisualizationSceneHandle {
     const skipOn = Boolean(this.latestPayload?.skipConnections);
 
     for (const st of this.deepStations) {
-      st.currCoreScale += (st.targetCoreScale - st.currCoreScale) * alpha;
+      st.currActH += (st.targetActH - st.currActH) * alpha;
       st.currBarH += (st.targetBarH - st.currBarH) * alpha;
       st.currBwdMag += (st.targetBwdMag - st.currBwdMag) * alpha;
       st.skipPhase = (st.skipPhase + stepDt * 0.55) % 1;
@@ -886,7 +1040,12 @@ export class BackpropView implements VisualizationSceneHandle {
       this.lossTowerWire.position.y = LOSS_BASE_Y + h * 0.5;
     }
     for (const st of this.deepStations) {
-      st.coreMesh.scale.set(1, Math.max(0.08, st.currCoreScale), 1);
+      const ah = Math.max(0.14, st.currActH);
+      st.actMesh.scale.set(1, ah, 1);
+      st.actMesh.position.y = LOSS_BASE_Y + ah * 0.5;
+      st.actWire.scale.set(1, ah, 1);
+      st.actWire.position.y = LOSS_BASE_Y + ah * 0.5;
+      st.topLabel.sprite.position.set(st.x, LOSS_BASE_Y + ah + 0.28, DEEP_NODE_Z);
       const bh = Math.max(0.1, st.currBarH);
       st.barMesh.scale.set(1, bh, 1);
       st.barMesh.position.y = LOSS_BASE_Y + bh * 0.5;
@@ -990,8 +1149,9 @@ export class BackpropView implements VisualizationSceneHandle {
         isActive ||
         (activeKey === 'deep-skip' && this.latestPayload?.skipConnections) ||
         activeKey === 'deep-skyline';
-      st.nodeWireMat.color.copy(isActive ? PALETTE.cyan : PALETTE.phosphor);
-      st.nodeWireMat.opacity = match ? 0.9 : 0.25;
+      const blowup = this.latestPayload?.deepLayers[st.index - 1]?.actBlowup;
+      st.actWireMat.color.copy(isActive ? PALETTE.cyan : blowup ? PALETTE.amber : PALETTE.phosphor);
+      st.actWireMat.opacity = match ? 0.92 : 0.25;
       st.barWireMat.opacity = match ? 0.95 : 0.3;
     }
   }
@@ -1379,40 +1539,40 @@ export class BackpropView implements VisualizationSceneHandle {
     base.position.set(0.2, 0.02, 0.1);
     this.deepGroup.add(base);
 
-    const skylineLabel = createTextSprite('GRADIENT SKYLINE ‖∂L/∂Wℓ‖', PALETTE.magenta, 0.22);
+    const skylineLabel = createTextSprite(
+      'FORWARD ‖aℓ‖ (REAR) · BACKWARD ‖∂L/∂Wℓ‖ (FRONT)',
+      PALETTE.magenta,
+      0.21,
+    );
     skylineLabel.position.set(-0.6, 0.1, 2.35);
     this.deepGroup.add(skylineLabel);
 
     for (let l = 0; l < DEEP_LAYER_COUNT; l++) {
       const x = DEEP_STATION_X[l];
 
-      const nodeGeom = new THREE.BoxGeometry(0.76, 0.56, 0.76);
-      const nodeFillMat = new THREE.MeshBasicMaterial({
+      const actGeom = new THREE.BoxGeometry(0.62, 1, 0.62);
+      const actFillMat = new THREE.MeshBasicMaterial({
         color: PALETTE.phosphor,
         transparent: true,
-        opacity: 0.14,
+        opacity: 0.18,
         depthWrite: false,
       });
-      const nodeWireMat = new THREE.LineBasicMaterial({
+      const actWireMat = new THREE.LineBasicMaterial({
         color: PALETTE.phosphor,
         transparent: true,
-        opacity: 0.9,
+        opacity: 0.92,
       });
-      const nodeMesh = new THREE.Mesh(nodeGeom, nodeFillMat);
-      nodeMesh.position.set(x, DEEP_NODE_Y, DEEP_NODE_Z);
-      const nodeWire = new THREE.LineSegments(new THREE.EdgesGeometry(nodeGeom), nodeWireMat);
-      nodeWire.position.set(x, DEEP_NODE_Y, DEEP_NODE_Z);
+      const actMesh = new THREE.Mesh(actGeom, actFillMat);
+      actMesh.position.set(x, LOSS_BASE_Y + 0.5, DEEP_NODE_Z);
+      const actWire = new THREE.LineSegments(new THREE.EdgesGeometry(actGeom), actWireMat);
+      actWire.position.set(x, LOSS_BASE_Y + 0.5, DEEP_NODE_Z);
 
-      const coreMesh = new THREE.Mesh(
-        new THREE.BoxGeometry(0.32, 0.44, 0.32),
-        new THREE.MeshBasicMaterial({
-          color: PALETTE.phosphor,
-          transparent: true,
-          opacity: 0.48,
-          depthWrite: false,
-        }),
+      const normCollar = new THREE.LineSegments(
+        new THREE.EdgesGeometry(new THREE.BoxGeometry(0.92, 0.14, 0.92)),
+        new THREE.LineBasicMaterial({ color: PALETTE.cyan, transparent: true, opacity: 0.95 }),
       );
-      coreMesh.position.set(x, DEEP_NODE_Y, DEEP_NODE_Z);
+      normCollar.position.set(x, 0.22, DEEP_NODE_Z);
+      normCollar.visible = false;
 
       const barGeom = new THREE.BoxGeometry(0.56, 1, 0.56);
       const barFillMat = new THREE.MeshBasicMaterial({
@@ -1432,13 +1592,13 @@ export class BackpropView implements VisualizationSceneHandle {
       barWire.position.set(x, LOSS_BASE_Y + 0.5, DEEP_BAR_Z);
 
       const topLabel = createDynamicTextSprite({
-        widthPx: 200,
-        heightPx: 50,
-        worldHeight: 0.22,
-        fontPx: 30,
+        widthPx: 280,
+        heightPx: 48,
+        worldHeight: 0.19,
+        fontPx: 26,
       });
       topLabel.setText(`L${l + 1}`, PALETTE.phosphor);
-      topLabel.sprite.position.set(x, DEEP_NODE_Y + 0.54, DEEP_NODE_Z);
+      topLabel.sprite.position.set(x, 1.4, DEEP_NODE_Z);
 
       const gradLabel = createDynamicTextSprite({
         widthPx: 280,
@@ -1470,15 +1630,17 @@ export class BackpropView implements VisualizationSceneHandle {
       skipArchGroup.add(skipPulse);
       skipArchGroup.visible = false;
 
-      this.deepGroup.add(nodeMesh, nodeWire, coreMesh, barMesh, barWire, skipArchGroup);
+      this.deepGroup.add(actMesh, actWire, normCollar, barMesh, barWire, skipArchGroup);
       this.deepBadgesGroup.add(topLabel.sprite, gradLabel.sprite);
 
       this.deepStations.push({
         index: l + 1,
         x,
-        nodeFillMat,
-        nodeWireMat,
-        coreMesh,
+        actMesh,
+        actFillMat,
+        actWire,
+        actWireMat,
+        normCollar,
         barMesh,
         barFillMat,
         barWire,
@@ -1491,9 +1653,10 @@ export class BackpropView implements VisualizationSceneHandle {
         skipCurvePoints,
         skipPulse,
         skipApexCenter: new THREE.Vector3(0.5 * (prevX + x), DEEP_SKIP_APEX_Y, DEEP_NODE_Z),
+        lastTopText: '',
         lastGradText: '',
-        targetCoreScale: 0.4,
-        currCoreScale: 0.4,
+        targetActH: 0.5,
+        currActH: 0.5,
         targetBarH: 0.4,
         currBarH: 0.4,
         skipPhase: (l * 0.17) % 1,
@@ -1586,5 +1749,192 @@ export class BackpropView implements VisualizationSceneHandle {
       this.deepBadgesGroup,
     );
     this.deepBadgesGroup.add(this.deepLossLabel.sprite);
+  }
+
+  private buildVernierHandles(): void {
+    const ids: VernierId[] = ['weight:w11', 'weight:v1', 'drive:z1'];
+    for (const id of ids) {
+      const spec = VERNIER_SPECS[id];
+      const group = new THREE.Group();
+
+      // Vertical rail + zero tick
+      const rail = new THREE.Line(
+        new THREE.BufferGeometry().setFromPoints([
+          new THREE.Vector3(spec.x, spec.minY, spec.z),
+          new THREE.Vector3(spec.x, spec.maxY, spec.z),
+        ]),
+        new THREE.LineBasicMaterial({ color: spec.color, transparent: true, opacity: 0.55 }),
+      );
+      const zeroT = (0 - spec.minVal) / (spec.maxVal - spec.minVal);
+      const zeroY = spec.minY + clamp01(zeroT) * (spec.maxY - spec.minY);
+      const tick = new THREE.Line(
+        new THREE.BufferGeometry().setFromPoints([
+          new THREE.Vector3(spec.x - 0.14, zeroY, spec.z),
+          new THREE.Vector3(spec.x + 0.14, zeroY, spec.z),
+        ]),
+        new THREE.LineBasicMaterial({ color: PALETTE.frame, transparent: true, opacity: 0.65 }),
+      );
+      const label = createTextSprite(spec.label, spec.color, 0.17);
+      label.position.set(spec.x, spec.maxY + 0.24, spec.z);
+
+      const thumbGroup = new THREE.Group();
+      const thumbMesh = new THREE.Mesh(
+        new THREE.OctahedronGeometry(0.14, 0),
+        new THREE.MeshBasicMaterial({ color: spec.color }),
+      );
+      const ringBox = new THREE.BoxGeometry(0.32, 0.18, 0.32);
+      const ring = new THREE.LineSegments(
+        new THREE.EdgesGeometry(ringBox),
+        new THREE.LineBasicMaterial({ color: spec.color }),
+      );
+      ringBox.dispose();
+      thumbGroup.add(thumbMesh, ring);
+      thumbGroup.position.set(spec.x, zeroY, spec.z);
+
+      group.add(rail, tick, label, thumbGroup);
+      this.handlesGroup.add(group);
+      this.verniers.set(id, {
+        id,
+        group,
+        thumbGroup,
+        hitPos: new THREE.Vector3(spec.x, zeroY, spec.z),
+        spec,
+      });
+    }
+    this.syncVernierVisibility();
+  }
+
+  private positionVernier(id: VernierId, value: number): void {
+    const v = this.verniers.get(id);
+    if (!v) return;
+    const t = clamp01((value - v.spec.minVal) / (v.spec.maxVal - v.spec.minVal));
+    const y = v.spec.minY + t * (v.spec.maxY - v.spec.minY);
+    v.thumbGroup.position.set(v.spec.x, y, v.spec.z);
+    v.hitPos.set(v.spec.x, y, v.spec.z);
+  }
+
+  private syncVernierVisibility(): void {
+    const wVis = this.handleMode === 'weights';
+    const dVis = this.handleMode === 'drive';
+    const w11 = this.verniers.get('weight:w11');
+    const v1 = this.verniers.get('weight:v1');
+    const dz = this.verniers.get('drive:z1');
+    if (w11) w11.group.visible = wVis;
+    if (v1) v1.group.visible = wVis;
+    if (dz) dz.group.visible = dVis;
+  }
+
+  private syncVernierScales(): void {
+    for (const [id, v] of this.verniers.entries()) {
+      const active = this.hoveredHandle === id || this.activeHandle === id;
+      v.thumbGroup.scale.setScalar(active ? 1.32 : 1.0);
+    }
+  }
+
+  private buildActivationScope(): void {
+    this.scopeGroup.position.copy(SCOPE_CENTER);
+
+    const frame = new THREE.LineSegments(
+      new THREE.EdgesGeometry(new THREE.BoxGeometry(SCOPE_W, SCOPE_H, 0.04)),
+      new THREE.LineBasicMaterial({ color: PALETTE.cyan, transparent: true, opacity: 0.65 }),
+    );
+    const bg = new THREE.Mesh(
+      new THREE.PlaneGeometry(SCOPE_W, SCOPE_H),
+      new THREE.MeshBasicMaterial({
+        color: PALETTE.background,
+        transparent: true,
+        opacity: 0.72,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+      }),
+    );
+
+    const xAxis = new THREE.Line(
+      new THREE.BufferGeometry().setFromPoints([
+        new THREE.Vector3(-SCOPE_W * 0.46, 0, 0.03),
+        new THREE.Vector3(SCOPE_W * 0.46, 0, 0.03),
+      ]),
+      new THREE.LineDashedMaterial({ color: PALETTE.dim, dashSize: 0.12, gapSize: 0.08 }),
+    );
+    xAxis.computeLineDistances();
+    const yAxis = new THREE.Line(
+      new THREE.BufferGeometry().setFromPoints([
+        new THREE.Vector3(0, -SCOPE_H * 0.42, 0.03),
+        new THREE.Vector3(0, SCOPE_H * 0.42, 0.03),
+      ]),
+      new THREE.LineDashedMaterial({ color: PALETTE.dim, dashSize: 0.12, gapSize: 0.08 }),
+    );
+    yAxis.computeLineDistances();
+
+    const curveGeom = new THREE.BufferGeometry();
+    this.scopeCurvePos = new THREE.BufferAttribute(new Float32Array(SCOPE_SAMPLES * 3), 3);
+    curveGeom.setAttribute('position', this.scopeCurvePos);
+    const curveLine = new THREE.Line(
+      curveGeom,
+      new THREE.LineBasicMaterial({ color: PALETTE.phosphor, transparent: true, opacity: 0.9 }),
+    );
+
+    const tanGeom = new THREE.BufferGeometry();
+    this.scopeTangentPos = new THREE.BufferAttribute(new Float32Array(6), 3);
+    tanGeom.setAttribute('position', this.scopeTangentPos);
+    this.scopeTangentMat = new THREE.LineBasicMaterial({ color: PALETTE.magenta });
+    const tanLine = new THREE.Line(tanGeom, this.scopeTangentMat);
+
+    this.scopePointMesh = new THREE.Mesh(
+      new THREE.OctahedronGeometry(0.08, 0),
+      new THREE.MeshBasicMaterial({ color: PALETTE.cyan }),
+    );
+
+    const title = createTextSprite('f(z₁) & TANGENT f′', PALETTE.cyan, 0.17);
+    title.position.set(0, SCOPE_H * 0.5 + 0.18, 0.04);
+
+    this.scopeGroup.add(bg, frame, xAxis, yAxis, curveLine, tanLine, this.scopePointMesh, title);
+  }
+
+  private mapScopeY(val: number, act: 'tanh' | 'relu'): number {
+    if (act === 'tanh') {
+      return val * 0.48;
+    }
+    const clamped = Math.max(0, Math.min(3.5, val));
+    return -0.38 + (clamped / 3.5) * 0.9;
+  }
+
+  private updateActivationScope(payload: BackpropPayload): void {
+    const act = payload.activation;
+    const zMin = -3.5;
+    const zMax = 3.5;
+    const mapX = (z: number) => ((z - zMin) / (zMax - zMin) - 0.5) * SCOPE_W * 0.88;
+
+    if (this.scopeCurvePos && this.scopeLastAct !== act) {
+      this.scopeLastAct = act;
+      for (let i = 0; i < SCOPE_SAMPLES; i++) {
+        const z = zMin + (i / (SCOPE_SAMPLES - 1)) * (zMax - zMin);
+        const y = act === 'tanh' ? Math.tanh(z) : z > 0 ? z : 0;
+        this.scopeCurvePos.setXYZ(i, mapX(z), this.mapScopeY(y, act), 0.04);
+      }
+      this.scopeCurvePos.needsUpdate = true;
+    }
+
+    const h1 = payload.nodes.h1;
+    const zc = Math.max(zMin, Math.min(zMax, h1.preAct));
+    const fc = act === 'tanh' ? Math.tanh(zc) : zc > 0 ? zc : 0;
+    const px = mapX(zc);
+    const py = this.mapScopeY(fc, act);
+    if (this.scopePointMesh) {
+      this.scopePointMesh.position.set(px, py, 0.06);
+    }
+
+    if (this.scopeTangentPos && this.scopeTangentMat) {
+      const dz = 0.65;
+      const z0 = Math.max(zMin, zc - dz);
+      const z1 = Math.min(zMax, zc + dz);
+      const f0 = fc + h1.localSlope * (z0 - zc);
+      const f1 = fc + h1.localSlope * (z1 - zc);
+      const clampY = (y: number) => Math.max(-SCOPE_H * 0.45, Math.min(SCOPE_H * 0.45, y));
+      this.scopeTangentPos.setXYZ(0, mapX(z0), clampY(this.mapScopeY(f0, act)), 0.05);
+      this.scopeTangentPos.setXYZ(1, mapX(z1), clampY(this.mapScopeY(f1, act)), 0.05);
+      this.scopeTangentPos.needsUpdate = true;
+      this.scopeTangentMat.color.copy(h1.saturated ? PALETTE.amber : PALETTE.magenta);
+    }
   }
 }

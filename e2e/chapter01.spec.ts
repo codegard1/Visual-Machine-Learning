@@ -180,6 +180,12 @@ test.describe('Chapter 01 Monograph Mode (Perceptron -> XOR -> 3D Space Fold)', 
     await waitTwoFrames(page);
     expect(await page.evaluate(() => window.__VML_CHAPTER__!.skipConnections)).toBe(true);
 
+    // Beat 07: Pre-Norm + Skip modern block
+    await page.locator('button[data-beat-jump="07-norm"]').click();
+    await expect(page.locator('[data-ch-field="title"]')).toHaveText('PRE-NORM + SKIP: THE MODERN BLOCK');
+    await waitTwoFrames(page);
+    expect(await page.evaluate(() => window.__VML_CHAPTER__!.layerNorm)).toBe(true);
+
     // Switch live into CAD Lab and back to Monograph Mode
     await page.locator('button[data-chapter-action="open-lab"]').click();
     await page.waitForFunction(() => window.__VML_WORKSTATION__ !== undefined, null, {

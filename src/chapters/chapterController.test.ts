@@ -251,6 +251,20 @@ describe('ChapterController DOM & Choreography (Chapter 01)', () => {
     root.querySelector<HTMLButtonElement>('button[data-ch-skip="off"]')?.click();
     expect(handle.skipConnections).toBe(false);
 
+    // Beat 07: Pre-Norm + Skip modern block stabilizes WIDE 1.65x ReLU
+    root.querySelector<HTMLButtonElement>('button[data-beat-jump="07-norm"]')?.click();
+    expect(handle.activeBeatId).toBe('07-norm');
+    expect(handle.layerNorm).toBe(true);
+    expect(handle.skipConnections).toBe(true);
+    expect(root.querySelector<HTMLElement>('[data-ch-field="liveHint"]')?.textContent).toContain(
+      'Pre-Norm + Skip block stable',
+    );
+    root.querySelector<HTMLButtonElement>('button[data-ch-norm="off"]')?.click();
+    expect(handle.layerNorm).toBe(false);
+    expect(root.querySelector<HTMLElement>('[data-ch-field="liveHint"]')?.textContent).toContain(
+      'Forward activation blowup',
+    );
+
     // Clean teardown
     controller.dispose();
     expect(stub.disposed()).toBe(true);

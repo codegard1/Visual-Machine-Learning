@@ -20,6 +20,7 @@ export interface DeepLayerSnapshot {
   readonly index: number;
   readonly label: string;
   readonly actNorm: number;
+  readonly actBlowup: boolean;
   readonly meanLocalSlope: number;
   readonly upstreamGradNorm: number;
   readonly weightGradNorm: number;
@@ -129,6 +130,7 @@ export interface BackpropPayload {
   readonly deepActivation: DeepActivation;
   readonly deepWeightScale: number;
   readonly skipConnections: boolean;
+  readonly layerNorm: boolean;
   readonly clipGradients: boolean;
   readonly deepLoss: number;
   readonly deepDiverged: boolean;
@@ -148,6 +150,7 @@ export interface BackpropConfigureOptions {
   readonly deepActivation?: DeepActivation;
   readonly deepWeightScale?: number;
   readonly skipConnections?: boolean;
+  readonly layerNorm?: boolean;
   readonly clipGradients?: boolean;
   readonly resetWeights?: boolean;
 }
@@ -259,11 +262,32 @@ function evalDeepAct(z: number, kind: DeepActivation): readonly [number, number]
   return z > 0 ? [z, 1] : [0, 0];
 }
 
+function rmsNormFwd(
+  x0: number,
+  x1: number,
+  eps = 1e-4,
+): { y0: number; y1: number; r: number } {
+  const r = Math.sqrt(0.5 * (x0 * x0 + x1 * x1) + eps);
+  return { y0: x0 / r, y1: x1 / r, r };
+}
+
+function rmsNormBwd(
+  g0: number,
+  g1: number,
+  y0: number,
+  y1: number,
+  r: number,
+): readonly [number, number] {
+  const dot = 0.5 * (y0 * g0 + y1 * g1);
+  return [(g0 - y0 * dot) / r, (g1 - y1 * dot) / r];
+}
+
 function evalDeepNetwork(
   p: DeepParams,
   kind: DeepActivation,
   skipConnections: boolean,
   clipGradients: boolean,
+  layerNorm: boolean,
 ): DeepEvalResult {
   const gW = Array.from({ length: DEEP_LAYER_COUNT }, () => [
     [0, 0],
@@ -281,12 +305,15 @@ function evalDeepNetwork(
   const n = DEEP_SAMPLES.length;
   for (const s of DEEP_SAMPLES) {
     const a: [number, number][] = [[s.x[0], s.x[1]]];
+    const normed: { y0: number; y1: number; r: number }[] = [];
     const dfs: [number, number][] = [];
     for (let l = 0; l < DEEP_LAYER_COUNT; l++) {
       const prev = a[l];
+      const rn = layerNorm ? rmsNormFwd(prev[0], prev[1]) : { y0: prev[0], y1: prev[1], r: 1 };
+      normed.push(rn);
       const W = p.W[l];
-      const z0 = W[0][0] * prev[0] + W[0][1] * prev[1] + p.b[l][0];
-      const z1 = W[1][0] * prev[0] + W[1][1] * prev[1] + p.b[l][1];
+      const z0 = W[0][0] * rn.y0 + W[0][1] * rn.y1 + p.b[l][0];
+      const z1 = W[1][0] * rn.y0 + W[1][1] * rn.y1 + p.b[l][1];
       const [f0, df0] = evalDeepAct(z0, kind);
       const [f1, df1] = evalDeepAct(z1, kind);
       const next: [number, number] = skipConnections ? [prev[0] + f0, prev[1] + f1] : [f0, f1];
@@ -312,18 +339,21 @@ function evalDeepNetwork(
       const [df0, df1] = dfs[l];
       const dz0 = da0 * df0;
       const dz1 = da1 * df1;
-      const prev = a[l];
-      gW[l][0][0] += dz0 * prev[0];
-      gW[l][0][1] += dz0 * prev[1];
-      gW[l][1][0] += dz1 * prev[0];
-      gW[l][1][1] += dz1 * prev[1];
+      const rn = normed[l];
+      gW[l][0][0] += dz0 * rn.y0;
+      gW[l][0][1] += dz0 * rn.y1;
+      gW[l][1][0] += dz1 * rn.y0;
+      gW[l][1][1] += dz1 * rn.y1;
       gb[l][0] += dz0;
       gb[l][1] += dz1;
       const W = p.W[l];
-      const nextDa0 = W[0][0] * dz0 + W[1][0] * dz1 + (skipConnections ? da0 : 0);
-      const nextDa1 = W[0][1] * dz0 + W[1][1] * dz1 + (skipConnections ? da1 : 0);
-      da0 = nextDa0;
-      da1 = nextDa1;
+      let dIn0 = W[0][0] * dz0 + W[1][0] * dz1;
+      let dIn1 = W[0][1] * dz0 + W[1][1] * dz1;
+      if (layerNorm) {
+        [dIn0, dIn1] = rmsNormBwd(dIn0, dIn1, rn.y0, rn.y1, rn.r);
+      }
+      da0 = dIn0 + (skipConnections ? da0 : 0);
+      da1 = dIn1 + (skipConnections ? da1 : 0);
     }
   }
 
@@ -364,10 +394,12 @@ function evalDeepNetwork(
         : weightGradNorm > 2.5 || upstreamGradNorm > 4.0
           ? 'exploding'
           : 'healthy';
+    const actNorm = Math.sqrt(actSq[l] / n);
     layers.push({
       index: l + 1,
       label: `L${l + 1}`,
-      actNorm: Math.sqrt(actSq[l] / n),
+      actNorm,
+      actBlowup: actNorm > 15,
       meanLocalSlope: slopeSum[l] / n,
       upstreamGradNorm,
       weightGradNorm,
@@ -511,6 +543,7 @@ export class BackpropEngine {
   private _deepActivation: DeepActivation = 'sigmoid';
   private _deepWeightScale = 1.0;
   private _skipConnections = false;
+  private _layerNorm = false;
   private _clipGradients = false;
   private deepParams: DeepParams = createDeepParams(1.0);
   private _deepDiverged = false;
@@ -551,6 +584,10 @@ export class BackpropEngine {
     return this._skipConnections;
   }
 
+  get layerNorm(): boolean {
+    return this._layerNorm;
+  }
+
   get clipGradients(): boolean {
     return this._clipGradients;
   }
@@ -583,6 +620,9 @@ export class BackpropEngine {
     if (opts.skipConnections !== undefined) {
       this._skipConnections = opts.skipConnections;
     }
+    if (opts.layerNorm !== undefined) {
+      this._layerNorm = opts.layerNorm;
+    }
     if (opts.clipGradients !== undefined) {
       this._clipGradients = opts.clipGradients;
     }
@@ -611,6 +651,13 @@ export class BackpropEngine {
 
   setSkipConnections(enabled: boolean): void {
     this._skipConnections = enabled;
+    this.deepParams = createDeepParams(this._deepWeightScale);
+    this._deepDiverged = false;
+    this._step = 0;
+  }
+
+  setLayerNorm(enabled: boolean): void {
+    this._layerNorm = enabled;
     this.deepParams = createDeepParams(this._deepWeightScale);
     this._deepDiverged = false;
     this._step = 0;
@@ -653,6 +700,7 @@ export class BackpropEngine {
         this._deepActivation,
         this._skipConnections,
         this._clipGradients,
+        this._layerNorm,
       );
       if (!Number.isFinite(res.globalGradNorm)) {
         this._deepDiverged = true;
@@ -696,6 +744,7 @@ export class BackpropEngine {
         this._deepActivation,
         this._skipConnections,
         this._clipGradients,
+        this._layerNorm,
       );
       if (!Number.isFinite(after.loss) || after.loss > 50) {
         this._deepDiverged = true;
@@ -725,6 +774,7 @@ export class BackpropEngine {
       this._deepActivation,
       this._skipConnections,
       false,
+      this._layerNorm,
     ).gW[layerIdx0Based][row][col];
   }
 
@@ -737,6 +787,7 @@ export class BackpropEngine {
       this._deepActivation,
       this._skipConnections,
       false,
+      this._layerNorm,
     ).loss;
     this.deepParams.W[layerIdx0Based][row][col] = base - eps;
     const minus = evalDeepNetwork(
@@ -744,6 +795,7 @@ export class BackpropEngine {
       this._deepActivation,
       this._skipConnections,
       false,
+      this._layerNorm,
     ).loss;
     this.deepParams.W[layerIdx0Based][row][col] = base;
     return (plus - minus) / (2 * eps);
@@ -983,6 +1035,7 @@ export class BackpropEngine {
       this._deepActivation,
       this._skipConnections,
       this._clipGradients,
+      this._layerNorm,
     );
     const deepGradRatio =
       deepEval.layers[0].upstreamGradNorm /
@@ -1019,6 +1072,7 @@ export class BackpropEngine {
       deepActivation: this._deepActivation,
       deepWeightScale: this._deepWeightScale,
       skipConnections: this._skipConnections,
+      layerNorm: this._layerNorm,
       clipGradients: this._clipGradients,
       deepLoss: deepEval.loss,
       deepDiverged: this._deepDiverged,
@@ -1162,7 +1216,7 @@ export function formatBackpropInspectPopup(
     const gradLine =
       payload.mode === 'xor-batch'
         ? `Corner ∂L/∂${edge.label}: ${fmt(edge.upstreamGrad)} × ${edge.localSlope.toFixed(3)} = ${fmt(edge.singleGrad)}\nBatch sum (4 corners): ${fmt(edge.batchGrad)}`
-        : `Chain rule (∂L/∂${edge.label}): ${fmt(edge.upstreamGrad)} × ${edge.localSlope.toFixed(3)} = ${fmt(edge.singleGrad)}`;
+        : `Chain rule (∂L/∂${edge.label}): ${fmt(edge.upstreamGrad)} × ${edge.localSlope.toFixed(3)} = ${fmt(edge.singleGrad)}\nNext STEP (η=${payload.learningRate.toFixed(2)}): ${fmt(edge.weight)} − ${payload.learningRate.toFixed(2)}×(${fmt(edge.grad)}) = ${fmt(edge.weight - payload.learningRate * edge.grad)}`;
     return {
       heading: `WEIGHT ${edge.label} (${fromNode.label} → ${toNode.label})`,
       body: [
@@ -1190,6 +1244,21 @@ export function formatBackpropInspectPopup(
     };
   }
 
+  if (inspectId === 'scope:f1') {
+    const h1 = payload.nodes.h1;
+    const actLabel = payload.activation === 'tanh' ? 'tanh' : 'ReLU';
+    return {
+      heading: `ACTIVATION SCOPE · ${actLabel}(z₁) & TANGENT`,
+      body: [
+        `Input z₁ = ${fmt(h1.preAct)} → ${actLabel}(z₁) = ${fmt(h1.value)}`,
+        `Tangent tilt (${actLabel}′) = ${h1.localSlope.toFixed(3)}`,
+        `Upstream blame ∂L/∂h₁ = ${fmt(h1.upstreamGrad)}`,
+        `Passed to weights: ${fmt(h1.upstreamGrad)} × ${h1.localSlope.toFixed(3)} = ${fmt(h1.downstreamGrad)}`,
+      ].join('\n'),
+      sceneKey: 'scope:f1',
+    };
+  }
+
   if (inspectId.startsWith('deep:L')) {
     const idx = Number(inspectId.slice(6)) - 1;
     const layer = payload.deepLayers[idx];
@@ -1208,6 +1277,7 @@ export function formatBackpropInspectPopup(
       heading: `DEEP LAYER ${layer.label} · ${payload.deepActivation.toUpperCase()}`,
       body: [
         `Forward norm ‖a${layer.index}‖: ${layer.actNorm.toFixed(3)}`,
+        `Pre-Norm: ${payload.layerNorm ? 'ON (unit-RMS stabilized)' : 'OFF (raw activations)'}`,
         `Mean local slope f′: ${layer.meanLocalSlope.toFixed(3)}`,
         `Upstream blame ‖∂L/∂a${layer.index}‖: ${layer.upstreamGradNorm.toFixed(4)}`,
         `Weight grad ‖∂L/∂W${layer.index}‖: ${layer.weightGradNorm.toFixed(4)}${clipLine}`,

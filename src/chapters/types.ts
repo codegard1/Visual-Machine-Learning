@@ -10,7 +10,8 @@ export type Chapter03BeatId =
   | '03-vanish'
   | '04-xor-backprop'
   | '05-deep'
-  | '06-skip';
+  | '06-skip'
+  | '07-norm';
 export type ChapterBeatId = Chapter01BeatId | Chapter02BeatId | Chapter03BeatId;
 
 export type BackpropPassMode = 'both' | 'forward' | 'backward';
@@ -130,6 +131,7 @@ export interface ChapterHandle {
   readonly deepActivation?: DeepActivation;
   readonly deepWeightScale?: number;
   readonly skipConnections?: boolean;
+  readonly layerNorm?: boolean;
   readonly clipGradients?: boolean;
   selectChapter(chapterId: ChapterId): void;
   selectBeat(beatId: ChapterBeatId): void;
@@ -152,6 +154,7 @@ export interface ChapterHandle {
   setDeepActivation?(act: DeepActivation): void;
   setDeepWeightScale?(scale: number): void;
   setSkipConnections?(enabled: boolean): void;
+  setLayerNorm?(enabled: boolean): void;
   setClipGradients?(enabled: boolean): void;
   triggerWave?(): void;
   openLab(): void;
