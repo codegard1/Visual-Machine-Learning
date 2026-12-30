@@ -2144,6 +2144,101 @@ pre {
   color: var(--text);
 }
 
+.chapter-glossary {
+  top: 64px;
+  right: 16px;
+  width: min(340px, calc(100% - 32px));
+  max-height: calc(100vh - 160px);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  z-index: 25;
+}
+
+.chapter-glossary[hidden] {
+  display: none;
+}
+
+.chapter-glossary-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-bottom: 4px;
+  border-bottom: 1px dashed var(--dim);
+}
+
+.chapter-glossary-count {
+  margin-left: auto;
+  font-size: 9.5px;
+  letter-spacing: 0.12em;
+  color: var(--line);
+  font-variant-numeric: tabular-nums;
+}
+
+.chapter-glossary-filter {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 5px 8px;
+  font: inherit;
+  font-size: 10.5px;
+  letter-spacing: 0.08em;
+  color: var(--text);
+  background: rgba(4, 12, 10, 0.9);
+  border: 1px solid var(--dim);
+  outline: none;
+}
+
+.chapter-glossary-filter:focus {
+  border-color: var(--cyan);
+}
+
+.chapter-glossary-filter::placeholder {
+  color: var(--line);
+}
+
+.chapter-glossary-list {
+  margin: 0;
+  padding-right: 4px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.chapter-glossary-item {
+  padding-bottom: 7px;
+  border-bottom: 1px dashed rgba(27, 59, 48, 0.75);
+}
+
+.chapter-glossary-item:last-child {
+  border-bottom: none;
+  padding-bottom: 0;
+}
+
+.chapter-glossary-item dt {
+  margin-bottom: 2px;
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--cyan);
+}
+
+.chapter-glossary-item dd {
+  margin: 0;
+  font-size: 11px;
+  line-height: 1.44;
+  color: var(--text);
+}
+
+.chapter-glossary-empty {
+  margin: 8px 0;
+  font-size: 11px;
+  color: var(--line);
+}
+
 .chapter-toybar {
   bottom: 16px;
   left: 50%;

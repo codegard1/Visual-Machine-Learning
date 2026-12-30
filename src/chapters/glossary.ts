@@ -159,6 +159,17 @@ export function getGlossaryEntry(id: string): GlossaryEntry | null {
   return isGlossaryId(id) ? GLOSSARY[id] : null;
 }
 
+export interface GlossaryItem extends GlossaryEntry {
+  readonly id: GlossaryId;
+}
+
+/** Returns all glossary entries sorted alphabetically by `term`. */
+export function listGlossaryEntries(): GlossaryItem[] {
+  return (Object.keys(GLOSSARY) as GlossaryId[])
+    .map((id) => ({ id, ...GLOSSARY[id] }))
+    .sort((a, b) => a.term.localeCompare(b.term, 'en', { sensitivity: 'base' }));
+}
+
 export type GlossarySegment =
   | { readonly kind: 'text'; readonly text: string }
   | { readonly kind: 'term'; readonly text: string; readonly id: string };

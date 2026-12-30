@@ -1,7 +1,13 @@
 // @vitest-environment happy-dom
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { CHAPTER_01_BEATS, CHAPTER_02_BEATS, ChapterController } from './chapterController';
-import { collectGlossaryRefs, isGlossaryId, parseGlossaryMarkup, stripGlossaryMarkup } from './glossary';
+import {
+  collectGlossaryRefs,
+  isGlossaryId,
+  listGlossaryEntries,
+  parseGlossaryMarkup,
+  stripGlossaryMarkup,
+} from './glossary';
 import type { ChapterSceneHost } from './chapterController';
 
 function stubSceneHost(): ChapterSceneHost {
@@ -97,6 +103,51 @@ describe('Monograph glossary & progressive-disclosure card (#45)', () => {
     glossaryBtns[0].click();
     expect(tip?.hidden).toBe(false);
     expect(tip?.textContent).toContain(glossaryBtns[0].dataset.tipBody ?? '');
+
+    controller.dispose();
+  });
+
+  it('opens an alphabetical Glossary pane, filters terms, and closes on Escape', () => {
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({
+      font: '',
+      textAlign: 'left',
+      textBaseline: 'middle',
+      fillStyle: '#fff',
+      clearRect: () => {},
+      fillText: () => {},
+      measureText: (t: string) => ({ width: t.length * 14 }),
+    } as unknown as CanvasRenderingContext2D);
+
+    const entries = listGlossaryEntries();
+    const terms = entries.map((e) => e.term);
+    const sorted = [...terms].sort((a, b) => a.localeCompare(b, 'en', { sensitivity: 'base' }));
+    expect(terms).toEqual(sorted);
+
+    const root = document.createElement('div');
+    document.body.appendChild(root);
+    const controller = new ChapterController({
+      root,
+      initialPaused: true,
+      createSceneController: stubSceneHost,
+    });
+
+    const pane = root.querySelector<HTMLElement>('.chapter-glossary')!;
+    const toggleBtn = root.querySelector<HTMLButtonElement>('[data-chapter-action="glossary"]')!;
+    const filter = root.querySelector<HTMLInputElement>('[data-ch-input="glossaryFilter"]')!;
+
+    expect(pane.hidden).toBe(true);
+    toggleBtn.click();
+    expect(pane.hidden).toBe(false);
+    expect(pane.querySelectorAll('.chapter-glossary-item').length).toBe(entries.length);
+
+    filter.value = 'adam';
+    filter.dispatchEvent(new Event('input', { bubbles: true }));
+    const filteredItems = pane.querySelectorAll('.chapter-glossary-item dt');
+    expect(filteredItems.length).toBe(1);
+    expect(filteredItems[0].textContent).toBe('Adam');
+
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+    expect(pane.hidden).toBe(true);
 
     controller.dispose();
   });

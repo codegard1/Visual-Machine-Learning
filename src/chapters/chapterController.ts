@@ -30,7 +30,7 @@ import {
   type OptimizerRacerId,
 } from './types';
 import { ExplainTip } from './explainTip';
-import { getGlossaryEntry, parseGlossaryMarkup } from './glossary';
+import { getGlossaryEntry, listGlossaryEntries, parseGlossaryMarkup } from './glossary';
 
 export const CHAPTER_01_BEATS: readonly ChapterBeatSpec<Chapter01BeatId>[] = [
   {
@@ -297,6 +297,7 @@ export class ChapterController {
   private readonly beatTabsEl: HTMLElement;
   private readonly topSwitchEl: HTMLElement;
   private readonly cardEl: HTMLElement;
+  private readonly glossaryEl: HTMLElement;
   private readonly toybarEl: HTMLElement;
   private readonly keysBannerEl: HTMLElement;
 
@@ -315,6 +316,7 @@ export class ChapterController {
   private bloomEnabled = false;
   private cardCollapsed = false;
   private showKeys = false;
+  private showGlossary = false;
 
   private running = false;
   private stepAccumulatorSec = 0;
@@ -347,6 +349,10 @@ export class ChapterController {
   private readonly accOutEl: HTMLElement;
   private readonly contextControlsEl: HTMLElement;
   private readonly viewsRowEl: HTMLElement;
+  private readonly glossaryBtn: HTMLButtonElement;
+  private readonly glossaryListEl: HTMLElement;
+  private readonly glossaryFilterEl: HTMLInputElement;
+  private readonly glossaryCountEl: HTMLElement;
 
   constructor(options: ChapterControllerOptions) {
     this.root = options.root;
@@ -383,10 +389,11 @@ export class ChapterController {
       <nav class="chapter-beats" data-ch-field="beatTabs" aria-label="Chapter Beats"></nav>
     `;
 
-    // 2. Top-right mode switch to full CAD Lab + Keys legend toggle
+    // 2. Top-right mode switch to full CAD Lab + Keys legend + Glossary toggle
     this.topSwitchEl = document.createElement('div');
     this.topSwitchEl.className = 'panel chapter-mode-switch';
     this.topSwitchEl.innerHTML = /* html */ `
+      <button type="button" data-chapter-action="glossary" aria-expanded="false" title="Toggle alphabetical glossary (G)">GLOSSARY</button>
       <button type="button" data-chapter-action="bloom" title="Toggle CRT phosphor bloom (B)">BLOOM</button>
       <button type="button" data-chapter-action="keys" title="Toggle keyboard shortcuts">? KEYS</button>
       <button type="button" class="open-lab-btn" data-chapter-action="open-lab" title="Switch to the full multi-algorithm CAD Lab">
@@ -416,6 +423,27 @@ export class ChapterController {
       </div>
     `;
 
+    // 3b. Right-side alphabetical Glossary drawer (toggled on demand)
+    this.glossaryEl = document.createElement('aside');
+    this.glossaryEl.className = 'panel chapter-glossary';
+    this.glossaryEl.setAttribute('aria-label', 'Alphabetical Glossary');
+    this.glossaryEl.hidden = true;
+    this.glossaryEl.innerHTML = /* html */ `
+      <div class="chapter-glossary-header">
+        <span class="chapter-era">GLOSSARY // A–Z</span>
+        <span class="chapter-glossary-count" data-ch-field="glossaryCount"></span>
+        <button type="button" class="chapter-collapse-btn" data-chapter-action="close-glossary" title="Close glossary (Esc)">×</button>
+      </div>
+      <input
+        type="search"
+        class="chapter-glossary-filter"
+        data-ch-input="glossaryFilter"
+        placeholder="FILTER TERMS..."
+        aria-label="Filter glossary terms"
+      />
+      <dl class="chapter-glossary-list" data-ch-field="glossaryList"></dl>
+    `;
+
     // 4. Contextual bottom tactile control strip
     this.toybarEl = document.createElement('section');
     this.toybarEl.className = 'panel chapter-toybar';
@@ -439,12 +467,13 @@ export class ChapterController {
     this.keysBannerEl.className = 'panel chapter-keys-banner';
     this.keysBannerEl.hidden = true;
     this.keysBannerEl.textContent =
-      'SPACE run/halt · . step · R reset · [ / ] prev/next beat · 1-4 camera view · O auto-orbit · B bloom · drag handles or orbit 3D canvas · shift/right-drag to pan · wheel zoom';
+      'SPACE run/halt · . step · R reset · [ / ] prev/next beat · 1-4 camera view · O auto-orbit · B bloom · G glossary · drag handles or orbit 3D canvas · shift/right-drag to pan · wheel zoom';
 
     this.hudEl.append(
       this.topNavEl,
       this.topSwitchEl,
       this.cardEl,
+      this.glossaryEl,
       this.toybarEl,
       this.keysBannerEl,
     );
@@ -475,6 +504,11 @@ export class ChapterController {
     this.accOutEl = this.query(this.toybarEl, '[data-ch-field="accOut"]');
     this.contextControlsEl = this.query(this.toybarEl, '[data-ch-field="contextControls"]');
     this.viewsRowEl = this.query(this.toybarEl, '[data-ch-field="viewsRow"]');
+    this.glossaryBtn = this.query(this.topSwitchEl, '[data-chapter-action="glossary"]');
+    this.glossaryCountEl = this.query(this.glossaryEl, '[data-ch-field="glossaryCount"]');
+    this.glossaryFilterEl = this.query(this.glossaryEl, '[data-ch-input="glossaryFilter"]');
+    this.glossaryListEl = this.query(this.glossaryEl, '[data-ch-field="glossaryList"]');
+    this.renderGlossaryList();
 
     this.scene = options.createSceneController
       ? options.createSceneController(this.viewportEl)
@@ -1490,10 +1524,61 @@ export class ChapterController {
       this.showKeys = !this.showKeys;
       this.keysBannerEl.hidden = !this.showKeys;
       btn.classList.toggle('active', this.showKeys);
+    } else if (action === 'glossary') {
+      this.setGlossaryOpen(!this.showGlossary);
+    } else if (action === 'close-glossary') {
+      this.setGlossaryOpen(false);
     } else if (action === 'open-lab') {
       this.onOpenLabCallback?.();
     }
   };
+
+  private setGlossaryOpen(open: boolean): void {
+    this.showGlossary = open;
+    this.glossaryEl.hidden = !open;
+    this.glossaryBtn.classList.toggle('active', open);
+    this.glossaryBtn.setAttribute('aria-expanded', String(open));
+    if (open) {
+      this.renderGlossaryList(this.glossaryFilterEl.value);
+    }
+  }
+
+  private renderGlossaryList(filter = ''): void {
+    const query = filter.trim().toLowerCase();
+    const all = listGlossaryEntries();
+    const matched = query
+      ? all.filter(
+          (entry) =>
+            entry.term.toLowerCase().includes(query) ||
+            entry.definition.toLowerCase().includes(query),
+        )
+      : all;
+
+    this.glossaryCountEl.textContent = query
+      ? `${matched.length}/${all.length}`
+      : `${all.length} TERMS`;
+
+    if (matched.length === 0) {
+      const empty = document.createElement('p');
+      empty.className = 'chapter-glossary-empty';
+      empty.textContent = 'No matching terms.';
+      this.glossaryListEl.replaceChildren(empty);
+      return;
+    }
+
+    this.glossaryListEl.replaceChildren(
+      ...matched.map((entry) => {
+        const item = document.createElement('div');
+        item.className = 'chapter-glossary-item';
+        const dt = document.createElement('dt');
+        dt.textContent = entry.term;
+        const dd = document.createElement('dd');
+        dd.textContent = entry.definition;
+        item.append(dt, dd);
+        return item;
+      }),
+    );
+  }
 
   private stepBeatNavigation(delta: -1 | 1): void {
     const beats = beatsForChapter(this.activeChapterId);
@@ -1525,10 +1610,16 @@ export class ChapterController {
         if (out) out.textContent = lr.toFixed(2);
         this.publishSnapshot();
       }
+    } else if (input.dataset.chInput === 'glossaryFilter') {
+      this.renderGlossaryList(input.value);
     }
   };
 
   private readonly onKeyDown = (e: KeyboardEvent): void => {
+    if (e.key === 'Escape' && this.showGlossary) {
+      this.setGlossaryOpen(false);
+      return;
+    }
     if (
       e.target instanceof HTMLInputElement ||
       e.target instanceof HTMLSelectElement ||
@@ -1570,6 +1661,8 @@ export class ChapterController {
         '[data-chapter-action="bloom"]',
       );
       bloomBtn?.classList.toggle('active', this.bloomEnabled);
+    } else if (key === 'g') {
+      this.setGlossaryOpen(!this.showGlossary);
     }
   };
 
