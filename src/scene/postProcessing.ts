@@ -62,7 +62,7 @@ export class CadPostProcessor {
 
     this.composer = new EffectComposer(renderer);
     this.renderPass = new RenderPass(scene, camera);
-    this.bloomPass = new UnrealBloomPass(new THREE.Vector2(safeW, safeH), 0.55, 0.35, 0.22);
+    this.bloomPass = new UnrealBloomPass(new THREE.Vector2(safeW, safeH), 0.4125, 0.35, 0.22);
     this.crtPass = new ShaderPass(CRTScanlineShader);
     this.outputPass = new OutputPass();
 

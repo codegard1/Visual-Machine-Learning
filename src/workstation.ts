@@ -105,6 +105,8 @@ export interface WorkstationOptions {
   /** Stage components to mount at boot, keyed by hyperparameter (from a shared link). */
   readonly initialStage?: Readonly<Record<string, string>>;
   readonly seed?: number;
+  /** Optional callback to return from the open CAD Lab to guided Monograph Mode. */
+  readonly onOpenMonograph?: () => void;
 }
 
 export interface WorkstationHandle {
@@ -118,6 +120,7 @@ export interface WorkstationHandle {
   setOption<K extends keyof ViewOptions>(key: K, value: ViewOptions[K]): void;
   setCompareMode(enabled: boolean): void;
   setBaselineLinked(enabled: boolean): void;
+  openMonograph?(): void;
   getStats(): RendererStats;
   getLossHistoryLength(): number;
   getPersistenceSummary(): ReturnType<PersistenceController['getStateSummary']>;
@@ -165,6 +168,7 @@ export class WorkstationController {
   private readonly registry: AlgorithmRegistry;
   private readonly scene: SceneController;
   private readonly baseSeed: number;
+  private readonly onOpenMonograph: (() => void) | null;
   private readonly viewOptions: ViewOptions = { ...DEFAULT_VIEW_OPTIONS };
   private activeView: ViewPreset;
 
@@ -268,6 +272,7 @@ export class WorkstationController {
     this.root = options.root;
     this.registry = new AlgorithmRegistry();
     this.baseSeed = options.seed ?? 1337;
+    this.onOpenMonograph = options.onOpenMonograph ?? null;
     this.activeView =
       options.initialView && VIEWS.includes(options.initialView) ? options.initialView : 'iso';
 
@@ -284,7 +289,14 @@ export class WorkstationController {
     this.titlePanelEl = document.createElement('section');
     this.titlePanelEl.className = 'panel title-block';
     this.titlePanelEl.innerHTML = /* html */ `
-      <div class="title">VML<span class="sep">//</span>CAD-1</div>
+      <div class="title-block-top">
+        <div class="title">VML<span class="sep">//</span>CAD-1</div>
+        ${
+          this.onOpenMonograph
+            ? '<button type="button" class="open-monograph-btn" data-action="open-monograph" title="Return to guided Monograph Mode">◂ MONOGRAPH</button>'
+            : ''
+        }
+      </div>
       <div class="subtitle" data-field="subtitle">CHAR-MLP · PIPELINE</div>
       <div class="meta">
         <span>DWG VML-001</span>
@@ -522,6 +534,7 @@ export class WorkstationController {
     });
     this.scene.setOnInspectTargetSelect((target) => this.setInspectionTarget(target));
 
+    this.titlePanelEl.addEventListener('click', this.onControlsClick);
     this.viewportBarEl.addEventListener('click', this.onControlsClick);
     this.viewportBarEl.addEventListener('input', this.onControlsInput);
     this.controlsEl.addEventListener('click', this.onControlsClick);
@@ -692,6 +705,7 @@ export class WorkstationController {
       cancelAnimationFrame(this.rafId);
       this.rafId = null;
     }
+    this.titlePanelEl.removeEventListener('click', this.onControlsClick);
     this.viewportBarEl.removeEventListener('click', this.onControlsClick);
     this.viewportBarEl.removeEventListener('input', this.onControlsInput);
     this.controlsEl.removeEventListener('click', this.onControlsClick);
@@ -736,6 +750,7 @@ export class WorkstationController {
       setOption: (key, value) => this.setOption(key, value),
       setCompareMode: (enabled) => this.setCompareMode(enabled),
       setBaselineLinked: (enabled) => this.setBaselineLinked(enabled),
+      openMonograph: () => this.onOpenMonograph?.(),
       getStats: () => this.getSceneStats(),
       getLossHistoryLength: () => this.getLossHistoryLength(),
       getPersistenceSummary: () => this.getPersistenceSummary(),
@@ -2118,6 +2133,8 @@ export class WorkstationController {
     else if (action === 'keys') {
       this.showKeys = !this.showKeys;
       this.syncControlButtons();
+    } else if (action === 'open-monograph') {
+      this.onOpenMonograph?.();
     }
     else if (
       inspect === 'embedding' ||

@@ -1,0 +1,217 @@
+/**
+ * Shared Monograph glossary (#45).
+ *
+ * Beat narrative strings reference entries with lightweight markup:
+ *   - `[[perceptron]]`              → shows the entry's `term`, links to `perceptron`
+ *   - `[[straight cut|decision-boundary]]` → shows "straight cut", links to `decision-boundary`
+ *
+ * Keep each definition to one or two plain-English sentences. Define a term once here
+ * and reuse it from any chapter.
+ */
+
+export interface GlossaryEntry {
+  /** Display name shown as the tooltip heading (and default link text). */
+  readonly term: string;
+  /** One- or two-sentence plain-English definition. */
+  readonly definition: string;
+}
+
+export const GLOSSARY = {
+  perceptron: {
+    term: 'perceptron',
+    definition:
+      'The simplest artificial neuron: it multiplies each input by a weight, adds them up with a bias, and outputs 1 if the total is above zero, otherwise 0.',
+  },
+  'decision-boundary': {
+    term: 'decision boundary',
+    definition:
+      'The line where the model switches its answer from 0 to 1. Points on one side get one answer, points on the other side get the other.',
+  },
+  'linearly-separable': {
+    term: 'linearly separable',
+    definition:
+      'A dataset is linearly separable if one straight line (a flat plane in 3D) can put every 0 on one side and every 1 on the other.',
+  },
+  xor: {
+    term: 'XOR (exclusive-or)',
+    definition:
+      'A logic gate that outputs 1 when its two inputs differ, and 0 when they match. Written x₁ ⊕ x₂.',
+  },
+  'single-layer': {
+    term: 'single-layer',
+    definition:
+      'A network whose inputs connect straight to the output, with no hidden neurons in between. It can only ever draw one straight decision boundary.',
+  },
+  weights: {
+    term: 'weights',
+    definition:
+      'Numbers that scale each input. Together they set which direction the decision boundary faces.',
+  },
+  bias: {
+    term: 'bias',
+    definition:
+      'A number added after the weighted sum. It slides the decision boundary without rotating it.',
+  },
+  'hidden-layer': {
+    term: 'hidden layer',
+    definition:
+      'Neurons between the input and output. Each hidden neuron transforms the input coordinates into a new feature, letting the network warp space before the final cut.',
+  },
+  backpropagation: {
+    term: 'backpropagation',
+    definition:
+      'The algorithm that nudges every weight in the network — even hidden layers — by tracing how much each weight contributed to the final error.',
+  },
+  tanh: {
+    term: 'tanh',
+    definition:
+      'A smooth S-shaped curve that squashes any number into the range −1 to +1, giving each hidden unit a smooth bend.',
+  },
+  relu: {
+    term: 'ReLU',
+    definition:
+      'Rectified Linear Unit: outputs 0 for negative inputs and passes positive inputs unchanged, creating a sharp origami crease.',
+  },
+  'hinge-line': {
+    term: 'hinge line',
+    definition:
+      'The straight boundary on the 2D floor where a ReLU neuron switches from flat (0) to sloping upward — like the fold line of a sheet of paper.',
+  },
+  'universal-approximation': {
+    term: 'universal approximation',
+    definition:
+      'The principle that a neural network with enough hidden units can approximate any smooth shape or decision boundary.',
+  },
+  loss: {
+    term: 'loss',
+    definition:
+      'A single score measuring how wrong the model’s predictions are. Training tries to move the weights to the lowest point on the loss surface.',
+  },
+  gradient: {
+    term: 'gradient (∇L)',
+    definition:
+      'A vector pointing in the direction where the loss rises fastest. Moving in the opposite direction (−∇L) steps downhill.',
+  },
+  'learning-rate': {
+    term: 'learning rate (η)',
+    definition:
+      'The step-size multiplier used when updating weights. Too small crawls; too large overshoots the valley and can explode.',
+  },
+  mse: {
+    term: 'mean squared error (MSE)',
+    definition:
+      'A smooth loss that averages the squared distance between each prediction and its target, giving calculus a continuous slope everywhere.',
+  },
+  'step-function': {
+    term: 'step function',
+    definition:
+      'A hard 0-or-1 threshold. Because its output stays flat almost everywhere and jumps at cliffs, its slope is zero and gradient descent cannot tell which way to move.',
+  },
+  paraboloid: {
+    term: 'paraboloid',
+    definition:
+      'A smooth bowl-shaped 3D surface with a single lowest point at the bottom.',
+  },
+  contour: {
+    term: 'contour line',
+    definition:
+      'A loop connecting weight pairs that have the exact same loss — like elevation rings on a topographic map.',
+  },
+  'condition-number': {
+    term: 'condition number (κ)',
+    definition:
+      'The ratio of steepest to shallowest curvature (λ_max / λ_min). When κ is large, the loss bowl stretches into a narrow canyon.',
+  },
+  sgd: {
+    term: 'SGD',
+    definition:
+      'Stochastic Gradient Descent: updates weights purely by taking a step of size η in the −∇L direction.',
+  },
+  momentum: {
+    term: 'Momentum',
+    definition:
+      'Adds velocity to gradient descent so opposing wall bounces cancel out while steady downhill progress builds speed.',
+  },
+  rmsprop: {
+    term: 'RMSProp',
+    definition:
+      'Scales each weight’s step by its recent gradient size, shrinking wild oscillations on steep walls and boosting tiny slopes.',
+  },
+  adam: {
+    term: 'Adam',
+    definition:
+      'Combines Momentum (running average of gradients) with RMSProp (per-axis step scaling) for fast, stable progress across ravines and saddles.',
+  },
+  saddle: {
+    term: 'saddle point',
+    definition:
+      'A flat ridge where the slope is nearly zero even though the surface drops away in another direction — like the middle of a horse saddle.',
+  },
+} as const satisfies Record<string, GlossaryEntry>;
+
+export type GlossaryId = keyof typeof GLOSSARY;
+
+export function isGlossaryId(id: string): id is GlossaryId {
+  return Object.prototype.hasOwnProperty.call(GLOSSARY, id);
+}
+
+export function getGlossaryEntry(id: string): GlossaryEntry | null {
+  return isGlossaryId(id) ? GLOSSARY[id] : null;
+}
+
+export interface GlossaryItem extends GlossaryEntry {
+  readonly id: GlossaryId;
+}
+
+/** Returns all glossary entries sorted alphabetically by `term`. */
+export function listGlossaryEntries(): GlossaryItem[] {
+  return (Object.keys(GLOSSARY) as GlossaryId[])
+    .map((id) => ({ id, ...GLOSSARY[id] }))
+    .sort((a, b) => a.term.localeCompare(b.term, 'en', { sensitivity: 'base' }));
+}
+
+export type GlossarySegment =
+  | { readonly kind: 'text'; readonly text: string }
+  | { readonly kind: 'term'; readonly text: string; readonly id: string };
+
+const MARKUP_RE = /\[\[([^\]|]+?)(?:\|([^\]]+?))?\]\]/g;
+
+/** Splits narrative text into plain text and glossary-term segments. */
+export function parseGlossaryMarkup(source: string): GlossarySegment[] {
+  const segments: GlossarySegment[] = [];
+  let cursor = 0;
+  for (const match of source.matchAll(MARKUP_RE)) {
+    const start = match.index ?? 0;
+    if (start > cursor) {
+      segments.push({ kind: 'text', text: source.slice(cursor, start) });
+    }
+    const first = match[1].trim();
+    const second = match[2]?.trim();
+    const id = second ?? first;
+    const text = second ? first : getGlossaryEntry(id)?.term ?? first;
+    segments.push({ kind: 'term', text, id });
+    cursor = start + match[0].length;
+  }
+  if (cursor < source.length) {
+    segments.push({ kind: 'text', text: source.slice(cursor) });
+  }
+  return segments;
+}
+
+/** Returns the plain reading text with all glossary markup resolved. */
+export function stripGlossaryMarkup(source: string): string {
+  return parseGlossaryMarkup(source)
+    .map((s) => s.text)
+    .join('');
+}
+
+/** Lists every glossary id referenced by the given strings (duplicates removed). */
+export function collectGlossaryRefs(sources: readonly string[]): string[] {
+  const ids = new Set<string>();
+  for (const src of sources) {
+    for (const seg of parseGlossaryMarkup(src)) {
+      if (seg.kind === 'term') ids.add(seg.id);
+    }
+  }
+  return [...ids];
+}
