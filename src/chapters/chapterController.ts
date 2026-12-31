@@ -657,6 +657,8 @@ const LANDSCAPE_STEP_INTERVAL_SEC = 0.11;
 const BACKPROP_STEP_INTERVAL_SEC = 0.09;
 const FOLD_REVEAL_RATE_PER_SEC = 0.95;
 const ALL_RACERS: readonly OptimizerRacerId[] = ['sgd', 'momentum', 'rmsprop', 'adam'];
+/** Must match the narrow-screen breakpoint of the chapter HUD in `style.css`. */
+const NARROW_SCREEN_QUERY = '(max-width: 820px)';
 
 /** Minimal scene host seam so `ChapterController` can be tested deterministically in headless DOM suites. */
 export interface ChapterSceneHost {
@@ -744,7 +746,7 @@ export class ChapterController {
   private readonly proseEl: HTMLElement;
   private readonly liveHintEl: HTMLElement;
   private readonly promptEl: HTMLElement;
-  private readonly navResizeObserver: ResizeObserver | null = null;
+  private readonly clearanceObserver: ResizeObserver | null = null;
   private readonly explainTip: ExplainTip;
   private readonly beatProgressEl: HTMLElement;
   private readonly prevBeatBtn: HTMLButtonElement;
@@ -796,7 +798,7 @@ export class ChapterController {
         <div class="chapter-switcher" data-ch-field="chapterTabs" role="tablist" aria-label="Chapters">
           ${MONOGRAPH_CHAPTERS.map(
             (ch) =>
-              `<button type="button" data-chapter-tab="${ch.id}" title="${ch.dwg} — ${ch.fullTitle}">${ch.shortTitle}</button>`,
+              `<button type="button" data-chapter-tab="${ch.id}" title="${ch.dwg} — ${ch.fullTitle}">${ch.id}<span class="chapter-tab-name"> · ${ch.shortTitle}</span></button>`,
           ).join('')}
         </div>
       </div>
@@ -821,21 +823,21 @@ export class ChapterController {
     this.cardEl.innerHTML = /* html */ `
       <div class="chapter-card-header">
         <span class="chapter-era" data-ch-field="era"></span>
-        <button type="button" class="chapter-collapse-btn" data-chapter-action="toggle-card" title="Collapse or expand reading card">−</button>
+        <button type="button" class="chapter-collapse-btn" data-chapter-action="toggle-card" aria-expanded="true" title="Collapse or expand the detail text">−</button>
       </div>
       <h1 class="chapter-title" data-ch-field="title"></h1>
+      <p class="chapter-lede" data-ch-field="lede" hidden></p>
       <div class="chapter-card-body" data-ch-field="cardBody">
-        <p class="chapter-lede" data-ch-field="lede" hidden></p>
         <code class="chapter-equation" data-ch-field="equation"></code>
         <div class="chapter-prose" data-ch-field="prose"></div>
         <button type="button" class="chapter-digression-btn" data-chapter-action="digression" aria-expanded="false" hidden></button>
-        <div class="chapter-live-hint" data-ch-field="liveHint" hidden></div>
         <div class="chapter-prompt" data-ch-field="prompt"></div>
-        <div class="chapter-card-footer">
-          <button type="button" data-chapter-action="prev-beat">◂ PREV</button>
-          <span class="chapter-progress" data-ch-field="beatProgress"></span>
-          <button type="button" class="next-beat-btn" data-chapter-action="next-beat">NEXT ▸</button>
-        </div>
+      </div>
+      <div class="chapter-live-hint" data-ch-field="liveHint" hidden></div>
+      <div class="chapter-card-footer">
+        <button type="button" data-chapter-action="prev-beat">◂ PREV</button>
+        <span class="chapter-progress" data-ch-field="beatProgress"></span>
+        <button type="button" class="next-beat-btn" data-chapter-action="next-beat">NEXT ▸</button>
       </div>
     `;
 
@@ -895,7 +897,7 @@ export class ChapterController {
     `;
 
     this.keysBannerEl = document.createElement('div');
-    this.keysBannerEl.className = 'panel chapter-keys-banner';
+    this.keysBannerEl.className = 'chapter-keys-banner';
     this.keysBannerEl.hidden = true;
     this.keysBannerEl.textContent =
       'SPACE run/halt · . step · R reset · [ / ] prev/next beat · 1-4 camera view · O auto-orbit · B bloom · G glossary · drag handles or orbit 3D canvas · shift/right-drag to pan · wheel zoom';
@@ -907,8 +909,8 @@ export class ChapterController {
       this.glossaryEl,
       this.digressionEl,
       this.toybarEl,
-      this.keysBannerEl,
     );
+    this.toybarEl.prepend(this.keysBannerEl);
     this.root.replaceChildren(this.viewportEl, this.hudEl);
 
     this.chapterTabsEl = this.query(this.topNavEl, '[data-ch-field="chapterTabs"]');
@@ -922,10 +924,11 @@ export class ChapterController {
     this.promptEl = this.query(this.cardEl, '[data-ch-field="prompt"]');
 
     if (typeof ResizeObserver !== 'undefined') {
-      this.navResizeObserver = new ResizeObserver(() => this.syncTopNavClearance());
-      this.navResizeObserver.observe(this.topNavEl);
+      this.clearanceObserver = new ResizeObserver(() => this.syncHudClearance());
+      this.clearanceObserver.observe(this.topNavEl);
+      this.clearanceObserver.observe(this.toybarEl);
     }
-    this.syncTopNavClearance();
+    this.syncHudClearance();
     this.beatProgressEl = this.query(this.cardEl, '[data-ch-field="beatProgress"]');
     this.prevBeatBtn = this.query(this.cardEl, '[data-chapter-action="prev-beat"]');
     this.nextBeatBtn = this.query(this.cardEl, '[data-chapter-action="next-beat"]');
@@ -937,6 +940,12 @@ export class ChapterController {
         this.backpropView?.setEmphasis(sceneKey);
       },
     });
+
+    // On narrow screens the full card would hide the stage, so start with the detail folded.
+    if (typeof window.matchMedia === 'function' && window.matchMedia(NARROW_SCREEN_QUERY).matches) {
+      this.setCardCollapsed(true);
+    }
+    this.cardBodyEl.addEventListener('scroll', this.onCardScroll, { passive: true });
 
     this.playBtn = this.query(this.toybarEl, '[data-chapter-action="play"]');
     this.stepOutEl = this.query(this.toybarEl, '[data-ch-field="stepOut"]');
@@ -1425,8 +1434,9 @@ export class ChapterController {
     }
     this.hudEl.removeEventListener('click', this.onHudClick);
     this.hudEl.removeEventListener('input', this.onHudInput);
+    this.cardBodyEl.removeEventListener('scroll', this.onCardScroll);
     window.removeEventListener('keydown', this.onKeyDown);
-    this.navResizeObserver?.disconnect();
+    this.clearanceObserver?.disconnect();
     this.explainTip.dispose();
     this.scene.dispose();
     this.foldView = null;
@@ -1958,10 +1968,15 @@ export class ChapterController {
     }
   }
 
-  private syncTopNavClearance(): void {
-    const h = this.topNavEl.offsetHeight;
-    if (h > 0) {
-      this.hudEl.style.setProperty('--chapter-card-top', `${Math.round(14 + h + 10)}px`);
+  /** Publishes the measured nav and dock heights so the card, drawers and banners can clear them. */
+  private syncHudClearance(): void {
+    const navH = this.topNavEl.offsetHeight;
+    if (navH > 0) {
+      this.hudEl.style.setProperty('--chapter-card-top', `${Math.round(14 + navH + 10)}px`);
+    }
+    const dockH = this.toybarEl.offsetHeight;
+    if (dockH > 0) {
+      this.hudEl.style.setProperty('--chapter-dock-h', `${Math.round(dockH)}px`);
     }
   }
 
@@ -2031,6 +2046,7 @@ export class ChapterController {
       }),
     );
     this.promptEl.textContent = b.prompt;
+    this.cardBodyEl.scrollTop = 0;
     this.beatProgressEl.textContent = `CH.${this.activeChapterId} · ${idx + 1}/${beats.length}`;
 
     const hasPrevChapter =
@@ -2683,9 +2699,7 @@ export class ChapterController {
     } else if (action === 'next-beat') {
       this.stepBeatNavigation(1);
     } else if (action === 'toggle-card') {
-      this.cardCollapsed = !this.cardCollapsed;
-      this.cardBodyEl.hidden = this.cardCollapsed;
-      this.collapseCardBtn.textContent = this.cardCollapsed ? '+' : '−';
+      this.setCardCollapsed(!this.cardCollapsed);
     } else if (action === 'orbit') {
       this.orbitEnabled = !this.orbitEnabled;
       this.scene.setOption('orbit', this.orbitEnabled);
@@ -2716,6 +2730,16 @@ export class ChapterController {
       this.onOpenLabCallback?.();
     }
   };
+
+  /** Collapsed keeps the title, lede, live hint and PREV/NEXT; only the detail text folds away. */
+  private setCardCollapsed(collapsed: boolean): void {
+    this.cardCollapsed = collapsed;
+    this.cardBodyEl.hidden = collapsed;
+    this.cardEl.classList.toggle('is-collapsed', collapsed);
+    this.collapseCardBtn.textContent = collapsed ? '+' : '−';
+    this.collapseCardBtn.setAttribute('aria-expanded', String(!collapsed));
+    if (collapsed) this.explainTip.hide();
+  }
 
   private setGlossaryOpen(open: boolean): void {
     this.showGlossary = open;
@@ -2816,6 +2840,11 @@ export class ChapterController {
       this.selectChapter('02', CHAPTER_02_BEATS[CHAPTER_02_BEATS.length - 1].id);
     }
   }
+
+  /** A tip is anchored to where its term was when opened; scrolling the card would strand it. */
+  private readonly onCardScroll = (): void => {
+    if (this.explainTip.virtualId === null) this.explainTip.hide();
+  };
 
   private readonly onHudInput = (e: Event): void => {
     const input = e.target;

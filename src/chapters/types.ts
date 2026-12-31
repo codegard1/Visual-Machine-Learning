@@ -41,6 +41,7 @@ export type OptimizerRacerId = 'sgd' | 'momentum' | 'rmsprop' | 'adam';
 export interface ChapterMeta {
   readonly id: ChapterId;
   readonly dwg: string;
+  /** Tab label, shown after the chapter number (`01 · PERCEPTRON & XOR`). */
   readonly shortTitle: string;
   readonly fullTitle: string;
 }
@@ -49,19 +50,19 @@ export const MONOGRAPH_CHAPTERS: readonly ChapterMeta[] = [
   {
     id: '01',
     dwg: 'DWG-001',
-    shortTitle: '01 · PERCEPTRON & XOR',
+    shortTitle: 'PERCEPTRON & XOR',
     fullTitle: 'THE PERCEPTRON & THE XOR WALL',
   },
   {
     id: '02',
     dwg: 'DWG-002',
-    shortTitle: '02 · LOSS & GRADIENTS',
+    shortTitle: 'LOSS & GRADIENTS',
     fullTitle: 'LOSS LANDSCAPES & GRADIENT DESCENT',
   },
   {
     id: '03',
     dwg: 'DWG-003',
-    shortTitle: '03 · BACKPROP',
+    shortTitle: 'BACKPROP',
     fullTitle: 'BACKPROPAGATION & THE CHAIN RULE',
   },
 ];

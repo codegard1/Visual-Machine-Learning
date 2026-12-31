@@ -39,6 +39,109 @@ function createStubSceneHost(): {
   return { host, views, disposed: () => isDisposed };
 }
 
+function stubCanvas2d(): void {
+  vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({
+    font: '',
+    textAlign: 'left',
+    textBaseline: 'middle',
+    fillStyle: '#fff',
+    clearRect: () => {},
+    fillText: () => {},
+    measureText: (t: string) => ({ width: t.length * 14 }),
+  } as unknown as CanvasRenderingContext2D);
+}
+
+describe('ChapterController reading card layout', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    document.body.replaceChildren();
+  });
+
+  it('keeps the lede, live hint and PREV/NEXT outside the folding detail body', () => {
+    stubCanvas2d();
+    const root = document.createElement('div');
+    document.body.appendChild(root);
+    const controller = new ChapterController({
+      root,
+      initialPaused: true,
+      createSceneController: () => createStubSceneHost().host,
+    });
+
+    const card = root.querySelector<HTMLElement>('.chapter-card')!;
+    const body = root.querySelector<HTMLElement>('[data-ch-field="cardBody"]')!;
+    const toggle = root.querySelector<HTMLButtonElement>('[data-chapter-action="toggle-card"]')!;
+    expect(body.hidden).toBe(false);
+    expect(toggle.getAttribute('aria-expanded')).toBe('true');
+
+    // Detail text folds; the parts needed to follow and advance the chapter do not.
+    for (const selector of ['[data-ch-field="equation"]', '[data-ch-field="prose"]', '[data-ch-field="prompt"]']) {
+      expect(body.querySelector(selector), selector).not.toBeNull();
+    }
+    for (const selector of [
+      '[data-ch-field="lede"]',
+      '[data-ch-field="liveHint"]',
+      '[data-chapter-action="prev-beat"]',
+      '[data-chapter-action="next-beat"]',
+    ]) {
+      expect(card.querySelector(selector), selector).not.toBeNull();
+      expect(body.querySelector(selector), selector).toBeNull();
+    }
+
+    toggle.click();
+    expect(body.hidden).toBe(true);
+    expect(card.classList.contains('is-collapsed')).toBe(true);
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+
+    // NEXT still works while the detail is folded.
+    root.querySelector<HTMLButtonElement>('[data-chapter-action="next-beat"]')!.click();
+    expect(controller.createHandle().activeBeatId).toBe('02-xor');
+    expect(body.hidden).toBe(true);
+
+    controller.dispose();
+  });
+
+  it('starts with the detail folded on narrow screens so the stage stays visible', () => {
+    stubCanvas2d();
+    const queries: string[] = [];
+    vi.spyOn(window, 'matchMedia').mockImplementation((query: string) => {
+      queries.push(query);
+      return { matches: true, media: query } as MediaQueryList;
+    });
+    const root = document.createElement('div');
+    document.body.appendChild(root);
+    const controller = new ChapterController({
+      root,
+      initialPaused: true,
+      createSceneController: () => createStubSceneHost().host,
+    });
+
+    expect(queries).toEqual(['(max-width: 820px)']);
+    expect(root.querySelector<HTMLElement>('[data-ch-field="cardBody"]')!.hidden).toBe(true);
+    expect(root.querySelector<HTMLElement>('[data-ch-field="lede"]')!.hidden).toBe(false);
+
+    controller.dispose();
+  });
+
+  it('puts the keyboard legend inside the dock so nothing has to be positioned around it', () => {
+    stubCanvas2d();
+    const root = document.createElement('div');
+    document.body.appendChild(root);
+    const controller = new ChapterController({
+      root,
+      initialPaused: true,
+      createSceneController: () => createStubSceneHost().host,
+    });
+
+    const legend = root.querySelector<HTMLElement>('.chapter-keys-banner')!;
+    expect(legend.closest('.chapter-toybar')).not.toBeNull();
+    expect(legend.hidden).toBe(true);
+    root.querySelector<HTMLButtonElement>('[data-chapter-action="keys"]')!.click();
+    expect(legend.hidden).toBe(false);
+
+    controller.dispose();
+  });
+});
+
 describe('ChapterController DOM & Choreography (Chapter 01)', () => {
   afterEach(() => {
     vi.restoreAllMocks();
