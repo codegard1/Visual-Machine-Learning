@@ -1884,6 +1884,8 @@ pre {
 .chapter-beats button,
 .chapter-mode-switch button,
 .chapter-card button,
+.chapter-glossary button,
+.chapter-digression button,
 .chapter-toybar button {
   font: inherit;
   font-size: 10px;
@@ -1899,6 +1901,8 @@ pre {
 .chapter-beats button:hover:not(:disabled):not(.active),
 .chapter-mode-switch button:hover:not(:disabled):not(.active),
 .chapter-card button:hover:not(:disabled):not(.active),
+.chapter-glossary button:hover:not(:disabled):not(.active),
+.chapter-digression button:hover:not(:disabled):not(.active),
 .chapter-toybar button:hover:not(:disabled):not(.active) {
   background: rgba(57, 255, 156, 0.09);
 }
@@ -2032,6 +2036,13 @@ pre {
   font-size: 8.5px;
   letter-spacing: 0.13em;
   color: rgba(60, 230, 255, 0.65);
+.chapter-lede[hidden],
+.chapter-live-hint[hidden],
+.chapter-equation[hidden],
+.chapter-card button.chapter-digression-btn[hidden] {
+  display: none;
+}
+
 }
 
 .chapter-prose p {
@@ -2101,8 +2112,9 @@ pre {
   font-variant-numeric: tabular-nums;
 }
 
-.glossary-term,
-.eq-sym {
+/* Inline terms are buttons for keyboard access; these rules must out-rank `.chapter-card button`. */
+.chapter-card button.glossary-term,
+.chapter-card button.eq-sym {
   display: inline;
   padding: 0;
   margin: 0;
@@ -2113,28 +2125,28 @@ pre {
   cursor: help;
 }
 
-.glossary-term {
+.chapter-card button.glossary-term {
   border-bottom: 1px dotted var(--cyan);
 }
 
-.glossary-term:hover,
-.glossary-term:focus-visible,
-.glossary-term.is-tip-active {
+.chapter-card button.glossary-term:hover:not(:disabled),
+.chapter-card button.glossary-term:focus-visible,
+.chapter-card button.glossary-term.is-tip-active {
   color: var(--cyan);
   background: rgba(60, 230, 255, 0.12);
   outline: none;
 }
 
-.eq-sym {
+.chapter-card button.eq-sym {
   padding: 0 2px;
   border-bottom: 1px dotted rgba(60, 230, 255, 0.55);
   border-radius: 2px;
   white-space: nowrap;
 }
 
-.eq-sym:hover,
-.eq-sym:focus-visible,
-.eq-sym.is-tip-active {
+.chapter-card button.eq-sym:hover:not(:disabled),
+.chapter-card button.eq-sym:focus-visible,
+.chapter-card button.eq-sym.is-tip-active {
   color: var(--bg);
   background: var(--cyan);
   outline: none;
@@ -2144,7 +2156,9 @@ pre {
   position: fixed;
   z-index: 60;
   max-width: 292px;
+  letter-spacing: inherit;
   padding: 7px 9px;
+  white-space: normal;
   background: rgba(4, 12, 10, 0.96);
   border: 1px solid var(--cyan);
   box-shadow: 0 4px 18px rgba(0, 0, 0, 0.72);
@@ -2263,7 +2277,7 @@ pre {
   color: var(--line);
 }
 
-.chapter-digression-btn {
+.chapter-card button.chapter-digression-btn {
   display: block;
   width: 100%;
   margin: 6px 0 8px;
@@ -2278,8 +2292,8 @@ pre {
   cursor: pointer;
 }
 
-.chapter-digression-btn:hover,
-.chapter-digression-btn.active {
+.chapter-card button.chapter-digression-btn:hover:not(:disabled),
+.chapter-card button.chapter-digression-btn.active {
   color: var(--bg);
   background: var(--cyan);
   border-style: solid;
@@ -2310,6 +2324,8 @@ pre {
 }
 
 .chapter-digression-section h3 {
+  line-height: 1.4;
+  white-space: normal;
   margin: 0 0 2px;
   font-size: 10px;
   font-weight: 700;
