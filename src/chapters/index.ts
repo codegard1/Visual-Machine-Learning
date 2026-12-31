@@ -1,13 +1,23 @@
 export {
+  ChapterController,
+  type ChapterControllerOptions,
+  type ChapterSceneHost,
+} from './chapterController';
+export type {
+  ChapterHost,
+  ChapterModule,
+  ChapterTelemetry,
+  FocusPoint,
+  LiveHint,
+} from './chapterModule';
+export {
   beatsForChapter,
   CHAPTER_01_BEATS,
   CHAPTER_02_BEATS,
   CHAPTER_03_BEATS,
-  ChapterController,
   inferChapterFromBeat,
-  type ChapterControllerOptions,
-  type ChapterSceneHost,
-} from './chapterController';
+  isChapterId,
+} from './registry';
 export {
   PerceptronFoldEngine,
   type PerceptronFoldConfig,

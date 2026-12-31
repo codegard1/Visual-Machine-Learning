@@ -43,6 +43,8 @@ export interface ChapterMeta {
   readonly dwg: string;
   /** Tab label, shown after the chapter number (`01 · PERCEPTRON & XOR`). */
   readonly shortTitle: string;
+  /** One word for the card's NEXT button when it leads into this chapter (`CH.02: LOSS ▸`). */
+  readonly navLabel: string;
   readonly fullTitle: string;
 }
 
@@ -51,18 +53,21 @@ export const MONOGRAPH_CHAPTERS: readonly ChapterMeta[] = [
     id: '01',
     dwg: 'DWG-001',
     shortTitle: 'PERCEPTRON & XOR',
+    navLabel: 'PERCEPTRON',
     fullTitle: 'THE PERCEPTRON & THE XOR WALL',
   },
   {
     id: '02',
     dwg: 'DWG-002',
     shortTitle: 'LOSS & GRADIENTS',
+    navLabel: 'LOSS',
     fullTitle: 'LOSS LANDSCAPES & GRADIENT DESCENT',
   },
   {
     id: '03',
     dwg: 'DWG-003',
     shortTitle: 'BACKPROP',
+    navLabel: 'BACKPROP',
     fullTitle: 'BACKPROPAGATION & THE CHAIN RULE',
   },
 ];

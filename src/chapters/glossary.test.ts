@@ -1,11 +1,6 @@
 // @vitest-environment happy-dom
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import {
-  CHAPTER_01_BEATS,
-  CHAPTER_02_BEATS,
-  CHAPTER_03_BEATS,
-  ChapterController,
-} from './chapterController';
+import { ChapterController } from './chapterController';
 import { ExplainTip } from './explainTip';
 import {
   collectGlossaryRefs,
@@ -15,6 +10,7 @@ import {
   stripGlossaryMarkup,
 } from './glossary';
 import type { ChapterSceneHost } from './chapterController';
+import { CHAPTER_01_BEATS, CHAPTER_02_BEATS, CHAPTER_03_BEATS } from './registry';
 
 function stubSceneHost(): ChapterSceneHost {
   return {
