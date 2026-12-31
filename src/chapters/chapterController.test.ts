@@ -444,4 +444,118 @@ describe('ChapterController DOM & Choreography (Chapter 01)', () => {
     controller.dispose();
     expect(stub.disposed()).toBe(true);
   });
+
+  it('walks Chapter 03 -> Chapter 04 (DWG-004 Deep Learning): shapes, weight budget, LIFT and scoreboard', () => {
+    stubCanvas2d();
+    const root = document.createElement('div');
+    document.body.appendChild(root);
+    const stub = createStubSceneHost();
+    const controller = new ChapterController({
+      root,
+      initialChapterId: '03',
+      initialBeatId: '07-norm',
+      initialPaused: true,
+      createSceneController: () => stub.host,
+    });
+    const handle = controller.createHandle();
+    const button = (selector: string): HTMLButtonElement =>
+      root.querySelector<HTMLButtonElement>(`button${selector}`)!;
+    const field = (name: string): HTMLElement =>
+      root.querySelector<HTMLElement>(`[data-ch-field="${name}"]`)!;
+    const playing = (): boolean => button('[data-chapter-action="play"]').textContent === 'HALT';
+
+    // The last beat of Chapter 03 leads on to Chapter 04.
+    expect(button('[data-chapter-action="next-beat"]').textContent).toContain('CH.04');
+    button('[data-chapter-action="next-beat"]').click();
+    expect(handle.chapterId).toBe('04');
+    expect(handle.activeBeatId).toBe('01-border');
+    expect(handle.hiddenLayers).toEqual([8]);
+    expect(handle.step).toBe(0);
+    expect(playing()).toBe(false);
+    expect(field('parcelOut').textContent).toBe('PARCELS 0 / 23');
+
+    // Beat 01: a run ends at its 200-step budget, and further steps change nothing.
+    for (let i = 0; i < 205; i++) handle.stepOnce();
+    expect(handle.step).toBe(200);
+    expect(handle.accuracy).toBeGreaterThan(0.8);
+    expect(handle.errorCount).toBe(23 - handle.parcelsFound!);
+    expect(field('accOut').textContent).toBe(`${(handle.accuracy * 100).toFixed(1)}%`);
+    expect(field('liveHint').textContent).toContain('Run complete');
+    expect(button('[data-chapter-action="next-beat"]').classList.contains('is-ready')).toBe(true);
+
+    // RUN on a finished run starts it over.
+    handle.setRunning(true);
+    expect(handle.step).toBe(0);
+    handle.setRunning(false);
+
+    // Beat 02: the finished run is on the scoreboard; a width chip swaps the network and runs it.
+    button('[data-beat-tab="02-wide"]').click();
+    expect(handle.activeBeatId).toBe('02-wide');
+    expect(handle.hiddenLayers).toEqual([32]);
+    expect(field('scoreboard').textContent).toContain('1 × 8');
+    expect(button('[data-ch-shape="32"]').classList.contains('active')).toBe(true);
+    button('[data-ch-shape="240"]').click();
+    expect(handle.hiddenLayers).toEqual([240]);
+    expect(playing()).toBe(true);
+    expect(button('[data-ch-shape="240"]').classList.contains('active')).toBe(true);
+    expect(button('[data-chapter-action="next-beat"]').classList.contains('is-ready')).toBe(false);
+    handle.setRunning(false);
+
+    // Beat 03: WIDE has not been scored yet, so the beat opens on it; LIFT raises the sheet.
+    button('[data-beat-tab="03-depth"]').click();
+    expect(handle.hiddenLayers).toEqual([240]);
+    expect(playing()).toBe(false);
+    const lift = root.querySelector<HTMLInputElement>('input[data-ch-input="foldMorph"]')!;
+    lift.value = '0.6';
+    lift.dispatchEvent(new Event('input', { bubbles: true }));
+    expect(handle.foldMorph).toBeCloseTo(0.6, 5);
+    expect(field('foldOut').textContent).toBe('60%');
+    button('[data-ch-shape="16,16,16,16"]').click();
+    expect(handle.hiddenLayers).toEqual([16, 16, 16, 16]);
+    handle.setRunning(false);
+
+    // Beat 04: depth and width are picked separately and shapes over 1,500 weights are refused.
+    button('[data-beat-tab="04-build"]').click();
+    expect(handle.hiddenLayers).toEqual([16, 16, 16]);
+    expect(handle.foldMorph).toBe(0);
+    button('[data-ch-depth="6"]').click();
+    expect(handle.hiddenLayers).toEqual([16, 16, 16, 16, 16, 16]);
+    expect(playing()).toBe(false);
+    expect(button('[data-ch-width="32"]').disabled).toBe(true);
+    expect(button('[data-ch-width="240"]').disabled).toBe(true);
+    expect(button('[data-ch-width="8"]').disabled).toBe(false);
+    button('[data-ch-width="32"]').click();
+    expect(handle.hiddenLayers).toEqual([16, 16, 16, 16, 16, 16]);
+    button('[data-ch-depth="1"]').click();
+    expect(button('[data-ch-width="240"]').disabled).toBe(false);
+    button('[data-ch-width="4"]').click();
+    button('[data-ch-depth="2"]').click();
+    expect(handle.hiddenLayers).toEqual([4, 4]);
+    expect(field('scoreboard').textContent).not.toContain('2 × 4');
+    for (let i = 0; i < 200; i++) handle.stepOnce();
+    expect(field('scoreboard').textContent).toContain('2 × 4');
+    expect(field('scoreboard').textContent).toContain('1 × 8');
+    expect(field('parcelOut').textContent).toBe(`PARCELS ${handle.parcelsFound} / 23`);
+    expect(field('stepOut').textContent).toBe('200');
+
+    // The programmatic handle swaps shapes too, and starts the run.
+    handle.setHiddenLayers!([8, 8]);
+    expect(handle.hiddenLayers).toEqual([8, 8]);
+    expect(handle.step).toBe(0);
+    expect(playing()).toBe(true);
+
+    // While another chapter is open, a handle call meant for Chapter 04 is ignored.
+    button('[data-chapter-tab="01"]').click();
+    expect(handle.chapterId).toBe('01');
+    handle.setRunning(false);
+    handle.setHiddenLayers!([4]);
+    expect(handle.hiddenLayers).toEqual([8, 8]);
+    expect(playing()).toBe(false);
+    button('[data-chapter-tab="04"]').click();
+    expect(handle.chapterId).toBe('04');
+    expect(handle.hiddenLayers).toEqual([8]);
+
+    controller.dispose();
+    expect(stub.disposed()).toBe(true);
+  });
 });

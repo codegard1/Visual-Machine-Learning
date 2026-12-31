@@ -1845,7 +1845,19 @@ pre {
 
 .chapter-switcher {
   display: flex;
+  /* A safety net: however many chapters there are, a tab wraps before it is cut off. */
+  flex-wrap: wrap;
   gap: 4px;
+}
+
+/*
+ * Four full chapter names fit beside the brand only on a wide window. Below that, only the
+ * open chapter keeps its name and the others shrink to their number.
+ */
+@media (max-width: 1120px) {
+  .chapter-switcher button:not(.active) .chapter-tab-name {
+    display: none;
+  }
 }
 
 .chapter-switcher button {
@@ -2520,6 +2532,71 @@ pre {
   border-color: var(--magenta);
 }
 
+/* A readout or scoreboard entry sitting in a row of dock controls. */
+.toy-row .toy-score {
+  flex: 1 1 auto;
+  padding: 3px 7px;
+  border: 1px dashed var(--dim);
+  font-size: 10px;
+  letter-spacing: 0.06em;
+  color: var(--line);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.toy-row .toy-score.is-live {
+  color: var(--cyan);
+  border-color: var(--cyan);
+}
+
+/* Chapter 04's scoreboard: one line per finished run, in four aligned columns. */
+.toy-scoreboard {
+  align-items: flex-start;
+  flex-wrap: nowrap;
+}
+
+.toy-score-table {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  column-gap: 8px;
+  row-gap: 2px;
+  padding: 3px 7px;
+  border: 1px dashed var(--dim);
+  font-size: 10px;
+  letter-spacing: 0.06em;
+  color: var(--line);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.toy-score-row {
+  display: contents;
+}
+
+.toy-score-row.is-head > span {
+  font-size: 9px;
+  letter-spacing: 0.1em;
+  color: var(--cyan);
+}
+
+.toy-score-row.is-best > span {
+  color: var(--amber);
+}
+
+.toy-score-empty {
+  grid-column: 1 / -1;
+  opacity: 0.7;
+}
+
+/* A choice the current settings rule out, such as a shape over the weight budget. */
+.chapter-toybar button:disabled {
+  opacity: 0.32;
+  cursor: not-allowed;
+  border-style: dashed;
+}
+
 .toy-label {
   flex: 0 0 68px;
   font-size: 9.5px;
@@ -2618,10 +2695,6 @@ pre {
       'card   drawer'
       'switch switch'
       'dock   dock';
-  }
-  /* Only the open chapter keeps its name; the others shrink to their number. */
-  .chapter-switcher button:not(.active) .chapter-tab-name {
-    display: none;
   }
   .chapter-card {
     width: min(var(--chapter-card-w), 100%);

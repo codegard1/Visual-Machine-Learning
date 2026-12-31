@@ -23,6 +23,10 @@ const BEATS: readonly ChapterBeatId[] = [
   '05-deep',
   '06-skip',
   '07-norm',
+  '01-border',
+  '02-wide',
+  '03-depth',
+  '04-build',
 ];
 
 interface LayoutReport {

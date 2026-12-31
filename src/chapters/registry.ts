@@ -5,6 +5,8 @@ import { LossLandscapesChapter } from './ch02LossLandscapes/lossLandscapesChapte
 import { CHAPTER_03_BEATS } from './ch03Backprop/backpropBeats';
 import { BackpropChapter } from './ch03Backprop/backpropChapter';
 import type { BackpropEdgeId } from './ch03Backprop/backpropEngine';
+import { CHAPTER_04_BEATS } from './ch04DeepLearning/deepLearningBeats';
+import { DeepLearningChapter } from './ch04DeepLearning/deepLearningChapter';
 import type { ChapterHost, ChapterModule } from './chapterModule';
 import {
   MONOGRAPH_CHAPTERS,
@@ -21,12 +23,13 @@ import {
  * `ChapterController` needs no change.
  */
 
-export { CHAPTER_01_BEATS, CHAPTER_02_BEATS, CHAPTER_03_BEATS };
+export { CHAPTER_01_BEATS, CHAPTER_02_BEATS, CHAPTER_03_BEATS, CHAPTER_04_BEATS };
 
 const BEATS_BY_CHAPTER: Readonly<Record<ChapterId, readonly ChapterBeatSpec[]>> = {
   '01': CHAPTER_01_BEATS,
   '02': CHAPTER_02_BEATS,
   '03': CHAPTER_03_BEATS,
+  '04': CHAPTER_04_BEATS,
 };
 
 export function isChapterId(value: string | undefined): value is ChapterId {
@@ -84,7 +87,8 @@ export function createChapterModules(host: ChapterHost): ChapterModules {
   const ch01 = new PerceptronXorChapter(host);
   const ch02 = new LossLandscapesChapter(host);
   const ch03 = new BackpropChapter(host);
-  const all: readonly ChapterModule[] = [ch01, ch02, ch03];
+  const ch04 = new DeepLearningChapter(host);
+  const all: readonly ChapterModule[] = [ch01, ch02, ch03, ch04];
   const byId = (chapterId: ChapterId): ChapterModule =>
     all.find((chapter) => chapter.id === chapterId) ?? ch01;
 
@@ -155,6 +159,12 @@ export function createChapterModules(host: ChapterHost): ChapterModules {
         get clipGradients() {
           return ch03.clipGradients;
         },
+        get hiddenLayers() {
+          return ch04.hiddenLayers;
+        },
+        get parcelsFound() {
+          return ch04.parcelsFound;
+        },
         selectChapter: (chapterId) => shell.selectChapter(chapterId),
         selectBeat: (beatId) => shell.selectBeat(beatId),
         setRunning: (running) => shell.setRunning(running),
@@ -189,6 +199,7 @@ export function createChapterModules(host: ChapterHost): ChapterModules {
         setLayerNorm: (enabled) => ch03.setLayerNorm(enabled),
         setClipGradients: (enabled) => ch03.setClipGradients(enabled),
         triggerWave: () => ch03.triggerWave(),
+        setHiddenLayers: (layers) => ch04.setHiddenLayers(layers),
         openLab: () => shell.openLab(),
         getStats: () => shell.getStats(),
       };

@@ -15,6 +15,7 @@ export {
   CHAPTER_01_BEATS,
   CHAPTER_02_BEATS,
   CHAPTER_03_BEATS,
+  CHAPTER_04_BEATS,
   inferChapterFromBeat,
   isChapterId,
 } from './registry';
@@ -51,6 +52,13 @@ export {
   BackpropView,
   type BackpropViewOptions,
 } from './ch03Backprop/backpropView';
+export { BAARLE_PARCELS, type BaarleParcel } from './ch04DeepLearning/baarleMap';
+export { BorderMapView } from './ch04DeepLearning/borderMapView';
+export {
+  BorderNetEngine,
+  type BorderNetConfig,
+  type BorderNetPayload,
+} from './ch04DeepLearning/borderNetEngine';
 export {
   MONOGRAPH_CHAPTERS,
   type BackpropPassMode,
@@ -58,6 +66,7 @@ export {
   type Chapter01Dataset,
   type Chapter02BeatId,
   type Chapter03BeatId,
+  type Chapter04BeatId,
   type ChapterBeatId,
   type ChapterBeatSpec,
   type ChapterHandle,

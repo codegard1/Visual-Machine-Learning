@@ -1,6 +1,6 @@
 import type { RendererStats, ViewPreset } from '../scene';
 
-export type ChapterId = '01' | '02' | '03';
+export type ChapterId = '01' | '02' | '03' | '04';
 
 export type Chapter01BeatId = '01-linear' | '02-xor' | '03-fold' | '04-toy';
 export type Chapter02BeatId = '01-staircase' | '02-bowl' | '03-ravine' | '04-optimizers';
@@ -12,7 +12,12 @@ export type Chapter03BeatId =
   | '05-deep'
   | '06-skip'
   | '07-norm';
-export type ChapterBeatId = Chapter01BeatId | Chapter02BeatId | Chapter03BeatId;
+export type Chapter04BeatId = '01-border' | '02-wide' | '03-depth' | '04-build';
+export type ChapterBeatId =
+  | Chapter01BeatId
+  | Chapter02BeatId
+  | Chapter03BeatId
+  | Chapter04BeatId;
 
 export type BackpropPassMode = 'both' | 'forward' | 'backward';
 export type DeepActivation = 'sigmoid' | 'tanh' | 'relu';
@@ -69,6 +74,13 @@ export const MONOGRAPH_CHAPTERS: readonly ChapterMeta[] = [
     shortTitle: 'BACKPROP',
     navLabel: 'BACKPROP',
     fullTitle: 'BACKPROPAGATION & THE CHAIN RULE',
+  },
+  {
+    id: '04',
+    dwg: 'DWG-004',
+    shortTitle: 'DEEP LEARNING',
+    navLabel: 'DEPTH',
+    fullTitle: 'DEEP LEARNING & THE BAARLE BORDER',
   },
 ];
 
@@ -139,6 +151,10 @@ export interface ChapterHandle {
   readonly skipConnections?: boolean;
   readonly layerNorm?: boolean;
   readonly clipGradients?: boolean;
+  /** Chapter 04: neurons per hidden layer of the border network, input side first. */
+  readonly hiddenLayers?: readonly number[];
+  /** Chapter 04: parcels of the Baarle map the network has found so far. */
+  readonly parcelsFound?: number;
   selectChapter(chapterId: ChapterId): void;
   selectBeat(beatId: ChapterBeatId): void;
   setRunning(running: boolean): void;
@@ -163,6 +179,7 @@ export interface ChapterHandle {
   setLayerNorm?(enabled: boolean): void;
   setClipGradients?(enabled: boolean): void;
   triggerWave?(): void;
+  setHiddenLayers?(layers: readonly number[]): void;
   openLab(): void;
   getStats(): RendererStats;
 }

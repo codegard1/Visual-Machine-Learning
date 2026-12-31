@@ -1,0 +1,51 @@
+# Third-party notices
+
+## The Baarle border data (Chapter 04)
+
+`src/chapters/ch04DeepLearning/baarleMap.ts` holds 23 polygon outlines of the border between
+Baarle-Hertog (Belgium) and Baarle-Nassau (the Netherlands). They were traced for this project
+from one image in the companion repository of *The Welch Labs Illustrated Guide to AI*:
+
+- Repository: <https://github.com/stephencwelch/ai_book> (commit `8909e65`)
+- File: `data/Baarle-Nassau_-_Baarle-Hertog-en no legend.png`
+- The colour thresholds that separate the two countries, the choice of map units, and the
+  network that Chapter 04 trains (`BorderNetEngine`, after that repository's `BaarleNet`) follow
+  its notebook `4_deep_learning.ipynb`. No code was copied: the network is reimplemented in
+  TypeScript and the image itself is not included here, only outlines traced from it.
+
+That repository is published under the MIT licence:
+
+> MIT License
+>
+> Copyright (c) 2025 Stephen
+>
+> Permission is hereby granted, free of charge, to any person obtaining a copy
+> of this software and associated documentation files (the "Software"), to deal
+> in the Software without restriction, including without limitation the rights
+> to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+> copies of the Software, and to permit persons to whom the Software is
+> furnished to do so, subject to the following conditions:
+>
+> The above copyright notice and this permission notice shall be included in all
+> copies or substantial portions of the Software.
+>
+> THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+> IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+> FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+> AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+> LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+> OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+> SOFTWARE.
+
+### Open question: the map image's own licence
+
+The image in that repository appears to be the Wikimedia Commons map
+"Baarle-Nassau - Baarle-Hertog-en" by the user Tos, with the legend removed. Maps of that kind
+on Wikimedia Commons are usually published under a Creative Commons Attribution-ShareAlike
+licence, which asks for attribution and for derived works to be shared alike.
+
+This has not been verified. The ai_book repository does not state where the image came from, and
+the Commons page was not checked when the outlines were traced. Before this project is published
+or distributed, someone should confirm the image's source and licence and, if it is CC BY-SA,
+add the attribution it requires here and decide whether the traced outlines count as a derived
+work. The outlines can also be replaced with ones traced from a source whose licence is known.
