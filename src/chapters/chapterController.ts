@@ -659,6 +659,8 @@ const FOLD_REVEAL_RATE_PER_SEC = 0.95;
 const ALL_RACERS: readonly OptimizerRacerId[] = ['sgd', 'momentum', 'rmsprop', 'adam'];
 /** Must match the narrow-screen breakpoint of the chapter HUD in `style.css`. */
 const NARROW_SCREEN_QUERY = '(max-width: 820px)';
+/** Must match the phone breakpoint in `style.css`, below which a drawer replaces the card. */
+const PHONE_SCREEN_QUERY = '(max-width: 743px)';
 
 /** Minimal scene host seam so `ChapterController` can be tested deterministically in headless DOM suites. */
 export interface ChapterSceneHost {
@@ -746,13 +748,13 @@ export class ChapterController {
   private readonly proseEl: HTMLElement;
   private readonly liveHintEl: HTMLElement;
   private readonly promptEl: HTMLElement;
-  private readonly clearanceObserver: ResizeObserver | null = null;
   private readonly explainTip: ExplainTip;
   private readonly beatProgressEl: HTMLElement;
   private readonly prevBeatBtn: HTMLButtonElement;
   private readonly nextBeatBtn: HTMLButtonElement;
   private readonly collapseCardBtn: HTMLButtonElement;
   private readonly cardBodyEl: HTMLElement;
+  private readonly cardMainEl: HTMLElement;
 
   private readonly playBtn: HTMLButtonElement;
   private readonly stepOutEl: HTMLElement;
@@ -825,15 +827,17 @@ export class ChapterController {
         <span class="chapter-era" data-ch-field="era"></span>
         <button type="button" class="chapter-collapse-btn" data-chapter-action="toggle-card" aria-expanded="true" title="Collapse or expand the detail text">−</button>
       </div>
-      <h1 class="chapter-title" data-ch-field="title"></h1>
-      <p class="chapter-lede" data-ch-field="lede" hidden></p>
-      <div class="chapter-card-body" data-ch-field="cardBody">
-        <code class="chapter-equation" data-ch-field="equation"></code>
-        <div class="chapter-prose" data-ch-field="prose"></div>
-        <button type="button" class="chapter-digression-btn" data-chapter-action="digression" aria-expanded="false" hidden></button>
-        <div class="chapter-prompt" data-ch-field="prompt"></div>
+      <div class="chapter-card-main" data-ch-field="cardMain">
+        <h1 class="chapter-title" data-ch-field="title"></h1>
+        <p class="chapter-lede" data-ch-field="lede" hidden></p>
+        <div class="chapter-card-body" data-ch-field="cardBody">
+          <code class="chapter-equation" data-ch-field="equation"></code>
+          <div class="chapter-prose" data-ch-field="prose"></div>
+          <button type="button" class="chapter-digression-btn" data-chapter-action="digression" aria-expanded="false" hidden></button>
+          <div class="chapter-prompt" data-ch-field="prompt"></div>
+        </div>
+        <div class="chapter-live-hint" data-ch-field="liveHint" hidden></div>
       </div>
-      <div class="chapter-live-hint" data-ch-field="liveHint" hidden></div>
       <div class="chapter-card-footer">
         <button type="button" data-chapter-action="prev-beat">◂ PREV</button>
         <span class="chapter-progress" data-ch-field="beatProgress"></span>
@@ -923,17 +927,12 @@ export class ChapterController {
     this.liveHintEl = this.query(this.cardEl, '[data-ch-field="liveHint"]');
     this.promptEl = this.query(this.cardEl, '[data-ch-field="prompt"]');
 
-    if (typeof ResizeObserver !== 'undefined') {
-      this.clearanceObserver = new ResizeObserver(() => this.syncHudClearance());
-      this.clearanceObserver.observe(this.topNavEl);
-      this.clearanceObserver.observe(this.toybarEl);
-    }
-    this.syncHudClearance();
     this.beatProgressEl = this.query(this.cardEl, '[data-ch-field="beatProgress"]');
     this.prevBeatBtn = this.query(this.cardEl, '[data-chapter-action="prev-beat"]');
     this.nextBeatBtn = this.query(this.cardEl, '[data-chapter-action="next-beat"]');
     this.collapseCardBtn = this.query(this.cardEl, '[data-chapter-action="toggle-card"]');
     this.cardBodyEl = this.query(this.cardEl, '[data-ch-field="cardBody"]');
+    this.cardMainEl = this.query(this.cardEl, '[data-ch-field="cardMain"]');
     this.explainTip = new ExplainTip(this.hudEl, this.cardBodyEl, {
       onEmphasis: (sceneKey) => {
         this.foldView?.setEmphasis(sceneKey);
@@ -945,7 +944,7 @@ export class ChapterController {
     if (typeof window.matchMedia === 'function' && window.matchMedia(NARROW_SCREEN_QUERY).matches) {
       this.setCardCollapsed(true);
     }
-    this.cardBodyEl.addEventListener('scroll', this.onCardScroll, { passive: true });
+    this.cardEl.addEventListener('scroll', this.onCardScroll, { passive: true, capture: true });
 
     this.playBtn = this.query(this.toybarEl, '[data-chapter-action="play"]');
     this.stepOutEl = this.query(this.toybarEl, '[data-ch-field="stepOut"]');
@@ -1434,9 +1433,8 @@ export class ChapterController {
     }
     this.hudEl.removeEventListener('click', this.onHudClick);
     this.hudEl.removeEventListener('input', this.onHudInput);
-    this.cardBodyEl.removeEventListener('scroll', this.onCardScroll);
+    this.cardEl.removeEventListener('scroll', this.onCardScroll, { capture: true });
     window.removeEventListener('keydown', this.onKeyDown);
-    this.clearanceObserver?.disconnect();
     this.explainTip.dispose();
     this.scene.dispose();
     this.foldView = null;
@@ -1968,18 +1966,6 @@ export class ChapterController {
     }
   }
 
-  /** Publishes the measured nav and dock heights so the card, drawers and banners can clear them. */
-  private syncHudClearance(): void {
-    const navH = this.topNavEl.offsetHeight;
-    if (navH > 0) {
-      this.hudEl.style.setProperty('--chapter-card-top', `${Math.round(14 + navH + 10)}px`);
-    }
-    const dockH = this.toybarEl.offsetHeight;
-    if (dockH > 0) {
-      this.hudEl.style.setProperty('--chapter-dock-h', `${Math.round(dockH)}px`);
-    }
-  }
-
   private renderNarrativeCard(): void {
     const beats = beatsForChapter(this.activeChapterId);
     const b = this.activeBeat;
@@ -2047,6 +2033,7 @@ export class ChapterController {
     );
     this.promptEl.textContent = b.prompt;
     this.cardBodyEl.scrollTop = 0;
+    this.cardMainEl.scrollTop = 0;
     this.beatProgressEl.textContent = `CH.${this.activeChapterId} · ${idx + 1}/${beats.length}`;
 
     const hasPrevChapter =
@@ -2750,6 +2737,7 @@ export class ChapterController {
       this.setDigressionOpen(false);
       this.renderGlossaryList(this.glossaryFilterEl.value);
     }
+    this.syncDrawerFlag();
   }
 
   private setDigressionOpen(open: boolean): void {
@@ -2760,6 +2748,17 @@ export class ChapterController {
     if (this.showDigression) {
       this.setGlossaryOpen(false);
     }
+    this.syncDrawerFlag();
+  }
+
+  /** On a phone an open drawer takes the card's grid cell (see `.has-drawer` in style.css). */
+  private syncDrawerFlag(): void {
+    const open = this.showGlossary || this.showDigression;
+    this.hudEl.classList.toggle('has-drawer', open);
+    // The card disappears with its terms, so a tip anchored to one of them has to go too.
+    const cardHidden =
+      open && typeof window.matchMedia === 'function' && window.matchMedia(PHONE_SCREEN_QUERY).matches;
+    if (cardHidden && this.explainTip.virtualId === null) this.explainTip.hide();
   }
 
   private renderDigression(d: ChapterDigression): void {

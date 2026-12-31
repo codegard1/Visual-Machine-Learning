@@ -140,6 +140,78 @@ describe('ChapterController reading card layout', () => {
 
     controller.dispose();
   });
+
+  it('keeps every panel a direct child of the HUD grid, which is what stops them overlapping', () => {
+    stubCanvas2d();
+    const root = document.createElement('div');
+    document.body.appendChild(root);
+    const controller = new ChapterController({
+      root,
+      initialPaused: true,
+      createSceneController: () => createStubSceneHost().host,
+    });
+
+    const hud = root.querySelector<HTMLElement>('.chapter-hud')!;
+    const panels = Array.from(root.querySelectorAll<HTMLElement>('.panel'));
+    expect(panels.map((panel) => panel.className)).toEqual([
+      'panel chapter-nav',
+      'panel chapter-mode-switch',
+      'panel chapter-card',
+      'panel chapter-glossary',
+      'panel chapter-digression',
+      'panel chapter-toybar',
+    ]);
+    for (const panel of panels) {
+      expect(panel.parentElement, panel.className).toBe(hud);
+      // Placement belongs to the stylesheet grid; an inline offset would escape it.
+      expect(panel.getAttribute('style'), panel.className).toBeNull();
+    }
+    expect(hud.getAttribute('style')).toBeNull();
+
+    controller.dispose();
+  });
+
+  it('flags the HUD while a drawer is open, so a phone can show it in place of the card', () => {
+    stubCanvas2d();
+    const root = document.createElement('div');
+    document.body.appendChild(root);
+    const controller = new ChapterController({
+      root,
+      initialPaused: true,
+      createSceneController: () => createStubSceneHost().host,
+    });
+    const hud = root.querySelector<HTMLElement>('.chapter-hud')!;
+    const glossary = root.querySelector<HTMLElement>('.chapter-glossary')!;
+    const digression = root.querySelector<HTMLElement>('.chapter-digression')!;
+    const click = (action: string): void =>
+      root.querySelector<HTMLButtonElement>(`[data-chapter-action="${action}"]`)!.click();
+
+    expect(hud.classList.contains('has-drawer')).toBe(false);
+    click('glossary');
+    expect(hud.classList.contains('has-drawer')).toBe(true);
+    click('close-glossary');
+    expect(hud.classList.contains('has-drawer')).toBe(false);
+
+    // Only one drawer is ever open, so they can share a grid cell.
+    controller.createHandle().selectBeat('02-bowl');
+    click('digression');
+    expect(digression.hidden).toBe(false);
+    expect(hud.classList.contains('has-drawer')).toBe(true);
+    click('glossary');
+    expect(glossary.hidden).toBe(false);
+    expect(digression.hidden).toBe(true);
+    expect(hud.classList.contains('has-drawer')).toBe(true);
+
+    // Leaving for a beat with no digression must not leave the flag behind.
+    click('close-glossary');
+    click('digression');
+    expect(hud.classList.contains('has-drawer')).toBe(true);
+    controller.createHandle().selectBeat('01-linear');
+    expect(digression.hidden).toBe(true);
+    expect(hud.classList.contains('has-drawer')).toBe(false);
+
+    controller.dispose();
+  });
 });
 
 describe('ChapterController DOM & Choreography (Chapter 01)', () => {

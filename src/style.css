@@ -1819,14 +1819,11 @@ pre {
    ========================================================================== */
 
 .chapter-nav {
-  top: 14px;
-  left: 16px;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 10px;
   padding: 6px 10px;
-  max-width: calc(100% - 356px);
 }
 
 .chapter-brand {
@@ -1926,10 +1923,10 @@ pre {
 }
 
 .chapter-mode-switch {
-  top: 14px;
-  right: 16px;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
+  justify-content: flex-end;
   gap: 6px;
   padding: 6px 8px;
 }
@@ -1964,40 +1961,103 @@ pre {
 }
 
 /*
- * Layout contract for the chapter HUD. `--chapter-card-top` and `--chapter-dock-h` are
- * measured by ChapterController (nav and dock heights change with wrapping and per beat).
- * Wide screens: the card owns the left column and the dock sits beside it, never over it.
- * Narrow screens (<= 820px, see NARROW_SCREEN_QUERY): the panels stack, so the card and
- * the drawers stop above the dock.
+ * Layout contract for the chapter HUD: one CSS grid with one cell per panel, so panels cannot
+ * overlap by construction. Each panel is capped to its cell and scrolls inside itself when
+ * the cell is too small; nothing here is measured from script.
+ *
+ *   wide (> 820px)         tablet (<= 820px)      phone (<= 743px)
+ *   nav   nav   switch     nav     nav            nav
+ *   card  .     drawer     card    drawer         card, or the open drawer
+ *   card  dock  dock       switch  switch         switch
+ *                          dock    dock           dock
+ *
+ * A phone has no room for the card beside a drawer, so an open drawer takes the card's cell
+ * and the card is hidden until the drawer closes (`.has-drawer`, set by ChapterController).
+ * 820px is NARROW_SCREEN_QUERY in chapterController.ts; 743px is the widest screen that
+ * cannot fit the card and a drawer side by side.
  */
 .chapter-hud {
   --chapter-card-w: 332px;
+  --chapter-side-w: 340px;
   --chapter-edge: 16px;
   --chapter-gap: 12px;
+  /*
+   * Least height of the card/drawer row; the dock scrolls rather than squeeze it further.
+   * On wide screens the card also spans the dock row, so only an open drawer needs it.
+   */
+  --chapter-main-reserve: 132px;
+  --chapter-main-min: 0px;
+  display: grid;
+  grid-template-columns: var(--chapter-card-w) minmax(0, 1fr) var(--chapter-side-w);
+  grid-template-rows: auto minmax(var(--chapter-main-min), 1fr) auto;
+  grid-template-areas:
+    'nav  nav  switch'
+    'card .    drawer'
+    'card dock dock';
+  gap: 10px var(--chapter-gap);
+  padding: 14px var(--chapter-edge) var(--chapter-edge);
+}
+
+.chapter-hud.has-drawer {
+  --chapter-main-min: var(--chapter-main-reserve);
+}
+
+/* In flow, so each panel is a grid item; still the anchor for its corner marks. */
+.chapter-hud > .panel {
+  position: relative;
+  min-width: 0;
+  max-width: 100%;
+  max-height: 100%;
+}
+
+.chapter-nav {
+  grid-area: nav;
+  justify-self: start;
+  align-self: start;
+}
+
+.chapter-mode-switch {
+  grid-area: switch;
+  justify-self: end;
+  align-self: start;
 }
 
 .chapter-card {
-  top: var(--chapter-card-top, 64px);
-  left: var(--chapter-edge);
-  width: min(var(--chapter-card-w), calc(100% - 2 * var(--chapter-edge)));
-  max-height: calc(100% - var(--chapter-card-top, 64px) - var(--chapter-edge));
+  grid-area: card;
+  align-self: start;
+  width: 100%;
+  min-height: 0;
   padding: 10px 12px;
   display: flex;
   flex-direction: column;
 }
 
-.chapter-card > * {
+.chapter-card > *,
+.chapter-card-main > * {
   flex: 0 0 auto;
 }
 
-.chapter-card > .chapter-card-body {
+/*
+ * Two nested scrollers: the detail text gives up its height first, and only when it has none
+ * left does the rest (title, lede, live hint) scroll. The header and PREV/NEXT never move.
+ */
+.chapter-card > .chapter-card-main,
+.chapter-card-main > .chapter-card-body {
   flex: 0 1 auto;
   min-height: 0;
   overflow-y: auto;
   overscroll-behavior: contain;
-  padding-right: 4px;
   scrollbar-width: thin;
   scrollbar-color: var(--line) transparent;
+}
+
+.chapter-card-main {
+  display: flex;
+  flex-direction: column;
+}
+
+.chapter-card-main > .chapter-card-body {
+  padding-right: 4px;
 }
 
 .chapter-card-header {
@@ -2217,19 +2277,19 @@ pre {
   font-variant-numeric: tabular-nums;
 }
 
+.chapter-glossary,
+.chapter-digression {
+  grid-area: drawer;
+  align-self: start;
+  width: 100%;
+  min-height: 0;
+}
+
 .chapter-glossary {
-  top: var(--chapter-card-top, 64px);
-  right: var(--chapter-edge);
-  width: min(340px, calc(100% - 2 * var(--chapter-edge)));
-  max-height: calc(
-    100% - var(--chapter-card-top, 64px) - var(--chapter-dock-h, 160px) - var(--chapter-edge) -
-      var(--chapter-gap)
-  );
   display: flex;
   flex-direction: column;
   gap: 8px;
   padding: 10px 12px;
-  z-index: 25;
 }
 
 .chapter-glossary[hidden] {
@@ -2277,6 +2337,7 @@ pre {
 .chapter-glossary-list {
   margin: 0;
   padding-right: 4px;
+  min-height: 0;
   overflow-y: auto;
   display: flex;
   flex-direction: column;
@@ -2340,18 +2401,10 @@ pre {
 }
 
 .chapter-digression {
-  top: var(--chapter-card-top, 64px);
-  right: var(--chapter-edge);
-  width: min(352px, calc(100% - 2 * var(--chapter-edge)));
-  max-height: calc(
-    100% - var(--chapter-card-top, 64px) - var(--chapter-dock-h, 160px) - var(--chapter-edge) -
-      var(--chapter-gap)
-  );
   display: flex;
   flex-direction: column;
   gap: 6px;
   padding: 10px 12px;
-  z-index: 25;
 }
 
 .chapter-digression[hidden] {
@@ -2359,6 +2412,7 @@ pre {
 }
 
 .chapter-digression-body {
+  min-height: 0;
   overflow-y: auto;
   display: flex;
   flex-direction: column;
@@ -2382,18 +2436,33 @@ pre {
 }
 
 .chapter-toybar {
-  /* Centred, unless that would put it over the card: then it starts just right of the card. */
-  --dock-min-left: calc(var(--chapter-edge) + var(--chapter-card-w) + var(--chapter-gap));
-  left: max(calc(50% - 320px), var(--dock-min-left));
-  width: min(640px, calc(100% - var(--dock-min-left) - var(--chapter-edge)));
-}
-
-.chapter-toybar {
-  bottom: var(--chapter-edge);
+  grid-area: dock;
+  align-self: end;
+  justify-self: start;
+  width: min(640px, 100%);
+  /* Centred on the screen while that keeps it inside its cell; otherwise flush left in it. */
+  margin-left: max(
+    0px,
+    calc(50vw - 320px - var(--chapter-edge) - var(--chapter-card-w) - var(--chapter-gap))
+  );
+  /* min-height 0 lets its row give height back to the card row on a very short screen. */
+  min-height: 0;
   padding: 8px 12px;
   display: flex;
   flex-direction: column;
   gap: 7px;
+}
+
+.chapter-toybar > * {
+  flex: 0 0 auto;
+}
+
+.chapter-toybar > .toybar-context {
+  flex: 0 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--line) transparent;
 }
 
 .toybar-context {
@@ -2541,34 +2610,51 @@ pre {
 @media (max-width: 820px) {
   .chapter-hud {
     --chapter-card-w: 360px;
-    /* Height of the mode-switch row that sits on top of the dock. */
-    --chapter-switch-h: 34px;
-    --chapter-bottom-stack: calc(
-      var(--chapter-edge) + var(--chapter-dock-h, 160px) + var(--chapter-gap) +
-        var(--chapter-switch-h) + var(--chapter-gap)
-    );
-  }
-  .chapter-nav {
-    max-width: calc(100% - 2 * var(--chapter-edge));
+    --chapter-main-min: var(--chapter-main-reserve);
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-rows: auto minmax(var(--chapter-main-min), 1fr) auto auto;
+    grid-template-areas:
+      'nav    nav'
+      'card   drawer'
+      'switch switch'
+      'dock   dock';
   }
   /* Only the open chapter keeps its name; the others shrink to their number. */
   .chapter-switcher button:not(.active) .chapter-tab-name {
     display: none;
   }
-  .chapter-toybar {
-    left: var(--chapter-edge);
-    width: calc(100% - 2 * var(--chapter-edge));
+  .chapter-card {
+    width: min(var(--chapter-card-w), 100%);
   }
-  .chapter-mode-switch {
-    top: auto;
-    bottom: calc(var(--chapter-edge) + var(--chapter-dock-h, 160px) + var(--chapter-gap));
-    right: var(--chapter-edge);
-    height: var(--chapter-switch-h);
-    padding: 4px 6px;
-  }
-  .chapter-card,
   .chapter-glossary,
   .chapter-digression {
-    max-height: calc(100% - var(--chapter-card-top, 64px) - var(--chapter-bottom-stack));
+    width: var(--chapter-side-w);
+  }
+  .chapter-mode-switch {
+    padding: 4px 6px;
+  }
+  .chapter-toybar {
+    width: 100%;
+    margin-left: 0;
+  }
+}
+
+@media (max-width: 743px) {
+  .chapter-hud {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-areas:
+      'nav'
+      'card'
+      'switch'
+      'dock';
+  }
+  .chapter-glossary,
+  .chapter-digression {
+    grid-area: card;
+    justify-self: end;
+    width: min(var(--chapter-side-w), 100%);
+  }
+  .chapter-hud.has-drawer > .chapter-card {
+    display: none;
   }
 }

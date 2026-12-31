@@ -31,16 +31,18 @@ interface LayoutReport {
 }
 
 /**
- * Hit-tests the chapter HUD for one beat. `elementFromPoint` is used rather than rectangle
- * maths so that anything covering a control counts, whatever panel it belongs to.
+ * Checks the chapter HUD for one beat in every state a reader can put it in: as loaded, with
+ * the card unfolded, with the keyboard legend and glossary open, and with the digression open.
+ * Panels are compared pairwise by rectangle; controls are hit-tested with `elementFromPoint`
+ * so that anything covering them counts, whatever it belongs to.
  */
 async function inspectBeat(
   page: Page,
   beat: ChapterBeatId,
-  opts: { readonly expectFreeCentre: boolean },
+  opts: { readonly phone: boolean; readonly expectFreeCentre: boolean },
 ): Promise<LayoutReport> {
   return page.evaluate(
-    async ({ beat, expectFreeCentre }) => {
+    async ({ beat, phone, expectFreeCentre }) => {
       const chapter = window.__VML_CHAPTER__!;
       chapter.selectBeat(beat);
       chapter.setRunning(false);
@@ -58,6 +60,7 @@ async function inspectBeat(
         if (!found) throw new Error(`missing ${selector}`);
         return found;
       };
+      const control = (action: string): HTMLElement => el(`[data-chapter-action="${action}"]`);
       const reachable = (target: HTMLElement): number => {
         const r = target.getBoundingClientRect();
         if (r.width === 0 || r.height === 0) return 0;
@@ -68,31 +71,40 @@ async function inspectBeat(
         }
         return hits / 10;
       };
-      const overlaps = (a: DOMRect, b: DOMRect): boolean =>
-        a.left < b.right - 0.5 && b.left < a.right - 0.5 && a.top < b.bottom - 0.5 && b.top < a.bottom - 0.5;
-      const checkPanels = (label: string, cardControls: boolean): void => {
-        const card = el('.chapter-card').getBoundingClientRect();
-        const dock = el('.chapter-toybar').getBoundingClientRect();
-        const nav = el('.chapter-nav').getBoundingClientRect();
-        const modeSwitch = el('.chapter-mode-switch').getBoundingClientRect();
-        if (overlaps(card, dock)) problems.push(`${label}: card overlaps the dock`);
-        if (overlaps(card, nav)) problems.push(`${label}: card overlaps the nav`);
-        if (overlaps(modeSwitch, dock)) problems.push(`${label}: mode switch overlaps the dock`);
-        if (overlaps(card, modeSwitch)) problems.push(`${label}: card overlaps the mode switch`);
-        for (const [name, r] of [['card', card], ['dock', dock], ['nav', nav]] as const) {
-          if (r.left < -0.5 || r.top < -0.5 || r.right > W + 0.5 || r.bottom > H + 0.5) {
+      const card = el('.chapter-card');
+      const cardShown = (): boolean => card.getBoundingClientRect().height > 0;
+
+      /** No two panels may intersect, none may leave the screen, and `actions` must be clickable. */
+      const audit = (label: string, actions: readonly string[]): void => {
+        const panels = Array.from(document.querySelectorAll<HTMLElement>('.chapter-hud > .panel'))
+          .map((panel) => ({
+            name: panel.className.replace('panel chapter-', '').split(' ')[0],
+            rect: panel.getBoundingClientRect(),
+          }))
+          .filter((panel) => panel.rect.width > 0 && panel.rect.height > 0);
+        for (let i = 0; i < panels.length; i += 1) {
+          for (let j = i + 1; j < panels.length; j += 1) {
+            const a = panels[i].rect;
+            const b = panels[j].rect;
+            if (a.left < b.right - 0.5 && b.left < a.right - 0.5 && a.top < b.bottom - 0.5 && b.top < a.bottom - 0.5) {
+              problems.push(`${label}: ${panels[i].name} overlaps ${panels[j].name}`);
+            }
+          }
+        }
+        for (const { name, rect } of panels) {
+          if (rect.left < -0.5 || rect.top < -0.5 || rect.right > W + 0.5 || rect.bottom > H + 0.5) {
             problems.push(`${label}: ${name} runs off screen`);
           }
         }
-        const actions = ['play', 'glossary', 'open-lab'];
-        if (cardControls) actions.push('prev-beat', 'next-beat');
         for (const action of actions) {
-          const pct = reachable(el(`[data-chapter-action="${action}"]`));
+          const pct = reachable(control(action));
           if (pct < 1) problems.push(`${label}: ${action} is only ${Math.round(pct * 100)}% reachable`);
         }
       };
+      const always = ['play', 'glossary', 'open-lab'];
+      const cardControls = ['prev-beat', 'next-beat', 'toggle-card'];
 
-      checkPanels('default', true);
+      audit('as loaded', [...always, ...cardControls]);
 
       const digression = el('.chapter-digression-btn');
       if (digression.hidden && getComputedStyle(digression).display !== 'none') {
@@ -111,40 +123,59 @@ async function inspectBeat(
         problems.push('a panel covers the centre of the stage');
       }
 
-      // The keyboard legend and the glossary drawer must not push anything into a collision.
-      const legend = el('.chapter-keys-banner');
-      const glossary = el('.chapter-glossary');
-      legend.hidden = false;
-      glossary.hidden = false;
+      // Unfolded, the card is as tall as it gets.
+      const startedFolded = card.classList.contains('is-collapsed');
+      if (startedFolded) {
+        control('toggle-card').click();
+        await twoFrames();
+        audit('card unfolded', [...always, ...cardControls]);
+      }
+
+      // The keyboard legend makes the dock taller; a drawer takes the remaining free cell.
+      control('keys').click();
+      control('glossary').click();
       await twoFrames();
-      // Where there is no room beside the card (phones) the drawer opens over it, like a sheet.
-      const drawer = glossary.getBoundingClientRect();
-      const drawerOverCard = overlaps(drawer, el('.chapter-card').getBoundingClientRect());
-      checkPanels('legend + glossary open', !drawerOverCard);
-      if (overlaps(drawer, el('.chapter-toybar').getBoundingClientRect())) {
-        problems.push('glossary drawer overlaps the dock');
+      // A phone has no room beside the card, so the drawer takes the card's place.
+      if (cardShown() === phone) {
+        problems.push(phone ? 'card stays visible under the glossary' : 'glossary hides the card');
       }
-      if (overlaps(drawer, el('.chapter-mode-switch').getBoundingClientRect())) {
-        problems.push('glossary drawer overlaps the mode switch');
-      }
-      if (reachable(el('[data-chapter-action="close-glossary"]')) < 1) {
-        problems.push('glossary close button is covered');
-      }
-      legend.hidden = true;
-      glossary.hidden = true;
+      audit('legend + glossary open', [...always, 'close-glossary', ...(phone ? [] : cardControls)]);
+      control('close-glossary').click();
+      control('keys').click();
       await twoFrames();
+      if (!cardShown()) problems.push('card does not come back after the glossary closes');
+
+      if (!digression.hidden) {
+        digression.click();
+        await twoFrames();
+        audit('digression open', [...always, 'close-digression', ...(phone ? [] : cardControls)]);
+        control('close-digression').click();
+        await twoFrames();
+      }
+
+      if (startedFolded) control('toggle-card').click();
+      await twoFrames();
+      audit('after closing everything', [...always, ...cardControls]);
 
       return { problems };
     },
-    { beat, expectFreeCentre: opts.expectFreeCentre },
+    { beat, phone: opts.phone, expectFreeCentre: opts.expectFreeCentre },
   );
 }
 
+/**
+ * `narrow` (<= 820px) is where the panels stack and the card starts folded; `phone`
+ * (<= 743px) is where an open drawer replaces the card. Both mirror `style.css`.
+ * The last two sizes are there to prove panels still cannot collide when the screen is too
+ * small for everything: they shrink and scroll instead, so the stage may be covered.
+ */
 const VIEWPORTS = [
-  { name: 'default desktop', width: 1280, height: 720, narrow: false },
-  { name: 'small laptop', width: 1024, height: 768, narrow: false },
-  { name: 'tablet portrait', width: 768, height: 1024, narrow: true },
-  { name: 'phone', width: 390, height: 844, narrow: true },
+  { name: 'default desktop', width: 1280, height: 720, narrow: false, phone: false, freeCentre: true },
+  { name: 'small laptop', width: 1024, height: 768, narrow: false, phone: false, freeCentre: true },
+  { name: 'tablet portrait', width: 768, height: 1024, narrow: true, phone: false, freeCentre: true },
+  { name: 'phone', width: 390, height: 844, narrow: true, phone: true, freeCentre: true },
+  { name: 'small phone', width: 320, height: 568, narrow: true, phone: true, freeCentre: false },
+  { name: 'phone on its side', width: 844, height: 390, narrow: false, phone: false, freeCentre: false },
 ] as const;
 
 test.describe('Monograph chapter HUD layout', () => {
@@ -163,18 +194,11 @@ test.describe('Monograph chapter HUD layout', () => {
 
       const failures: string[] = [];
       for (const beat of BEATS) {
-        const report = await inspectBeat(page, beat, { expectFreeCentre: true });
+        const report = await inspectBeat(page, beat, {
+          phone: viewport.phone,
+          expectFreeCentre: viewport.freeCentre,
+        });
         failures.push(...report.problems.map((problem) => `${beat}: ${problem}`));
-      }
-
-      if (viewport.narrow) {
-        // Expanded, the card may cover the stage but must still clear every other panel.
-        await page.locator('[data-chapter-action="toggle-card"]').click();
-        await expect(page.locator('[data-ch-field="cardBody"]')).toBeVisible();
-        for (const beat of BEATS) {
-          const report = await inspectBeat(page, beat, { expectFreeCentre: false });
-          failures.push(...report.problems.map((problem) => `${beat} (expanded): ${problem}`));
-        }
       }
 
       expect(failures).toEqual([]);
