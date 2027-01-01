@@ -112,6 +112,17 @@ npm run dataset:import -- cats-dogs-16.json --local-only
 MONGODB_URI='mongodb+srv://...' MONGODB_DB_NAME='vml_cad' npm run dataset:import -- cats-dogs-16.json
 ```
 
+In PowerShell, set the two variables first:
+
+```powershell
+$env:MONGODB_URI = 'mongodb+srv://...'; $env:MONGODB_DB_NAME = 'vml_cad'
+npm run dataset:import cats-dogs-16.json
+```
+
+The local copy is always written first. If the MongoDB step then fails (a rejected password, an
+address missing from the Atlas Network Access list), the command says which in one line and exits
+with status 1; `npm run dev` already has the photographs.
+
 Step 3 stores one document in the `datasets` collection. The deployed function answers for it
 without a sign-in (the book is public), read-only, rate-limited per address, and keeps it in
 memory between requests. See `THIRD_PARTY_NOTICES.md` for where the photographs come from and

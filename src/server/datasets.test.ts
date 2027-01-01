@@ -14,6 +14,7 @@ import { InMemoryBurstRateLimiter } from './apiGuards';
 import { createStorageApiMiddleware } from './apiMiddleware';
 import {
   DATASET_COLLECTION,
+  describeAtlasFailure,
   readAtlasDataset,
   readLocalDataset,
   upsertAtlasDataset,
@@ -126,6 +127,105 @@ describe('data sets in MongoDB', () => {
     const { db, reads } = createDatasetDb();
     expect(await readAtlasDataset(db, '$where')).toBeNull();
     expect(reads()).toBe(0);
+  });
+});
+
+describe('explaining a failed MongoDB step', () => {
+  /** An error shaped like the driver's: a name, a message, sometimes a numeric code. */
+  function driverError(name: string, message: string, code?: number): Error {
+    const error = new Error(message);
+    error.name = name;
+    if (code !== undefined) Object.assign(error, { code, codeName: 'AtlasError' });
+    return error;
+  }
+
+  it('names the user name and password when Atlas rejects the sign-in', () => {
+    const atlas = describeAtlasFailure(driverError('MongoServerError', 'bad auth : authentication failed', 8000));
+    expect(atlas).toContain('rejected the user name or password in MONGODB_URI');
+    expect(atlas).toContain('Database Access');
+    expect(atlas).toContain('<db_password> placeholder');
+    expect(atlas).toContain('percent-encode');
+    expect(atlas).not.toContain('\n');
+
+    // A self-hosted server answers code 18, whatever its wording; some drivers give only the words.
+    const selfHosted = describeAtlasFailure(driverError('MongoServerError', 'Authentication failed.', 18));
+    const codeOnly = describeAtlasFailure(driverError('MongoServerError', 'credentials were refused', 18));
+    const wordsOnly = describeAtlasFailure(driverError('MongoServerError', 'bad auth : authentication failed'));
+    expect(selfHosted).toBe(atlas);
+    expect(codeOnly).toBe(atlas);
+    expect(wordsOnly).toBe(atlas);
+  });
+
+  it('does not blame the password for other refusals that carry the Atlas code', () => {
+    expect(describeAtlasFailure(driverError('MongoServerError', 'cluster tier does not allow this', 8000))).toBe(
+      'The MongoDB step failed: MongoServerError: cluster tier does not allow this',
+    );
+  });
+
+  it('says a sign-in is missing when the connection string carries no user', () => {
+    const text = describeAtlasFailure(driverError('MongoServerError', 'command update requires authentication', 13));
+    expect(text).toContain('wants a sign-in');
+    expect(text).toContain('user name and password');
+    expect(text).not.toContain('may not write');
+  });
+
+  it('points at the address list and the host name when the cluster cannot be reached', () => {
+    for (const error of [
+      driverError('MongoServerSelectionError', 'Server selection timed out after 5000 ms'),
+      // What Atlas does to an address that is not on its list: it just closes the connection.
+      driverError('MongoServerSelectionError', 'connection <monitor> to 203.0.113.7:27017 closed'),
+      driverError('MongoNetworkError', 'connection 1 to 10.0.0.1:27017 closed'),
+      driverError('Error', 'querySrv ENOTFOUND _mongodb._tcp.cluster0.example.mongodb.net'),
+      driverError('Error', 'connect ECONNREFUSED 127.0.0.1:27017'),
+    ]) {
+      const text = describeAtlasFailure(error);
+      expect(text).toContain('Could not reach the MongoDB cluster');
+      expect(text).toContain('Network Access');
+      expect(text).toContain(error.message);
+      expect(text).not.toContain('\n');
+    }
+  });
+
+  it('says so when the connection string itself is malformed', () => {
+    const text = describeAtlasFailure(
+      driverError('MongoParseError', 'Invalid scheme, expected connection string to start with "mongodb://"'),
+    );
+    expect(text).toContain('MONGODB_URI is not a valid connection string');
+    expect(text).toContain('Invalid scheme');
+  });
+
+  it('tells a signed-in user without write access apart from a rejected sign-in', () => {
+    const text = describeAtlasFailure(
+      // Atlas uses the same code, 8000, as for a rejected sign-in.
+      driverError('MongoServerError', 'user is not allowed to do action [update] on [vml_cad.datasets]', 8000),
+    );
+    expect(text).toContain('may not write');
+    expect(text).toContain('readWrite');
+    expect(describeAtlasFailure(driverError('MongoServerError', 'not authorized on vml_cad', 13))).toContain(
+      'may not write',
+    );
+    expect(describeAtlasFailure(driverError('MongoServerError', 'Unauthorized', 13))).toContain('may not write');
+  });
+
+  it('never repeats credentials that a message quotes from the connection string', () => {
+    for (const error of [
+      driverError('MongoParseError', 'Unable to parse mongodb+srv://reader:s3cret%21@cluster0.example.mongodb.net/ as a connection string'),
+      driverError('MongoServerSelectionError', 'getaddrinfo ENOTFOUND for mongodb://reader:s3cret@db.internal:27017'),
+      driverError('SomethingElse', 'failed against MONGODB://reader:s3cret@db.internal'),
+    ]) {
+      const text = describeAtlasFailure(error);
+      expect(text).not.toContain('s3cret');
+      expect(text).not.toContain('reader');
+      expect(text).toContain('<credentials>@');
+    }
+  });
+
+  it('still says something useful about an error it does not recognise', () => {
+    expect(describeAtlasFailure(driverError('MongoBulkWriteError', 'document too large'))).toBe(
+      'The MongoDB step failed: MongoBulkWriteError: document too large',
+    );
+    expect(describeAtlasFailure('plain string')).toBe('The MongoDB step failed: Error: plain string');
+    expect(describeAtlasFailure(null)).toBe('The MongoDB step failed: Error: null');
   });
 });
 
