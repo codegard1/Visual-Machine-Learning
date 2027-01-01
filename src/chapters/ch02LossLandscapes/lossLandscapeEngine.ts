@@ -8,6 +8,24 @@ export const SURFACE_MAX_WORLD_Y = 3.9;
 export const SURFACE_BASE_Y = 0.06;
 export const TERRAIN_GRID_RES = 41;
 
+/** A racer is at a minimum once it is within this many weight units of one... */
+export const ARRIVAL_RADIUS = 0.08;
+/** ...and has stayed within it for this many recorded positions in a row. */
+export const SETTLE_STEPS = 5;
+/** Every run stops after this many steps, whether or not anything arrived. */
+export const STEP_BUDGET = 120;
+/** Below this gradient length the surface counts as flat under a racer. */
+const FLAT_GRADIENT = 1e-4;
+
+/** A point where the surface's slope is zero and every direction leads up. */
+export interface LandscapeMinimum {
+  readonly w1: number;
+  readonly w2: number;
+  readonly loss: number;
+  /** True for the lowest minimum, and for every minimum that ties with it. */
+  readonly lowest: boolean;
+}
+
 export function weightToWorldXZ(w1: number, w2: number): readonly [number, number] {
   const s = SURFACE_WORLD_HALF / WEIGHT_DOMAIN_LIM;
   return [w1 * s, -w2 * s];
@@ -37,8 +55,19 @@ export interface RacerStateSnapshot {
   readonly gradW1: number;
   readonly gradW2: number;
   readonly gradNorm: number;
+  /** Zero slope under the racer, and it is not at a minimum: a terrace, a saddle point. */
   readonly stalled: boolean;
   readonly diverged: boolean;
+  /** The step at which it left the map, or null. */
+  readonly divergedStep: number | null;
+  /** Index into the payload's `minima` of the nearest one, or -1 when the surface has none. */
+  readonly minimumIndex: number;
+  /** Distance in weight units to that minimum (Infinity when there is none). */
+  readonly distance: number;
+  /** The step since which it has stayed within ARRIVAL_RADIUS of that minimum, or null. */
+  readonly insideSince: number | null;
+  /** Inside the radius for SETTLE_STEPS positions in a row. */
+  readonly settled: boolean;
   /** World-space 3D trail `[x0, y0, z0, x1, y1, z1, ...]` at full 3D relief. */
   readonly trail3D: Float32Array;
   /** World-space 2D floor trail `[x0, y0, z0, ...]` at flat 2D relief. */
@@ -52,9 +81,13 @@ export interface LossLandscapePayload extends LossSurfacePayload {
   readonly learningRate: number;
   readonly startW1: number;
   readonly startW2: number;
+  /** The lowest minimum (on the staircase, a point on the terrace with no mistakes). */
   readonly minW1: number;
   readonly minW2: number;
   readonly minLoss: number;
+  /** Every minimum of the surface, lowest first. Empty on the staircase, which has terraces, not points. */
+  readonly minima: readonly LandscapeMinimum[];
+  readonly stepBudget: number;
   /** Normalized world elevation `[0..SURFACE_MAX_WORLD_Y]` for each `TERRAIN_GRID_RES^2` vertex. */
   readonly worldHeights: Float32Array;
   readonly racers: readonly RacerStateSnapshot[];
@@ -65,8 +98,12 @@ export interface LossLandscapePayload extends LossSurfacePayload {
   readonly primaryW2: number;
   readonly primaryLoss: number;
   readonly primaryGradNorm: number;
+  /** At least one racer has settled at a minimum. */
   readonly converged: boolean;
+  /** The racer with the lowest loss has zero slope under it and is not at a minimum. */
   readonly stalledOnPlateau: boolean;
+  /** Nothing more will happen: every racer settled, left the map or went flat, or the steps ran out. */
+  readonly finished: boolean;
 }
 
 interface InternalRacer {
@@ -81,6 +118,8 @@ interface InternalRacer {
   sy: number;
   t: number;
   diverged: boolean;
+  divergedStep: number | null;
+  insideSince: number | null;
   history: [number, number][];
 }
 
@@ -236,8 +275,10 @@ export class LossLandscapeEngine {
   }
 
   trainStep(): void {
+    if (this.#step >= STEP_BUDGET) return;
     this.#step++;
     const lr = this.#learningRate;
+    const minima = minimaForLandscape(this.#landscape);
 
     for (const r of this.#racers) {
       if (r.diverged) continue;
@@ -291,9 +332,14 @@ export class LossLandscapeEngine {
         r.w1 = Math.max(-WEIGHT_DOMAIN_LIM, Math.min(WEIGHT_DOMAIN_LIM, nextW1));
         r.w2 = Math.max(-WEIGHT_DOMAIN_LIM, Math.min(WEIGHT_DOMAIN_LIM, nextW2));
         r.diverged = true;
+        r.divergedStep = this.#step;
+        r.insideSince = null;
       } else {
         r.w1 = nextW1;
         r.w2 = nextW2;
+        const inside = nearestMinimum(minima, r.w1, r.w2).distance < ARRIVAL_RADIUS;
+        if (!inside) r.insideSince = null;
+        else if (r.insideSince === null) r.insideSince = this.#step;
       }
 
       r.history.push([r.w1, r.w2]);
@@ -326,15 +372,22 @@ export class LossLandscapeEngine {
       }
     }
 
+    const minima = minimaForLandscape(this.#landscape);
     const [optW1, optW2] = optimumForLandscape(this.#landscape);
     const optLoss = evaluateLoss(this.#landscape, optW1, optW2);
+    const isStaircase = this.#landscape === 'step-staircase';
 
     const racerSnaps: RacerStateSnapshot[] = this.#racers.map((r) => {
       const loss = evaluateLoss(this.#landscape, r.w1, r.w2);
       const [gw1, gw2] = evaluateGradient(this.#landscape, r.w1, r.w2);
       const gradNorm = Math.hypot(gw1, gw2);
-      const distOpt = Math.hypot(r.w1 - optW1, r.w2 - optW2);
-      const stalled = gradNorm < 1e-4 && distOpt > 0.28;
+      const nearest = nearestMinimum(minima, r.w1, r.w2);
+      const settled =
+        !r.diverged && r.insideSince !== null && this.#step - r.insideSince + 1 >= SETTLE_STEPS;
+      // On the staircase the slope is zero everywhere; "stalled" there means mistakes remain.
+      const stalled = isStaircase
+        ? loss > optLoss
+        : !r.diverged && gradNorm < FLAT_GRADIENT && nearest.distance >= ARRIVAL_RADIUS;
 
       const len = r.history.length;
       const trail3D = new Float32Array(len * 3);
@@ -364,6 +417,11 @@ export class LossLandscapeEngine {
         gradNorm,
         stalled,
         diverged: r.diverged,
+        divergedStep: r.divergedStep,
+        minimumIndex: nearest.index,
+        distance: nearest.distance,
+        insideSince: r.diverged ? null : r.insideSince,
+        settled,
         trail3D,
         trail2D,
       };
@@ -384,10 +442,10 @@ export class LossLandscapeEngine {
           : primary.w1 * x + primary.w2,
     }));
 
-    const allConverged =
-      this.#landscape !== 'step-staircase' &&
-      racerSnaps.length > 0 &&
-      racerSnaps.some((r) => !r.diverged && r.loss - optLoss < 0.015 && r.gradNorm < 0.14);
+    const converged = racerSnaps.some((r) => r.settled);
+    const finished =
+      this.#step >= STEP_BUDGET ||
+      (racerSnaps.length > 0 && racerSnaps.every((r) => r.settled || r.diverged || r.stalled));
 
     return {
       kind: 'loss-surface',
@@ -399,6 +457,8 @@ export class LossLandscapeEngine {
       minW1: optW1,
       minW2: optW2,
       minLoss: optLoss,
+      minima,
+      stepBudget: STEP_BUDGET,
       gridWidth: res,
       gridDepth: res,
       xRange: [-SURFACE_WORLD_HALF, SURFACE_WORLD_HALF],
@@ -421,14 +481,18 @@ export class LossLandscapeEngine {
       primaryW2: primary.w2,
       primaryLoss: primary.loss,
       primaryGradNorm: primary.gradNorm,
-      converged: allConverged && this.#step >= 18,
+      converged,
       stalledOnPlateau: primary.stalled,
+      finished,
     };
   }
 
   private rebuildRacers(): void {
     this.#step = 0;
     this.#racers = [];
+    const startsInside =
+      nearestMinimum(minimaForLandscape(this.#landscape), this.#startW1, this.#startW2).distance <
+      ARRIVAL_RADIUS;
     for (const id of this.#activeRacers) {
       const spec = RACER_SPECS.find((s) => s.id === id);
       if (!spec) continue;
@@ -444,6 +508,8 @@ export class LossLandscapeEngine {
         sy: 0,
         t: 0,
         diverged: false,
+        divergedStep: null,
+        insideSince: startsInside ? 0 : null,
         history: [[this.#startW1, this.#startW2]],
       });
     }
@@ -487,19 +553,110 @@ export function defaultStartForLandscape(kind: LandscapeKind): readonly [number,
   }
 }
 
-export function optimumForLandscape(kind: LandscapeKind): readonly [number, number] {
-  switch (kind) {
-    case 'step-staircase':
-    case 'smooth-bowl':
-    case 'ravine':
-      return [TRUE_SLOPE, TRUE_BIAS];
-    case 'saddle':
-      return [1.35, 0.0];
-    case 'banana':
-      return [0.85, 0.7225];
-    case 'dual-minima':
-      return [1.05, -0.55];
+/**
+ * Where each smooth surface's minima are looked for. The search below moves each seed to the
+ * exact spot, so these only need to be in the right basin.
+ */
+const MINIMUM_SEEDS: Record<Exclude<LandscapeKind, 'step-staircase'>, readonly (readonly [number, number])[]> = {
+  'smooth-bowl': [[TRUE_SLOPE, TRUE_BIAS]],
+  ravine: [[TRUE_SLOPE, TRUE_BIAS]],
+  saddle: [
+    [1.35, 0],
+    [-1.35, 0],
+  ],
+  banana: [[0.85, 0.7225]],
+  'dual-minima': [
+    [1.05, -0.55],
+    [-1.05, 0.55],
+  ],
+};
+
+const MINIMA_CACHE = new Map<LandscapeKind, readonly LandscapeMinimum[]>();
+
+/** The surface's second derivatives at a point, from central differences of the gradient. */
+function hessianAt(kind: LandscapeKind, w1: number, w2: number): readonly [number, number, number] {
+  const h = 1e-5;
+  const gx1 = evaluateGradient(kind, w1 + h, w2);
+  const gx0 = evaluateGradient(kind, w1 - h, w2);
+  const gy1 = evaluateGradient(kind, w1, w2 + h);
+  const gy0 = evaluateGradient(kind, w1, w2 - h);
+  const a = (gx1[0] - gx0[0]) / (2 * h);
+  const d = (gy1[1] - gy0[1]) / (2 * h);
+  const b = ((gy1[0] - gy0[0]) / (2 * h) + (gx1[1] - gx0[1]) / (2 * h)) / 2;
+  return [a, b, d];
+}
+
+/**
+ * The smallest and largest curvature of the surface at a point (the eigenvalues of its Hessian).
+ * Plain gradient descent diverges along a direction once the step size passes 2 / curvature.
+ */
+export function curvatureAt(kind: LandscapeKind, w1: number, w2: number): readonly [number, number] {
+  const [a, b, d] = hessianAt(kind, w1, w2);
+  const mean = (a + d) / 2;
+  const spread = Math.hypot((a - d) / 2, b);
+  return [mean - spread, mean + spread];
+}
+
+/** Newton's method from a seed: the point near it where the slope is zero. */
+function refineMinimum(kind: LandscapeKind, seed: readonly [number, number]): readonly [number, number] {
+  let [w1, w2] = seed;
+  for (let i = 0; i < 40; i++) {
+    const [g1, g2] = evaluateGradient(kind, w1, w2);
+    if (Math.hypot(g1, g2) < 1e-13) break;
+    const [a, b, d] = hessianAt(kind, w1, w2);
+    const det = a * d - b * b;
+    w1 -= (d * g1 - b * g2) / det;
+    w2 -= (a * g2 - b * g1) / det;
   }
+  const [g1, g2] = evaluateGradient(kind, w1, w2);
+  const [low] = curvatureAt(kind, w1, w2);
+  if (!(Math.hypot(g1, g2) < 1e-8) || !(low > 0)) {
+    throw new Error(`No minimum of ${kind} near (${seed[0]}, ${seed[1]})`);
+  }
+  return [w1, w2];
+}
+
+/**
+ * Every minimum of a surface, lowest first, found by search and not typed in. The staircase
+ * has none: its lowest level is a whole terrace.
+ */
+export function minimaForLandscape(kind: LandscapeKind): readonly LandscapeMinimum[] {
+  const cached = MINIMA_CACHE.get(kind);
+  if (cached) return cached;
+  let minima: LandscapeMinimum[] = [];
+  if (kind !== 'step-staircase') {
+    const found = MINIMUM_SEEDS[kind]
+      .map((seed) => refineMinimum(kind, seed))
+      .map(([w1, w2]) => ({ w1, w2, loss: evaluateLoss(kind, w1, w2) }))
+      .sort((p, q) => p.loss - q.loss);
+    const lowestLoss = found[0].loss;
+    minima = found.map((m) => ({ ...m, lowest: m.loss - lowestLoss < 1e-9 }));
+  }
+  MINIMA_CACHE.set(kind, minima);
+  return minima;
+}
+
+function nearestMinimum(
+  minima: readonly LandscapeMinimum[],
+  w1: number,
+  w2: number,
+): { readonly index: number; readonly distance: number } {
+  let index = -1;
+  let distance = Infinity;
+  for (let i = 0; i < minima.length; i++) {
+    const d = Math.hypot(w1 - minima[i].w1, w2 - minima[i].w2);
+    if (d < distance) {
+      distance = d;
+      index = i;
+    }
+  }
+  return { index, distance };
+}
+
+/** The lowest minimum; on the staircase, a point on the terrace with no mistakes. */
+export function optimumForLandscape(kind: LandscapeKind): readonly [number, number] {
+  const lowest = minimaForLandscape(kind)[0];
+  return lowest ? [lowest.w1, lowest.w2] : [TRUE_SLOPE, TRUE_BIAS];
 }
 
 /** Evaluates scalar loss `L(w1, w2)` for the selected landscape. */
@@ -518,17 +675,17 @@ export function evaluateLoss(kind: LandscapeKind, w1: number, w2: number): numbe
     }
 
     case 'smooth-bowl': {
-      // Exact MSE over COUPLED_DATA_X / COUPLED_DATA_Y (smooth quadratic bowl centered at TRUE_SLOPE, TRUE_BIAS)
+      // Mean squared error over the six plotted points: the mean of (prediction − target)².
       let sum = 0;
       for (let i = 0; i < COUPLED_DATA_X.length; i++) {
         const err = w1 * COUPLED_DATA_X[i] + w2 - COUPLED_DATA_Y[i];
-        sum += 0.5 * err * err;
+        sum += err * err;
       }
       return sum / COUPLED_DATA_X.length;
     }
 
     case 'ravine':
-      // Axis-aligned 106:1 ill-conditioned canyon: gentle slope w1 (λ=0.12), steep bias w2 (λ=12.8)
+      // A canyon along w1: curvature 0.12 along the floor, 12.8 across it.
       return 0.06 * dw1 * dw1 + 6.4 * dw2 * dw2;
 
     case 'saddle': {
@@ -544,7 +701,8 @@ export function evaluateLoss(kind: LandscapeKind, w1: number, w2: number): numbe
     }
 
     case 'dual-minima': {
-      // Two distinct basins separated by a central ridge: global well at (+1.05, -0.55), local well at (-1.05, +0.55)
+      // Two basins either side of a ridge. The wells are centred at (±1.05, ∓0.55); the outer bowl
+      // pulls the actual minima inward (see `minimaForLandscape`).
       const dGlobalSq = (w1 - 1.05) ** 2 + (w2 + 0.55) ** 2;
       const dLocalSq = (w1 + 1.05) ** 2 + (w2 - 0.55) ** 2;
       const base = 0.32 * (w1 * w1 + w2 * w2) + 1.35;
@@ -574,8 +732,8 @@ export function evaluateGradient(
       for (let i = 0; i < COUPLED_DATA_X.length; i++) {
         const x = COUPLED_DATA_X[i];
         const err = w1 * x + w2 - COUPLED_DATA_Y[i];
-        gw1 += err * x * invN;
-        gw2 += err * invN;
+        gw1 += 2 * err * x * invN;
+        gw2 += 2 * err * invN;
       }
       return [gw1, gw2];
     }
@@ -628,7 +786,7 @@ export function lossToWorldY(kind: LandscapeKind, loss: number): number {
           ? 3.8
           : kind === 'dual-minima'
             ? 2.6
-            : 3.4;
+            : 6.8;
   // Soft saturating compression keeps steep ravine/Rosenbrock rims inside the 3D CAD envelope
   const norm = Math.max(0, loss) / scale;
   const compressed = norm / (1 + 0.42 * norm);

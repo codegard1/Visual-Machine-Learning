@@ -7,14 +7,14 @@ import {
   type FocusPoint,
   type LiveHint,
 } from '../chapterModule';
-import type { LandscapeKind, OptimizerRacerId } from '../types';
+import type { Chapter02BeatId, LandscapeKind, OptimizerRacerId } from '../types';
+import { landscapeHint } from './landscapeHints';
+import { ALL_RACERS, BEAT_SETUPS, BOWL_STEP_SIZES, RAVINE_STEP_SIZES } from './landscapeSetups';
 import { LossLandscapeEngine, type LossLandscapePayload } from './lossLandscapeEngine';
 import { LossLandscapeView } from './lossLandscapeView';
 import { CHAPTER_02_BEATS } from './lossLandscapesBeats';
 
 const LANDSCAPE_STEP_INTERVAL_SEC = 0.11;
-const ALL_RACERS: readonly OptimizerRacerId[] = ['sgd', 'momentum', 'rmsprop', 'adam'];
-
 /** Chapter 02 (`DWG-002`): loss landscapes, step size, and the optimizer race. */
 export class LossLandscapesChapter implements ChapterModule {
   readonly id = '02';
@@ -71,42 +71,10 @@ export class LossLandscapesChapter implements ChapterModule {
     this.relief = 1;
     this.view?.setReliefMorph(1, true);
 
-    if (id === '01-staircase') {
-      this.engine.configure({
-        landscape: 'step-staircase',
-        activeRacers: ['sgd'],
-        startW1: -1.35,
-        startW2: 1.25,
-      });
-      this.host.running = false;
-    } else if (id === '02-bowl') {
-      this.engine.configure({
-        landscape: 'smooth-bowl',
-        learningRate: 0.32,
-        activeRacers: ['sgd'],
-        startW1: -1.45,
-        startW2: 1.35,
-      });
-      this.host.running = !opts.immediate;
-    } else if (id === '03-ravine') {
-      this.engine.configure({
-        landscape: 'ravine',
-        learningRate: 0.148,
-        activeRacers: ['sgd'],
-        startW1: -1.55,
-        startW2: 1.15,
-      });
-      this.host.running = !opts.immediate;
-    } else {
-      this.engine.configure({
-        landscape: 'ravine',
-        learningRate: 0.148,
-        activeRacers: ALL_RACERS,
-        startW1: -1.55,
-        startW2: 1.15,
-      });
-      this.host.running = !opts.immediate;
-    }
+    const setup = BEAT_SETUPS[id as Chapter02BeatId] ?? BEAT_SETUPS['04-optimizers'];
+    this.engine.configure(setup);
+    // The staircase waits for the reader: nothing on it can move by itself.
+    this.host.running = setup.landscape !== 'step-staircase' && !opts.immediate;
   }
 
   settlePaused(): void {
@@ -124,7 +92,8 @@ export class LossLandscapesChapter implements ChapterModule {
 
   restartIfFinished(): boolean {
     const s = this.snapshot;
-    if (!s.converged && !s.racers.every((r) => r.diverged)) return false;
+    // The staircase is finished before it starts (nothing can move), so RUN has nothing to restart.
+    if (!s.finished || s.landscape === 'step-staircase') return false;
     this.engine.reset();
     return true;
   }
@@ -135,8 +104,7 @@ export class LossLandscapesChapter implements ChapterModule {
   }
 
   shouldAutoHalt(): boolean {
-    const s = this.snapshot;
-    return s.converged || s.stalledOnPlateau || s.racers.every((r) => r.diverged);
+    return this.snapshot.finished;
   }
 
   publish(): ChapterTelemetry {
@@ -151,27 +119,14 @@ export class LossLandscapesChapter implements ChapterModule {
       solved: s.converged,
       readyForNext:
         (beat === '01-staircase' && s.converged) ||
-        (beat === '02-bowl' && s.step >= 10) ||
-        (beat === '03-ravine' && s.step >= 12) ||
-        (beat === '04-optimizers' && s.step >= 12),
+        (beat === '02-bowl' && (s.step >= 10 || s.finished)) ||
+        (beat === '03-ravine' && (s.step >= 12 || s.finished)) ||
+        (beat === '04-optimizers' && (s.step >= 12 || s.finished)),
     };
   }
 
   liveHint(): LiveHint | null {
-    let text = '';
-    let tone: LiveHint['tone'] = 'info';
-    const s = this.snapshot;
-    if (s.racers.some((r) => r.diverged)) {
-      text = 'Overshot the valley! Learning rate η is too large for this curvature.';
-      tone = 'warn';
-    } else if (s.stalledOnPlateau) {
-      text = 'Stuck at ∇L = 0 — flat step terraces give calculus no downhill direction.';
-      tone = 'warn';
-    } else if (s.converged) {
-      text = 'Converged at the bottom of the valley (∇L ≈ 0).';
-      tone = 'good';
-    }
-    return text ? { text, tone } : null;
+    return landscapeHint(this.snapshot);
   }
 
   renderControls(): string {
@@ -191,14 +146,14 @@ export class LossLandscapesChapter implements ChapterModule {
     }
 
     if (beat === '02-bowl') {
-      const near = (target: number) => Math.abs(lr - target) < 0.025;
+      const sizes = BOWL_STEP_SIZES.map(
+        (size) =>
+          `<button type="button" data-ch-lr="${size.lr}" class="${Math.abs(lr - size.lr) < 0.025 ? 'active' : ''}">${size.label} (${size.lr.toFixed(2)})</button>`,
+      ).join('');
       return /* html */ `
         <div class="toy-row">
           <span class="toy-label">STEP SIZE</span>
-          <button type="button" data-ch-lr="0.08" class="${near(0.08) ? 'active' : ''}">CREEP (0.08)</button>
-          <button type="button" data-ch-lr="0.32" class="${near(0.32) ? 'active' : ''}">IDEAL (0.32)</button>
-          <button type="button" data-ch-lr="0.94" class="${near(0.94) ? 'active' : ''}">ZIG-ZAG (0.94)</button>
-          <button type="button" data-ch-lr="1.12" class="${near(1.12) ? 'active' : ''}">EXPLODE (1.12)</button>
+          ${sizes}
         </div>
         <label class="toy-slider">
           <span class="toy-label">LR (η)</span>
@@ -221,9 +176,10 @@ export class LossLandscapesChapter implements ChapterModule {
         </label>
         <div class="toy-row">
           <span class="toy-label">SGD LR</span>
-          <button type="button" data-ch-lr="0.04" class="${Math.abs(lr - 0.04) < 0.012 ? 'active' : ''}">CRAWL (0.04)</button>
-          <button type="button" data-ch-lr="0.148" class="${Math.abs(lr - 0.148) < 0.012 ? 'active' : ''}">WALL BOUNCE (0.15)</button>
-          <button type="button" data-ch-lr="0.162" class="${Math.abs(lr - 0.162) < 0.012 ? 'active' : ''}">DIVERGE (0.16)</button>
+          ${RAVINE_STEP_SIZES.map(
+            (size) =>
+              `<button type="button" data-ch-lr="${size.lr}" class="${Math.abs(lr - size.lr) < 0.006 ? 'active' : ''}">${size.label} (${size.lr.toFixed(3)})</button>`,
+          ).join('')}
           <button type="button" class="breakthrough-chip" data-beat-jump="04-optimizers">RACE MOMENTUM & ADAM ▸</button>
         </div>
       `;

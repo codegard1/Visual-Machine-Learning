@@ -29,21 +29,21 @@ export const CHAPTER_02_BEATS: readonly ChapterBeatSpec<Chapter02BeatId>[] = [
     era: '1960 · PERCEPTRON vs ADALINE',
     title: 'WHY STEP FUNCTIONS BLIND CALCULUS',
     lede: 'Hard 0-or-1 step errors create flat terraces with zero slope, so calculus has no clue which way is downhill.',
-    equation: 'L₀/₁(w) = ∑ [ŷᵢ ≠ yᵢ]  (∇L = 0)   →   L_MSE(w) = ½∑(w₁xᵢ + w₂ − yᵢ)²',
+    equation: 'L₀/₁(w) = ∑ [ŷᵢ ≠ yᵢ]  (∇L = 0)   →   L_MSE(w) = (1/n)·∑(w₁xᵢ + w₂ − yᵢ)²',
     equationParts: [
       { text: 'L₀/₁(w) = ∑ [ŷᵢ ≠ yᵢ]', label: 'L₀/₁ · mistake count', gloss: 'Counts discrete misclassified points. Moving w slightly changes nothing until a point crosses the line.' },
       { text: '  (' },
       { text: '∇L = 0', label: '∇L = 0 · zero slope', gloss: 'On a flat terrace the gradient is zero, leaving gradient descent completely stuck.' },
       { text: ')   →   ' },
-      { text: 'L_MSE(w)', label: 'L_MSE · squared error', gloss: 'Measures how far each prediction is from the target, turning terraces into a smooth bowl.' },
-      { text: ' = ½∑(w₁xᵢ + w₂ − yᵢ)²' },
+      { text: 'L_MSE(w)', label: 'L_MSE · mean squared error', gloss: 'The mean, over the six points, of how far each prediction is from its target, squared. It turns terraces into a smooth bowl.' },
+      { text: ' = (1/n)·∑(w₁xᵢ + w₂ − yᵢ)²' },
     ],
     narrative: [
       'On the left, the floor shows weights (w₁, w₂) and height shows [[loss]] L(w); on the right is the live model line ŷ = w₁·x + w₂.',
       'Counting [[step-function|step-function]] mistakes makes flat terraces with vertical cliffs where the [[gradient]] ∇L is zero. Switching to [[mean squared error|mse]] melts those cliffs into a smooth slope.',
     ],
     prompt:
-      'DRAG ◆ DRAG (w₁,w₂) across the staircase terraces and watch the coupled Data Fit line move on the right. Press STEP (stuck at ∇L = 0!), then click SMOOTH MSE BOWL to melt the cliffs into a continuous slope.',
+      'DRAG ◆ (w₁,w₂) across the terraces and watch the Data Fit line move on the right. Press STEP: nothing moves, because the slope is zero. Then click SMOOTH MSE BOWL to melt the cliffs into a continuous slope.',
     digression: LEAST_SQUARES_DIGRESSION,
     defaultView: 'iso',
   },
@@ -58,16 +58,16 @@ export const CHAPTER_02_BEATS: readonly ChapterBeatSpec<Chapter02BeatId>[] = [
     equationParts: [
       { text: 'w', label: 'w · weights', gloss: 'Current position (w₁, w₂) on the loss surface.' },
       { text: ' ← w − ' },
-      { text: 'η', label: 'η · learning rate', gloss: 'Step-size multiplier: tiny η crawls; huge η jumps across the valley and diverges.' },
+      { text: 'η', label: 'η · learning rate', gloss: 'Step-size multiplier. On this bowl a step lands lower than it started as long as η stays under 0.98, which is 2 divided by the bowl’s steepest curvature, 2.04.' },
       { text: ' · ' },
       { text: '∇L(w)', label: '∇L(w) · gradient', gloss: 'Slope vector at w; subtracting it steps straight downhill.' },
     ],
     narrative: [
       'Widrow & Hoff’s 1960 ADALINE measured continuous error before thresholding, turning flat terraces into a smooth [[paraboloid]] where −[[gradient|gradient]] points downhill everywhere.',
-      'Yet the gradient only gives direction, not distance: too small a [[learning rate|learning-rate]] η crawls; too large leaps clear across the valley onto a higher opposite wall and explodes.',
+      'Yet the gradient only gives direction, not distance. Too small a [[learning rate|learning-rate]] η creeps. Past η = 0.98 on this bowl, each leap across the steepest direction overshoots by more than the last, and the ball ends by climbing out.',
     ],
     prompt:
-      'DRAG ◆ DRAG (w₁,w₂) anywhere up the 3D bowl rim, then test CREEP (0.08), IDEAL (0.32), ZIG-ZAG (0.94), and EXPLODE (1.12) while watching the coupled data residuals.',
+      'TRY THE FOUR STEP SIZES. From this start CREEP (0.08) arrives at step 18 and STEADY (0.32) at step 4. ZIG-ZAG (0.94) crosses the bottom on every step and still arrives at step 12. EXPLODE (1.12) lands higher each time and leaves the map at step 7. Then drag ◆ (w₁,w₂) and run them again.',
     digression: LEAST_SQUARES_DIGRESSION,
     defaultView: 'iso',
   },
@@ -77,20 +77,20 @@ export const CHAPTER_02_BEATS: readonly ChapterBeatSpec<Chapter02BeatId>[] = [
     shortLabel: 'THE RAVINE',
     era: 'ILL-CONDITIONED CURVATURE',
     title: 'TRAPPED IN A NARROW CANYON',
-    lede: 'When one direction is much steeper than another, plain gradient descent wastes steps bouncing wall to wall.',
-    equation: 'κ = λ_max / λ_min > 100 : 1   (−∇L ⊥ contours)',
+    lede: 'When one direction is far steeper than the other, the steep one limits the step size, and that step is tiny for the gentle one.',
+    equation: 'κ = λ_max / λ_min = 12.8 / 0.12 ≈ 107   (−∇L ⊥ contours)',
     equationParts: [
-      { text: 'κ = λ_max / λ_min > 100 : 1', label: 'κ · condition number', gloss: 'Ratio of steepest to shallowest wall slope. Over 100:1 means a steep, narrow canyon.' },
+      { text: 'κ = λ_max / λ_min = 12.8 / 0.12 ≈ 107', label: 'κ · condition number', gloss: 'The steepest curvature divided by the gentlest. Here the canyon is 107 times steeper across than along.' },
       { text: '   (' },
-      { text: '−∇L ⊥ contours', label: '−∇L ⊥ contours', gloss: 'Downhill always points perpendicular to elevation rings — across the canyon walls instead of along the floor.' },
+      { text: '−∇L ⊥ contours', label: '−∇L ⊥ contours', gloss: 'Downhill always points at right angles to the contour lines: mostly across the canyon, hardly at all along its floor.' },
       { text: ')' },
     ],
     narrative: [
       'Real networks rarely see round bowls. When one weight direction has a high [[condition number|condition-number]], the bowl stretches into a narrow canyon.',
-      'Because gradients always point perpendicular to [[contour lines|contour]], −[[gradient|gradient]] aims almost straight across the narrow walls instead of down the canyon floor — forcing [[SGD|sgd]] to ricochet side-to-side.',
+      'Because gradients point at right angles to [[contour lines|contour]], −[[gradient|gradient]] aims almost straight across the canyon. The steep wall allows no step size above 0.156 (2 ÷ 12.8). Just under it, [[gradient descent|sgd]] bounces from wall to wall, and each step closes under 2% of the distance left along the floor.',
     ],
     prompt:
-      'SCRUB RELIEF to 2D (or switch to TOP view) to see −∇L pointing perpendicular to the contour ovals, then lift back to 3D and advance to Beat 04 to unleash Momentum and Adam.',
+      'RUN THE THREE STEP SIZES. After 120 steps CRAWL (0.04) is still 1.35 from the minimum and WALL BOUNCE (0.148) is 0.28 from it. DIVERGE (0.162) leaves the map at step 9. Scrub RELIEF to 2D to see −∇L crossing the contour ovals, then go to Beat 04.',
     defaultView: 'iso',
   },
   {
@@ -109,10 +109,10 @@ export const CHAPTER_02_BEATS: readonly ChapterBeatSpec<Chapter02BeatId>[] = [
     ],
     narrative: [
       'Polyak’s 1964 [[Momentum|momentum]] gives the weight ball inertia: opposing wall bounces cancel out while downhill canyon velocity compounds.',
-      '[[RMSProp|rmsprop]] (2012) and [[Adam|adam]] (2014) go further, dividing each axis by its running gradient scale — damping steep canyon walls and amplifying tiny slopes to escape flat [[saddle|saddle]] ridges where [[SGD|sgd]] stalls.',
+      '[[RMSProp|rmsprop]] (2012) and [[Adam|adam]] (2014) divide each axis by its running gradient scale: shorter steps across a steep wall, longer ones where the slope is tiny. From the [[saddle|saddle]] ridge RMSProp is clear after 1 step and Adam after 3; [[SGD|sgd]] needs 20. Yet SGD settles first, at step 23, and Adam at 24.',
     ],
     prompt:
-      'DRAG ◆ DROP START anywhere across the 3D mountain to drop all 4 racers! Switch TERRAIN to SADDLE RIDGE (watch SGD stall while RMSProp/Adam escape) or DUAL BASINS (cross the watershed divide).',
+      'RUN THE RAVINE and read the order of arrival below. Then switch TERRAIN, or drag ◆ DROP START to move all four racers, and read it again.',
     defaultView: 'iso',
   },
 ];
