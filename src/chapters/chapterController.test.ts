@@ -39,6 +39,181 @@ function createStubSceneHost(): {
   return { host, views, disposed: () => isDisposed };
 }
 
+function stubCanvas2d(): void {
+  vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({
+    font: '',
+    textAlign: 'left',
+    textBaseline: 'middle',
+    fillStyle: '#fff',
+    clearRect: () => {},
+    fillText: () => {},
+    measureText: (t: string) => ({ width: t.length * 14 }),
+  } as unknown as CanvasRenderingContext2D);
+}
+
+describe('ChapterController reading card layout', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    document.body.replaceChildren();
+  });
+
+  it('keeps the lede, live hint and PREV/NEXT outside the folding detail body', () => {
+    stubCanvas2d();
+    const root = document.createElement('div');
+    document.body.appendChild(root);
+    const controller = new ChapterController({
+      root,
+      initialPaused: true,
+      createSceneController: () => createStubSceneHost().host,
+    });
+
+    const card = root.querySelector<HTMLElement>('.chapter-card')!;
+    const body = root.querySelector<HTMLElement>('[data-ch-field="cardBody"]')!;
+    const toggle = root.querySelector<HTMLButtonElement>('[data-chapter-action="toggle-card"]')!;
+    expect(body.hidden).toBe(false);
+    expect(toggle.getAttribute('aria-expanded')).toBe('true');
+
+    // Detail text folds; the parts needed to follow and advance the chapter do not.
+    for (const selector of ['[data-ch-field="equation"]', '[data-ch-field="prose"]', '[data-ch-field="prompt"]']) {
+      expect(body.querySelector(selector), selector).not.toBeNull();
+    }
+    for (const selector of [
+      '[data-ch-field="lede"]',
+      '[data-ch-field="liveHint"]',
+      '[data-chapter-action="prev-beat"]',
+      '[data-chapter-action="next-beat"]',
+    ]) {
+      expect(card.querySelector(selector), selector).not.toBeNull();
+      expect(body.querySelector(selector), selector).toBeNull();
+    }
+
+    toggle.click();
+    expect(body.hidden).toBe(true);
+    expect(card.classList.contains('is-collapsed')).toBe(true);
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+
+    // NEXT still works while the detail is folded.
+    root.querySelector<HTMLButtonElement>('[data-chapter-action="next-beat"]')!.click();
+    expect(controller.createHandle().activeBeatId).toBe('02-xor');
+    expect(body.hidden).toBe(true);
+
+    controller.dispose();
+  });
+
+  it('starts with the detail folded on narrow screens so the stage stays visible', () => {
+    stubCanvas2d();
+    const queries: string[] = [];
+    vi.spyOn(window, 'matchMedia').mockImplementation((query: string) => {
+      queries.push(query);
+      return { matches: true, media: query } as MediaQueryList;
+    });
+    const root = document.createElement('div');
+    document.body.appendChild(root);
+    const controller = new ChapterController({
+      root,
+      initialPaused: true,
+      createSceneController: () => createStubSceneHost().host,
+    });
+
+    expect(queries).toEqual(['(max-width: 820px)']);
+    expect(root.querySelector<HTMLElement>('[data-ch-field="cardBody"]')!.hidden).toBe(true);
+    expect(root.querySelector<HTMLElement>('[data-ch-field="lede"]')!.hidden).toBe(false);
+
+    controller.dispose();
+  });
+
+  it('puts the keyboard legend inside the dock so nothing has to be positioned around it', () => {
+    stubCanvas2d();
+    const root = document.createElement('div');
+    document.body.appendChild(root);
+    const controller = new ChapterController({
+      root,
+      initialPaused: true,
+      createSceneController: () => createStubSceneHost().host,
+    });
+
+    const legend = root.querySelector<HTMLElement>('.chapter-keys-banner')!;
+    expect(legend.closest('.chapter-toybar')).not.toBeNull();
+    expect(legend.hidden).toBe(true);
+    root.querySelector<HTMLButtonElement>('[data-chapter-action="keys"]')!.click();
+    expect(legend.hidden).toBe(false);
+
+    controller.dispose();
+  });
+
+  it('keeps every panel a direct child of the HUD grid, which is what stops them overlapping', () => {
+    stubCanvas2d();
+    const root = document.createElement('div');
+    document.body.appendChild(root);
+    const controller = new ChapterController({
+      root,
+      initialPaused: true,
+      createSceneController: () => createStubSceneHost().host,
+    });
+
+    const hud = root.querySelector<HTMLElement>('.chapter-hud')!;
+    const panels = Array.from(root.querySelectorAll<HTMLElement>('.panel'));
+    expect(panels.map((panel) => panel.className)).toEqual([
+      'panel chapter-nav',
+      'panel chapter-mode-switch',
+      'panel chapter-card',
+      'panel chapter-glossary',
+      'panel chapter-digression',
+      'panel chapter-toybar',
+    ]);
+    for (const panel of panels) {
+      expect(panel.parentElement, panel.className).toBe(hud);
+      // Placement belongs to the stylesheet grid; an inline offset would escape it.
+      expect(panel.getAttribute('style'), panel.className).toBeNull();
+    }
+    expect(hud.getAttribute('style')).toBeNull();
+
+    controller.dispose();
+  });
+
+  it('flags the HUD while a drawer is open, so a phone can show it in place of the card', () => {
+    stubCanvas2d();
+    const root = document.createElement('div');
+    document.body.appendChild(root);
+    const controller = new ChapterController({
+      root,
+      initialPaused: true,
+      createSceneController: () => createStubSceneHost().host,
+    });
+    const hud = root.querySelector<HTMLElement>('.chapter-hud')!;
+    const glossary = root.querySelector<HTMLElement>('.chapter-glossary')!;
+    const digression = root.querySelector<HTMLElement>('.chapter-digression')!;
+    const click = (action: string): void =>
+      root.querySelector<HTMLButtonElement>(`[data-chapter-action="${action}"]`)!.click();
+
+    expect(hud.classList.contains('has-drawer')).toBe(false);
+    click('glossary');
+    expect(hud.classList.contains('has-drawer')).toBe(true);
+    click('close-glossary');
+    expect(hud.classList.contains('has-drawer')).toBe(false);
+
+    // Only one drawer is ever open, so they can share a grid cell.
+    controller.createHandle().selectBeat('02-bowl');
+    click('digression');
+    expect(digression.hidden).toBe(false);
+    expect(hud.classList.contains('has-drawer')).toBe(true);
+    click('glossary');
+    expect(glossary.hidden).toBe(false);
+    expect(digression.hidden).toBe(true);
+    expect(hud.classList.contains('has-drawer')).toBe(true);
+
+    // Leaving for a beat with no digression must not leave the flag behind.
+    click('close-glossary');
+    click('digression');
+    expect(hud.classList.contains('has-drawer')).toBe(true);
+    controller.createHandle().selectBeat('01-linear');
+    expect(digression.hidden).toBe(true);
+    expect(hud.classList.contains('has-drawer')).toBe(false);
+
+    controller.dispose();
+  });
+});
+
 describe('ChapterController DOM & Choreography (Chapter 01)', () => {
   afterEach(() => {
     vi.restoreAllMocks();
@@ -266,6 +441,120 @@ describe('ChapterController DOM & Choreography (Chapter 01)', () => {
     );
 
     // Clean teardown
+    controller.dispose();
+    expect(stub.disposed()).toBe(true);
+  });
+
+  it('walks Chapter 03 -> Chapter 04 (DWG-004 Deep Learning): shapes, weight budget, LIFT and scoreboard', () => {
+    stubCanvas2d();
+    const root = document.createElement('div');
+    document.body.appendChild(root);
+    const stub = createStubSceneHost();
+    const controller = new ChapterController({
+      root,
+      initialChapterId: '03',
+      initialBeatId: '07-norm',
+      initialPaused: true,
+      createSceneController: () => stub.host,
+    });
+    const handle = controller.createHandle();
+    const button = (selector: string): HTMLButtonElement =>
+      root.querySelector<HTMLButtonElement>(`button${selector}`)!;
+    const field = (name: string): HTMLElement =>
+      root.querySelector<HTMLElement>(`[data-ch-field="${name}"]`)!;
+    const playing = (): boolean => button('[data-chapter-action="play"]').textContent === 'HALT';
+
+    // The last beat of Chapter 03 leads on to Chapter 04.
+    expect(button('[data-chapter-action="next-beat"]').textContent).toContain('CH.04');
+    button('[data-chapter-action="next-beat"]').click();
+    expect(handle.chapterId).toBe('04');
+    expect(handle.activeBeatId).toBe('01-border');
+    expect(handle.hiddenLayers).toEqual([8]);
+    expect(handle.step).toBe(0);
+    expect(playing()).toBe(false);
+    expect(field('parcelOut').textContent).toBe('PARCELS 0 / 23');
+
+    // Beat 01: a run ends at its 200-step budget, and further steps change nothing.
+    for (let i = 0; i < 205; i++) handle.stepOnce();
+    expect(handle.step).toBe(200);
+    expect(handle.accuracy).toBeGreaterThan(0.8);
+    expect(handle.errorCount).toBe(23 - handle.parcelsFound!);
+    expect(field('accOut').textContent).toBe(`${(handle.accuracy * 100).toFixed(1)}%`);
+    expect(field('liveHint').textContent).toContain('Run complete');
+    expect(button('[data-chapter-action="next-beat"]').classList.contains('is-ready')).toBe(true);
+
+    // RUN on a finished run starts it over.
+    handle.setRunning(true);
+    expect(handle.step).toBe(0);
+    handle.setRunning(false);
+
+    // Beat 02: the finished run is on the scoreboard; a width chip swaps the network and runs it.
+    button('[data-beat-tab="02-wide"]').click();
+    expect(handle.activeBeatId).toBe('02-wide');
+    expect(handle.hiddenLayers).toEqual([32]);
+    expect(field('scoreboard').textContent).toContain('1 × 8');
+    expect(button('[data-ch-shape="32"]').classList.contains('active')).toBe(true);
+    button('[data-ch-shape="240"]').click();
+    expect(handle.hiddenLayers).toEqual([240]);
+    expect(playing()).toBe(true);
+    expect(button('[data-ch-shape="240"]').classList.contains('active')).toBe(true);
+    expect(button('[data-chapter-action="next-beat"]').classList.contains('is-ready')).toBe(false);
+    handle.setRunning(false);
+
+    // Beat 03: WIDE has not been scored yet, so the beat opens on it; LIFT raises the sheet.
+    button('[data-beat-tab="03-depth"]').click();
+    expect(handle.hiddenLayers).toEqual([240]);
+    expect(playing()).toBe(false);
+    const lift = root.querySelector<HTMLInputElement>('input[data-ch-input="foldMorph"]')!;
+    lift.value = '0.6';
+    lift.dispatchEvent(new Event('input', { bubbles: true }));
+    expect(handle.foldMorph).toBeCloseTo(0.6, 5);
+    expect(field('foldOut').textContent).toBe('60%');
+    button('[data-ch-shape="16,16,16,16"]').click();
+    expect(handle.hiddenLayers).toEqual([16, 16, 16, 16]);
+    handle.setRunning(false);
+
+    // Beat 04: depth and width are picked separately and shapes over 1,500 weights are refused.
+    button('[data-beat-tab="04-build"]').click();
+    expect(handle.hiddenLayers).toEqual([16, 16, 16]);
+    expect(handle.foldMorph).toBe(0);
+    button('[data-ch-depth="6"]').click();
+    expect(handle.hiddenLayers).toEqual([16, 16, 16, 16, 16, 16]);
+    expect(playing()).toBe(false);
+    expect(button('[data-ch-width="32"]').disabled).toBe(true);
+    expect(button('[data-ch-width="240"]').disabled).toBe(true);
+    expect(button('[data-ch-width="8"]').disabled).toBe(false);
+    button('[data-ch-width="32"]').click();
+    expect(handle.hiddenLayers).toEqual([16, 16, 16, 16, 16, 16]);
+    button('[data-ch-depth="1"]').click();
+    expect(button('[data-ch-width="240"]').disabled).toBe(false);
+    button('[data-ch-width="4"]').click();
+    button('[data-ch-depth="2"]').click();
+    expect(handle.hiddenLayers).toEqual([4, 4]);
+    expect(field('scoreboard').textContent).not.toContain('2 × 4');
+    for (let i = 0; i < 200; i++) handle.stepOnce();
+    expect(field('scoreboard').textContent).toContain('2 × 4');
+    expect(field('scoreboard').textContent).toContain('1 × 8');
+    expect(field('parcelOut').textContent).toBe(`PARCELS ${handle.parcelsFound} / 23`);
+    expect(field('stepOut').textContent).toBe('200');
+
+    // The programmatic handle swaps shapes too, and starts the run.
+    handle.setHiddenLayers!([8, 8]);
+    expect(handle.hiddenLayers).toEqual([8, 8]);
+    expect(handle.step).toBe(0);
+    expect(playing()).toBe(true);
+
+    // While another chapter is open, a handle call meant for Chapter 04 is ignored.
+    button('[data-chapter-tab="01"]').click();
+    expect(handle.chapterId).toBe('01');
+    handle.setRunning(false);
+    handle.setHiddenLayers!([4]);
+    expect(handle.hiddenLayers).toEqual([8, 8]);
+    expect(playing()).toBe(false);
+    button('[data-chapter-tab="04"]').click();
+    expect(handle.chapterId).toBe('04');
+    expect(handle.hiddenLayers).toEqual([8]);
+
     controller.dispose();
     expect(stub.disposed()).toBe(true);
   });

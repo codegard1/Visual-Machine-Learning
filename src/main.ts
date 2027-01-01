@@ -11,6 +11,7 @@ import {
   beatsForChapter,
   ChapterController,
   inferChapterFromBeat,
+  MONOGRAPH_CHAPTERS,
   type ChapterBeatId,
   type ChapterHandle,
   type ChapterId,
@@ -165,20 +166,24 @@ if (benchId) {
   }
 }
 
+/** Accepts `3`, `03`, `ch03` or `dwg-003` for chapter 03, and likewise for every chapter. */
 function parseChapterParam(raw: string | null): ChapterId | undefined {
   if (!raw) return undefined;
   const clean = raw.trim().toLowerCase();
-  if (clean === '3' || clean === '03' || clean === 'ch03' || clean === 'dwg-003') return '03';
-  if (clean === '2' || clean === '02' || clean === 'ch02' || clean === 'dwg-002') return '02';
-  if (clean === '1' || clean === '01' || clean === 'ch01' || clean === 'dwg-001') return '01';
-  return undefined;
+  return MONOGRAPH_CHAPTERS.find(
+    (chapter) =>
+      clean === chapter.id ||
+      clean === String(Number(chapter.id)) ||
+      clean === `ch${chapter.id}` ||
+      clean === chapter.dwg.toLowerCase(),
+  )?.id;
 }
 
 function parseBeatParam(raw: string | null, chapterId?: ChapterId): ChapterBeatId | undefined {
   if (!raw) return undefined;
   const candidates = chapterId
     ? beatsForChapter(chapterId)
-    : [...beatsForChapter('01'), ...beatsForChapter('02'), ...beatsForChapter('03')];
+    : MONOGRAPH_CHAPTERS.flatMap((chapter) => beatsForChapter(chapter.id));
   const match = candidates.find((b) => b.id === raw || b.code === raw);
   return match?.id;
 }

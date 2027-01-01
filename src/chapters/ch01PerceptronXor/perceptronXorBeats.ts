@@ -1,0 +1,125 @@
+import type { Chapter01BeatId, ChapterBeatSpec } from '../types';
+
+export const CHAPTER_01_BEATS: readonly ChapterBeatSpec<Chapter01BeatId>[] = [
+  {
+    id: '01-linear',
+    code: '01',
+    shortLabel: 'LINEAR CUT',
+    era: '1958 · ROSENBLATT PERCEPTRON',
+    title: 'THE SINGLE STRAIGHT CUT',
+    lede: 'A single neuron draws one straight line across the floor to separate two groups of points.',
+    equation: 'ŷ = step(w₁·x₁ + w₂·x₂ + b)',
+    equationParts: [
+      { text: 'ŷ', label: 'ŷ · prediction', gloss: 'The model’s 0-or-1 guess for a point on the floor.' },
+      { text: ' = ' },
+      { text: 'step', label: 'step(·)', gloss: 'Outputs 1 if the total inside is ≥ 0, otherwise 0.' },
+      { text: '(' },
+      {
+        text: 'w₁·x₁ + w₂·x₂',
+        label: 'w · weighted sum',
+        gloss: 'Multiplies each coordinate (x₁, x₂) by a weight (w₁, w₂). The weight arrow sets the line’s angle.',
+        sceneKey: 'weight-tip',
+      },
+      { text: ' + ' },
+      {
+        text: 'b',
+        label: 'b · bias',
+        gloss: 'Offsets the sum to slide the line back and forth without rotating it.',
+        sceneKey: 'bias-anchor',
+      },
+      { text: ')' },
+    ],
+    narrative: [
+      'Frank Rosenblatt’s 1958 [[perceptron]] multiplies each coordinate by [[weights]], adds a [[bias]], and slices the 2D plane along one straight [[decision boundary|decision-boundary]].',
+      'For logic gates like OR and AND, the data is [[linearly separable|linearly-separable]]: one flat line puts every amber (1) and green (0) point on its own side.',
+    ],
+    prompt:
+      'DRAG ◆ DRAG w on the floor to rotate the weight vector by hand, drag ● SLIDE b to shift the line, or press STEP / RUN to watch Rosenblatt’s vector-addition rule.',
+    defaultView: 'top',
+  },
+  {
+    id: '02-xor',
+    code: '02',
+    shortLabel: 'XOR WALL',
+    era: '1969 · MINSKY & PAPERT',
+    title: 'THE LINEAR CONTRADICTION',
+    lede: 'XOR answers 1 only when its two inputs differ, and no single straight line can split those answers apart.',
+    equation: 'x₁ ⊕ x₂ :  (0,0),(1,1) → 0   vs   (0,1),(1,0) → 1',
+    equationParts: [
+      { text: 'x₁', label: 'x₁ · first input', gloss: 'Left-right position of a point on the floor: 0 or 1.' },
+      { text: ' ' },
+      { text: '⊕', label: '⊕ · XOR', gloss: 'Exclusive-or: the answer is 1 when exactly one of the two inputs is 1.' },
+      { text: ' ' },
+      { text: 'x₂', label: 'x₂ · second input', gloss: 'Front-back position of a point on the floor: 0 or 1.' },
+      { text: ' :  ' },
+      {
+        text: '(0,0),(1,1) → 0',
+        label: 'Matching inputs → 0',
+        gloss: 'When both inputs are the same the answer is 0. These two green corners share one diagonal.',
+        sceneKey: 'xor-diag-0',
+      },
+      { text: '   vs   ' },
+      {
+        text: '(0,1),(1,0) → 1',
+        label: 'Differing inputs → 1',
+        gloss: 'When the inputs differ the answer is 1. These two amber corners sit on the other diagonal, crossing the green one.',
+        sceneKey: 'xor-diag-1',
+      },
+    ],
+    narrative: [
+      'Plot the four input pairs as corners of a square. The matching pairs (answer 0, green) sit on one diagonal; the differing pairs (answer 1, amber) sit on the other. The dashed diagonals cross in the middle.',
+      'Any straight [[cut|decision-boundary]] that puts both amber corners on one side drags a green corner along with it. In 1969 Minsky & Papert proved a [[single-layer]] [[perceptron]] can never score better than 3 of 4 (75%) on [[XOR|xor]].',
+    ],
+    prompt:
+      'SPIN ◆ DRAG w a full 360° or press RUN. Watch how fixing any corner breaks another—then advance to Beat 03 to lift the sheet into 3D.',
+    defaultView: 'top',
+  },
+  {
+    id: '03-fold',
+    code: '03',
+    shortLabel: '3D FOLD',
+    era: '1986 · HIDDEN LAYER & BACKPROP',
+    title: 'FOLDING SPACE INTO 3D',
+    lede: 'If the line can’t bend, a hidden layer bends the floor itself into 3D so one flat cut separates XOR.',
+    equation: 'h = tanh(W₁·x + b₁) ∈ ℝ³   →   ŷ = σ(w₂ᵀ·h + b₂)',
+    equationParts: [
+      { text: 'h', label: 'h · hidden coordinates', gloss: 'Three new coordinates (H₁, H₂, H₃) computed for every floor point, lifting it into 3D.' },
+      { text: ' = ' },
+      { text: 'tanh', label: 'tanh(·)', gloss: 'Smooth S-curve that squashes values between −1 and +1, bending the sheet.' },
+      { text: '(W₁·x + b₁) ∈ ℝ³   →   ' },
+      { text: 'ŷ', label: 'ŷ · output probability', gloss: 'Final 0-to-1 score after slicing the 3D sheet with one flat plane.' },
+      { text: ' = ' },
+      { text: 'σ', label: 'σ · sigmoid', gloss: 'Smooth S-curve turning the 3D plane’s distance into a probability between 0 and 1.' },
+      { text: '(w₂ᵀ·h + b₂)' },
+    ],
+    narrative: [
+      'Instead of bending the output neuron — which is still just a flat plane — a 3-unit [[hidden layer|hidden-layer]] warps the 2D floor into 3D space (X = H₁, Y = H₂, Z = H₃) using [[tanh]].',
+      '[[Backpropagation|backpropagation]] lifts the two amber [[XOR|xor]] corners up while pressing the green corners down, letting one flat cyan 3D sheet slice cleanly between them.',
+    ],
+    prompt:
+      'DRAG ANYWHERE ON THE STAGE to turn the 3D manifold over in space, or scrub SPACE FOLD below to watch the flat 3D cut project onto the floor as a curved 2D boundary.',
+    defaultView: 'iso',
+  },
+  {
+    id: '04-toy',
+    code: '04',
+    shortLabel: 'ORIGAMI TOY',
+    era: 'UNIVERSAL APPROXIMATION · 3 → 9 → 81',
+    title: 'ORIGAMI CREASES & DOMES',
+    lede: 'Each ReLU neuron folds the floor along one straight crease; stack enough creases and they form any 3D shape.',
+    equation: 'h = ReLU(W₁·x + b₁) ∈ ℝᴴ,   H ∈ { 3, 9, 81 }',
+    equationParts: [
+      { text: 'h = ' },
+      { text: 'ReLU', label: 'ReLU · origami crease', gloss: 'Outputs 0 on one side of a hinge line and ramps up linearly on the other, creasing the sheet.' },
+      { text: '(W₁·x + b₁) ∈ ℝᴴ,   ' },
+      { text: 'H ∈ { 3, 9, 81 }', label: 'H · hidden units', gloss: 'Number of creases available: 3 makes a triangle tent; 81 coalesces into a smooth dome.' },
+    ],
+    narrative: [
+      'Each [[ReLU|relu]] hidden unit folds the input sheet along one dashed [[hinge line|hinge-line]] on the floor. On CONCENTRIC RINGS, 3 units can only fold a 3-sided triangle tent around the center.',
+      'Scale up to 9 and 81 units (3¹ → 3² → 9²): 81 straight creases coalesce into a smooth 3D dome — demonstrating [[universal approximation|universal-approximation]] in space.',
+    ],
+    prompt:
+      'SWITCH DATA to RINGS, toggle RELU (ORIGAMI), and step through UNITS: 3 → 9 → 81—then continue to Chapter 02 to see how weights actually navigate 3D loss mountains.',
+    defaultView: 'iso',
+  },
+];

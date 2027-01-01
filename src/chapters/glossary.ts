@@ -207,6 +207,26 @@ export const GLOSSARY = {
     definition:
       'Rescaling a layer’s activation vector to a steady unit size before the next weight matrix. Paired with +x skip connections, it prevents signals and gradients from compounding out of control across deep stacks.',
   },
+  enclave: {
+    term: 'enclave',
+    definition:
+      'A piece of one country’s land entirely surrounded by another country. Baarle has Belgian enclaves inside the Netherlands, with Dutch enclaves inside some of those.',
+  },
+  width: {
+    term: 'width',
+    definition:
+      'The number of neurons in one layer. A wider layer has more folds to place, but each fold is still made the same way.',
+  },
+  depth: {
+    term: 'depth',
+    definition:
+      'The number of layers stacked between input and output. Each layer works on what the layer below produced, so its folds build on the earlier ones.',
+  },
+  'linear-region': {
+    term: 'linear region',
+    definition:
+      'One of the flat pieces a ReLU network’s surface is made of. Inside a region no neuron switches on or off, so the output changes in a straight line; the fold lines are the region boundaries.',
+  },
 } as const satisfies Record<string, GlossaryEntry>;
 
 export type GlossaryId = keyof typeof GLOSSARY;
