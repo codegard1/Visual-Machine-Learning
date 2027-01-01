@@ -16,6 +16,7 @@ export {
   CHAPTER_02_BEATS,
   CHAPTER_03_BEATS,
   CHAPTER_04_BEATS,
+  CHAPTER_05_BEATS,
   inferChapterFromBeat,
   isChapterId,
 } from './registry';
@@ -67,6 +68,7 @@ export {
   type Chapter02BeatId,
   type Chapter03BeatId,
   type Chapter04BeatId,
+  type Chapter05BeatId,
   type ChapterBeatId,
   type ChapterBeatSpec,
   type ChapterHandle,

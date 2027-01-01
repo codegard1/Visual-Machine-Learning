@@ -9,6 +9,8 @@ import { BeatRoutedChapter } from './beatRouter';
 import { PHOTO_BEAT_ID, PhotoBeat, type PhotoSetLoader } from './ch01PerceptronXor/photoBeat';
 import { CHAPTER_04_BEATS } from './ch04DeepLearning/deepLearningBeats';
 import { DeepLearningChapter } from './ch04DeepLearning/deepLearningChapter';
+import { CHAPTER_05_BEATS } from './ch05AlexNet/alexNetBeats';
+import { AlexNetChapter } from './ch05AlexNet/alexNetChapter';
 import type { ChapterHost, ChapterModule } from './chapterModule';
 import {
   MONOGRAPH_CHAPTERS,
@@ -25,13 +27,14 @@ import {
  * `ChapterController` needs no change.
  */
 
-export { CHAPTER_01_BEATS, CHAPTER_02_BEATS, CHAPTER_03_BEATS, CHAPTER_04_BEATS };
+export { CHAPTER_01_BEATS, CHAPTER_02_BEATS, CHAPTER_03_BEATS, CHAPTER_04_BEATS, CHAPTER_05_BEATS };
 
 const BEATS_BY_CHAPTER: Readonly<Record<ChapterId, readonly ChapterBeatSpec[]>> = {
   '01': CHAPTER_01_BEATS,
   '02': CHAPTER_02_BEATS,
   '03': CHAPTER_03_BEATS,
   '04': CHAPTER_04_BEATS,
+  '05': CHAPTER_05_BEATS,
 };
 
 export function isChapterId(value: string | undefined): value is ChapterId {
@@ -99,7 +102,8 @@ export function createChapterModules(host: ChapterHost, options: ChapterModuleOp
   const ch02 = new LossLandscapesChapter(host);
   const ch03 = new BackpropChapter(host);
   const ch04 = new DeepLearningChapter(host);
-  const all: readonly ChapterModule[] = [ch01Routed, ch02, ch03, ch04];
+  const ch05 = new AlexNetChapter(host);
+  const all: readonly ChapterModule[] = [ch01Routed, ch02, ch03, ch04, ch05];
   const byId = (chapterId: ChapterId): ChapterModule =>
     all.find((chapter) => chapter.id === chapterId) ?? ch01;
 
@@ -194,6 +198,9 @@ export function createChapterModules(host: ChapterHost, options: ChapterModuleOp
         get watchedNeuron() {
           return ch04.watched;
         },
+        get convState() {
+          return ch05.convState;
+        },
         selectChapter: (chapterId) => shell.selectChapter(chapterId),
         selectBeat: (beatId) => shell.selectBeat(beatId),
         setRunning: (running) => shell.setRunning(running),
@@ -236,6 +243,11 @@ export function createChapterModules(host: ChapterHost, options: ChapterModuleOp
           if (target) ch04.watchNeuron(target.layer, target.index);
           else ch04.watchOutput();
         },
+        setTrainRegion: (region) => ch05.setTrainRegion(region),
+        setConvModel: (model) => ch05.setModel(model),
+        setHandKernel: (kind) => ch05.setHandKernel(kind),
+        selectPicture: (set, index) => ch05.selectPicture({ set, index }),
+        setAlexNetLayer: (index) => ch05.setLayer(index),
         openLab: () => shell.openLab(),
         getStats: () => shell.getStats(),
       };

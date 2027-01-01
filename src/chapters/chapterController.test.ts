@@ -1,9 +1,12 @@
 // @vitest-environment happy-dom
+import type * as THREE from 'three';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { VisualizationSceneHandle } from '../scene';
 import type { PhotoSet } from '../datasets/photoSet';
 import { makeTestPhotoSet } from '../datasets/photoSetTestKit';
 import { ChapterController, type ChapterSceneHost } from './chapterController';
+import type { ConvChapterState } from './ch05AlexNet/alexNetChapter';
+import { ConvStageView } from './ch05AlexNet/convStageView';
 
 function createStubSceneHost(): {
   host: ChapterSceneHost;
@@ -705,6 +708,219 @@ describe('ChapterController DOM & Choreography (Chapter 01)', () => {
     controller.dispose();
     expect(stub.disposed()).toBe(true);
     // About 2,200 training steps: well past the default five seconds when the suite runs in parallel.
+  }, 60_000);
+});
+
+describe('ChapterController DOM & Choreography (Chapter 05)', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    document.body.replaceChildren();
+  });
+
+  it('walks Chapter 04 -> Chapter 05 (DWG-005 AlexNet): both networks, the hand sweep, neighbours and the layers', () => {
+    stubCanvas2d();
+    const root = document.createElement('div');
+    document.body.appendChild(root);
+    const stub = createStubSceneHost();
+    const controller = new ChapterController({
+      root,
+      initialChapterId: '04',
+      initialBeatId: '06-build',
+      initialPaused: true,
+      createSceneController: () => stub.host,
+    });
+    const handle = controller.createHandle();
+    const button = (selector: string): HTMLButtonElement =>
+      root.querySelector<HTMLButtonElement>(`button${selector}`)!;
+    const field = (name: string): string =>
+      root.querySelector<HTMLElement>(`[data-ch-field="${name}"]`)!.textContent ?? '';
+    const playing = (): boolean => button('[data-chapter-action="play"]').textContent === 'HALT';
+    const ready = (): boolean =>
+      button('[data-chapter-action="next-beat"]').classList.contains('is-ready');
+    const state = (): ConvChapterState => handle.convState!;
+    const stage = (): ConvStageView => stub.mounted() as ConvStageView;
+    const steps = (count: number): void => {
+      for (let i = 0; i < count; i++) handle.stepOnce();
+    };
+    /** Which of the chapter's four drawings are switched on. */
+    const drawn = (): string[] =>
+      ['conv-wall', 'conv-window', 'conv-neighbours', 'conv-alexnet'].filter(
+        (name) => stage().root.getObjectByName(name)?.visible,
+      );
+    /** Wall pictures tinted red, which is how a wrongly named picture is drawn. */
+    const redTiles = (): number => {
+      const mesh = stage().root.getObjectByName('conv-wall-tiles') as THREE.Mesh;
+      const colors = mesh.geometry.getAttribute('color');
+      let red = 0;
+      for (let tile = 0; tile < colors.count / 4; tile++) {
+        if (colors.getY(tile * 4) < 0.5 * colors.getX(tile * 4)) red++;
+      }
+      return red;
+    };
+
+    // The last beat of Chapter 04 leads on to Chapter 05.
+    expect(button('[data-chapter-action="next-beat"]').textContent).toContain('CH.05');
+    button('[data-chapter-action="next-beat"]').click();
+    expect(handle.chapterId).toBe('05');
+    expect(handle.activeBeatId).toBe('01-position');
+    expect(stage()).toBeInstanceOf(ConvStageView);
+    expect(stage().currentLayout).toBe('wall');
+    expect(drawn()).toEqual(['conv-wall']);
+    expect(state()).toMatchObject({ model: 'dense', trainRegion: 'left', step: 0, weightCount: 8356 });
+    expect(field('convTrain')).toMatch(/^TRAINING \d+ \/ 240$/);
+    expect(field('liveHint')).toContain('Untrained: 8,356 random weights.');
+    expect(playing()).toBe(false);
+    expect(ready()).toBe(false);
+
+    // Beat 01: the dense network learns its pictures, half of the new ones, and guesses on the right.
+    steps(160);
+    expect(handle.step).toBe(160);
+    expect(field('convTrain')).toBe('TRAINING 236 / 240');
+    expect(field('convLeft')).toBe('NEW, LEFT 57 / 120');
+    expect(field('convRight')).toBe('NEW, RIGHT 21 / 120');
+    // Every wrongly named picture of the wall is red: 240 less the 57 and the 21.
+    expect(redTiles()).toBe(240 - 57 - 21);
+    expect(field('liveHint')).toContain(
+      'only 57 of 120 new ones from the same half and 21 of 120 from the half it never saw. A guess gets 30.',
+    );
+    expect(ready()).toBe(true);
+    // The run is over: a further step changes nothing.
+    handle.stepOnce();
+    expect(handle.step).toBe(160);
+    expect(field('convLeft')).toBe('NEW, LEFT 57 / 120');
+
+    // Pointing at a picture enlarges it; a gallery picture is not on this stage.
+    handle.selectPicture!('right', 3);
+    expect(state().selected).toEqual({ set: 'right', index: 3 });
+    handle.selectPicture!('gallery', 5);
+    expect(state().selected).toEqual({ set: 'right', index: 3 });
+
+    // EVERYWHERE starts the run over on pictures spread across the whole field.
+    button('[data-ch-conv-region="anywhere"]').click();
+    expect(state()).toMatchObject({ model: 'dense', trainRegion: 'anywhere', step: 0 });
+    expect(button('[data-ch-conv-region="anywhere"]').classList.contains('active')).toBe(true);
+    expect(button('[data-ch-conv-region="left"]').classList.contains('active')).toBe(false);
+    expect(playing()).toBe(false);
+    // This beat has one network only.
+    expect(root.querySelector('[data-ch-conv-model]')).toBeNull();
+    handle.setConvModel!('conv');
+    expect(state().model).toBe('dense');
+
+    // Beat 02: the hand sweep.
+    button('[data-beat-tab="02-window"]').click();
+    expect(handle.activeBeatId).toBe('02-window');
+    expect(stage().currentLayout).toBe('window');
+    expect(drawn()).toEqual(['conv-window']);
+    expect(field('convPosition')).toBe('POSITION 0 / 144');
+    expect(ready()).toBe(false);
+    handle.stepOnce();
+    expect(field('convPosition')).toBe('POSITION 1 / 144');
+    expect(field('convTotal')).toBe('TOTAL −1.00');
+    steps(143);
+    expect(handle.step).toBe(144);
+    expect(field('convPeak')).toBe('LARGEST 5.00');
+    expect(field('liveHint')).toContain('Sweep complete: the UPRIGHT kernel totals 5.00');
+    expect(field('liveHint')).toContain('Choose another kernel and sweep again.');
+    expect(ready()).toBe(true);
+    button('[data-ch-conv-kernel="2"]').click();
+    expect(state()).toMatchObject({ sweepKind: 2, sweepDone: 0, sweepPeak: 0 });
+    expect(button('[data-ch-conv-kernel="2"]').classList.contains('active')).toBe(true);
+    steps(144);
+    expect(field('convPeak')).toBe('LARGEST 1.50');
+    expect(field('liveHint')).toContain('never totals more than 1.50. This picture has no such stroke in it.');
+    expect(field('liveHint')).not.toContain('Choose another kernel');
+    // The training controls of the other beats do nothing here.
+    handle.setTrainRegion!('anywhere');
+    handle.setAlexNetLayer!(4);
+    expect(state().layer).toBe(0);
+
+    // Beat 03: the sliding kernels read both halves from left-half pictures alone.
+    button('[data-beat-tab="03-kernels"]').click();
+    expect(stage().currentLayout).toBe('wall');
+    expect(state()).toMatchObject({ model: 'conv', trainRegion: 'left', step: 0, weightCount: 184 });
+    expect(button('[data-ch-conv-model="conv"]').classList.contains('active')).toBe(true);
+    expect(ready()).toBe(false);
+    steps(160);
+    expect(field('convLeft')).toBe('NEW, LEFT 120 / 120');
+    expect(field('convRight')).toBe('NEW, RIGHT 120 / 120');
+    expect(drawn()).toEqual(['conv-wall']);
+    expect(redTiles()).toBe(0);
+    expect(field('liveHint')).toContain('a half in which it never saw a stroke, with 184 weights.');
+    expect(state().kernelFavourite).toHaveLength(6);
+    expect([...new Set(state().kernelFavourite.filter((kind) => kind >= 0))].sort()).toEqual([0, 1, 2, 3]);
+    expect(ready()).toBe(true);
+    button('[data-ch-conv-model="dense"]').click();
+    expect(state()).toMatchObject({ model: 'dense', trainRegion: 'left', step: 0, weightCount: 8356 });
+    expect(button('[data-ch-conv-model="dense"]').classList.contains('active')).toBe(true);
+
+    // Beat 04: nearest neighbours, by pixels and by the network's six numbers.
+    button('[data-beat-tab="04-neighbours"]').click();
+    expect(stage().currentLayout).toBe('neighbours');
+    expect(drawn()).toEqual(['conv-neighbours']);
+    expect(state()).toMatchObject({ model: 'conv', step: 0, query: 0, selected: { set: 'gallery', index: 0 } });
+    expect(field('convByPixels')).toBe('BY PIXELS 19 / 60');
+    const untrained = state().featureSameKind;
+    expect(untrained).toBeGreaterThan(19);
+    expect(untrained).toBeLessThan(60);
+    button('[data-ch-conv-query="1"]').click();
+    expect(state().query).toBe(1);
+    button('[data-ch-conv-query="-1"]').click();
+    button('[data-ch-conv-query="-1"]').click();
+    expect(state().query).toBe(59);
+    handle.selectPicture!('gallery', 7);
+    expect(state().query).toBe(7);
+    handle.selectPicture!('left', 2);
+    expect(state().selected).toEqual({ set: 'gallery', index: 7 });
+    expect(handle.step).toBe(0);
+    steps(160);
+    expect(field('convByPixels')).toBe('BY PIXELS 19 / 60');
+    expect(field('convByFeatures')).toBe('BY THE SIX NUMBERS 60 / 60');
+    expect(ready()).toBe(true);
+
+    // Beat 05: AlexNet, one layer at a time.
+    button('[data-beat-tab="05-alexnet"]').click();
+    expect(stage().currentLayout).toBe('alexnet');
+    expect(drawn()).toEqual(['conv-alexnet']);
+    expect(field('convLayer')).toBe('154,587 NUMBERS · NO WEIGHTS');
+    expect(ready()).toBe(false);
+    handle.stepOnce();
+    expect(state().layer).toBe(1);
+    expect(stage().layer).toBe(1);
+    expect(field('convLayer')).toBe('CONV 1 · 34,944 OF 60,965,224');
+    // STEP moves the mark on the dock's layer buttons too.
+    expect(button('[data-ch-conv-layer="1"]').classList.contains('active')).toBe(true);
+    expect(button('[data-ch-conv-layer="0"]').classList.contains('active')).toBe(false);
+    button('[data-ch-conv-layer="6"]').click();
+    expect(state().layer).toBe(6);
+    expect(button('[data-ch-conv-layer="6"]').classList.contains('active')).toBe(true);
+    expect(field('convLayer')).toBe('DENSE 6 · 37,752,832 OF 60,965,224');
+    steps(2);
+    expect(state().layer).toBe(8);
+    expect(field('liveHint')).toContain('hold 3.8% of the 60,965,224 weights');
+    expect(ready()).toBe(true);
+    handle.stepOnce();
+    expect(state().layer).toBe(8);
+
+    // While another chapter is open, a handle call meant for Chapter 05 is ignored.
+    button('[data-chapter-tab="01"]').click();
+    expect(handle.chapterId).toBe('01');
+    handle.setAlexNetLayer!(2);
+    handle.setHandKernel!(1);
+    handle.setTrainRegion!('anywhere');
+    handle.setConvModel!('dense');
+    handle.selectPicture!('left', 9);
+    expect(state()).toMatchObject({ layer: 8, sweepKind: 2, model: 'conv', trainRegion: 'left', step: 160 });
+    expect(state().selected).toEqual({ set: 'gallery', index: 7 });
+    expect(playing()).toBe(false);
+    // Coming back, the chapter opens on its first beat, untrained.
+    button('[data-chapter-tab="05"]').click();
+    expect(handle.chapterId).toBe('05');
+    expect(state()).toMatchObject({ layer: 8, sweepKind: 2, model: 'dense', trainRegion: 'left', step: 0 });
+    expect(state().selected).toEqual({ set: 'left', index: 0 });
+
+    controller.dispose();
+    expect(stub.disposed()).toBe(true);
+    // About 640 training steps and 290 sweep steps.
   }, 60_000);
 });
 

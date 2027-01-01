@@ -46,11 +46,16 @@ A new chapter also needs an entry in `MONOGRAPH_CHAPTERS`, a module listed in `c
 
 When a beat shares nothing with its chapter's engine (Chapter 01's photographs), write it as a `ChapterModule` of its own and register it as a guest: `new BeatRoutedChapter(host, BEATS, main, new Map([[beatId, guest]]))`. The router forwards every call to the module that owns `host.beatId` and mounts all the views as one `StageSwitch`, so the existing chapter module is not touched.
 
+### A chapter whose beats draw different things
+
+When the beats share an engine but not a drawing (Chapter 05: a wall of pictures, a hand sweep, a neighbour table, a layer diagram), keep one view with one `THREE.Group` per drawing and a `setLayout()` that shows one of them, and have `publish()` redraw only the group on the stage. Build every group once in the constructor so that switching beats allocates nothing. Test which groups are visible on each beat (`drawn()` in the Chapter 05 walk of `chapterController.test.ts`): a view that leaves every group switched on still passes a test that only asks the view which layout it thinks it has.
+
 ## Writing a beat
 
 - **Every number in beat text is measured.** Run the engine at the book's seed (`host.baseSeed`, 1958), over several random starts when the result varies, and write the range you saw ("eight to eleven of 23"), never the best run. Then pin the claim with a unit test that fails if the text stops being true (see the long-run test in `ch04DeepLearning/deepLearning.test.ts`).
 - **A hint states what the data shows, not what the lesson expects.** If a hint says a model memorised its training set, compute that from the held-out count and say the opposite when the count says the opposite.
 - **Say what limits the result.** If thirteen parcels hold fewer than ten sample points, the beat says so rather than letting the reader blame the network.
+- **One word, one meaning.** When the pictures have a left half and a right half, a correct answer is "correct", on the stage, in the dock and in the hints alike. Read every label again once the beat's subject has its own vocabulary.
 - Plain words, short sentences, no em-dashes. Define a term once and link it to the glossary; every `[[…]]` id must exist (`glossary.test.ts` checks).
 - `readyForNext` lights NEXT when the reader has done what the beat is for. Never make it depend on something that can fail to arrive: a beat whose data is missing must still let the reader move on.
 
@@ -58,6 +63,7 @@ When a beat shares nothing with its chapter's engine (Chapter 01's photographs),
 
 - `renderControls()` returns HTML. Rows are `.toy-row` with a `.toy-label`; readouts are `.toy-score` carrying `data-ch-field="name"`; buttons carry a `data-ch-*` attribute that `handleClick` reads from `button.dataset`. Toggles set `aria-pressed`.
 - `publish()` writes readouts through `host.controlsEl.querySelector('[data-ch-field="…"]')`. Call `host.renderControls()` only when the set of controls changes, and `host.syncPlayback()` after changing `host.running`.
+- STEP and RUN call `publish()`, not `renderControls()`. A button whose `active` state follows something STEP changes (Chapter 05's LAYER buttons) has to be updated in `publish()` too, or it keeps showing where the reader started.
 - Anything a test or a deep link needs goes on `ChapterHandle` as an optional member, wired in `registry.ts`. Handle methods must do nothing while their chapter or beat is not on screen; test that.
 - Tooltips on stage objects: the view reports hovers (`pickInspectable`, `onInspectableHover`), the module answers with `host.explainTip.showVirtual({ id, heading, body, clientX, clientY })` and clears with `hideUnpinnedVirtual()`. Refresh a pinned tooltip in `publish()` with `updateVirtualContent`.
 
@@ -67,7 +73,7 @@ The Monograph and the CAD Lab build into separate chunks (`index` and `workstati
 
 - Never import from `src/workstation.ts`, `src/model/registry.ts`, `src/hud/` or `src/game/` in `src/chapters/`. Small pure helpers such as `src/model/rng` are fine.
 - Import scene values by their own module (`../../scene/palette`, `../../scene/textSprite`, `../scene/sceneController`), never through the `../../scene` barrel, which re-exports every Lab view. Type-only imports from the barrel cost nothing.
-- After adding a chapter, read the chunk sizes `npm run build` prints. `index` must stay under 500 kB; the four chapters so far take about 35 to 75 kB each after minification, so when it gets close, load chapters on demand the way the Lab is loaded instead of raising the limit.
+- After adding a chapter, read the chunk sizes `npm run build` prints. `index` must stay under 500 kB. It stands at 466 kB with five chapters, which take about 35 to 75 kB each after minification, so a sixth chapter will not fit: load chapters on demand the way the Lab is loaded instead of raising the limit.
 - `e2e/modeSplit.spec.ts` checks in a browser that the book loads without requesting Lab code.
 
 ## Data that is not committed
@@ -79,6 +85,10 @@ Photographs and other bulky or licence-uncertain data stay out of git and out of
 - The production route is public and read-only: keep it rate-limited per address, cached in the function's memory, and never return a stored record without parsing it into a clean copy first.
 - Tests never need the real data: `makeTestPhotoSet` (`src/datasets/photoSetTestKit.ts`) makes small sets with known properties, and browser tests answer the request with `page.route`.
 - Record the source, and anything unverified about its licence, in `THIRD_PARTY_NOTICES.md` and in the pull request. Never put credentials in a script, a variable file or a test.
+
+## Engines that are fast in the app and slow in the tests
+
+Vitest reads an imported binding off its module every time it is used. An inner loop that counts to a constant imported from another file (`for (let k = 0; k < IMAGE_PIXELS; k++)`) ran ten times slower under test than in the app, and Chapter 05's measurement tests took 50 seconds until `convNetEngine.ts` took local copies (`const PIXELS = IMAGE_PIXELS`) for its hot loops. Constants declared in the same file do not have this cost. If a measurement test is slow, time training and scoring separately inside a test before changing the engine's arithmetic.
 
 ## Verification
 
