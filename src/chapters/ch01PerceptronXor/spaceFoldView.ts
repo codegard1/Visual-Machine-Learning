@@ -2,9 +2,11 @@ import * as THREE from 'three';
 import type { DecisionGridDescriptor } from '../../telemetry/types';
 import { disposeObject } from '../../scene/dispose';
 import { PALETTE } from '../../scene/palette';
+import { verdictBanner } from './perceptronHints';
 import {
   createDynamicTextSprite,
   createTextSprite,
+  stageText,
   type DynamicTextSprite,
 } from '../../scene/textSprite';
 import type { PipelineBounds, ViewOptions, VisualizationScene } from '../../scene/types';
@@ -16,6 +18,8 @@ import {
 } from './perceptronFoldEngine';
 
 const POINT_RADIUS = 0.135;
+/** How far a corner's label sits from its point, along the floor. */
+const POINT_LABEL_OFFSET = 0.42;
 const FOOTPRINT_HALF = 0.1;
 const HANDLE_Y = 0.075;
 const PLANE_HALF_SIZE = 3.95;
@@ -492,39 +496,23 @@ export class SpaceFoldView implements VisualizationScene<SpaceFoldPayload> {
     if (payload.mode === 'perceptron' && payload.linearModel) {
       const { w1, w2, bias } = payload.linearModel;
       this.equationBanner.setText(
-        `CUT: ${fmtSigned(w1)}·x₁ ${fmtSignedWithOp(w2)}·x₂ ${fmtSignedWithOp(bias)} = 0`,
+        stageText(`CUT: ${fmtSigned(w1)}·x₁ ${fmtSignedWithOp(w2)}·x₂ ${fmtSignedWithOp(bias)} = 0`),
         PALETTE.cyan,
       );
     } else if (payload.literalAxes) {
       this.equationBanner.setText(
-        `3-UNIT HIDDEN SPACE [${payload.activation.toUpperCase()}] · AXES: X=H₁  Y=H₂  Z=H₃`,
+        stageText(`3-UNIT HIDDEN SPACE [${payload.activation.toUpperCase()}] · AXES: X=H₁  Y=H₂  Z=H₃`),
         PALETTE.cyan,
       );
     } else {
       this.equationBanner.setText(
-        `${payload.hiddenUnits}-UNIT ${payload.activation.toUpperCase()} MANIFOLD · ${payload.hiddenUnits} CREASES → 3D OUTPUT SLICE`,
+        stageText(`${payload.hiddenUnits}-UNIT ${payload.activation.toUpperCase()} MANIFOLD · ${payload.hiddenUnits} CREASES → 3D OUTPUT SLICE`),
         PALETTE.cyan,
       );
     }
 
-    const pct = Math.round(payload.accuracy * 100);
-    const correct = payload.totalCount - payload.errorCount;
-    if (payload.errorCount === 0) {
-      this.verdictBanner.setText(
-        `SEPARATED · ${correct}/${payload.totalCount} (100%) · 0 ERRORS`,
-        PALETTE.phosphor,
-      );
-    } else if (payload.linearModel?.showXorDiagonals) {
-      this.verdictBanner.setText(
-        `XOR WALL · ${correct}/${payload.totalCount} (${pct}%) · ${payload.errorCount} UNSOLVABLE LINEAR ERROR${payload.errorCount === 1 ? '' : 'S'}`,
-        PALETTE.amber,
-      );
-    } else {
-      this.verdictBanner.setText(
-        `STEP ${String(payload.step).padStart(3, '0')} · ACCURACY ${pct}% · ${payload.errorCount} ERROR${payload.errorCount === 1 ? '' : 'S'}`,
-        PALETTE.amber,
-      );
-    }
+    const verdict = verdictBanner(payload);
+    this.verdictBanner.setText(stageText(verdict.text), verdict.tone === 'solved' ? PALETTE.phosphor : PALETTE.amber);
   }
 
   private syncMorphingSheetBuffers(payload: SpaceFoldPayload, snapImmediate: boolean): void {
@@ -849,7 +837,9 @@ export class SpaceFoldView implements VisualizationScene<SpaceFoldPayload> {
         const px = oneMinusTau * this.currPos2D[i3] + tau * this.currPos3D[i3];
         const py = oneMinusTau * this.currPos2D[i3 + 1] + tau * this.currPos3D[i3 + 1];
         const pz = oneMinusTau * this.currPos2D[i3 + 2] + tau * this.currPos3D[i3 + 2];
-        entry.sprite.position.set(px, py + 0.34, pz);
+        // Beside the point, on the side away from the centre: on top of it the marker hides the middle of the label.
+        const outward = Math.sign(this.currPos2D[i3 + 2]) * POINT_LABEL_OFFSET;
+        entry.sprite.position.set(px, py + 0.34, pz + outward);
       }
     }
 

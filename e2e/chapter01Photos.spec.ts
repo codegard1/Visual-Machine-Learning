@@ -49,7 +49,8 @@ test.describe('Chapter 01: the perceptron on photographs', () => {
     await page.click('button[data-chapter-action="play"]');
     await page.waitForFunction(() => window.__VML_CHAPTER__?.step === 240, null, { timeout: 60_000 });
     await expect(page.locator('button[data-chapter-action="play"]')).toHaveText('RUN');
-    await expect(page.locator('[data-ch-field="liveHint"]')).toContainText('One flat cut cannot sort this set');
+    await expect(page.locator('[data-ch-field="liveHint"]')).toContainText('6,000 photos shown');
+    await expect(page.locator('[data-ch-field="liveHint"]')).toContainText('of 200 are still on the wrong side');
     expect(await page.evaluate(() => window.__VML_CHAPTER__!.errorCount)).toBeGreaterThanOrEqual(50);
     await expect(page.locator('button[data-chapter-action="next-beat"]')).not.toHaveClass(/is-ready/);
 

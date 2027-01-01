@@ -12,6 +12,11 @@ Needs Python 3 with Pillow and NumPy. Each photo is cropped to its central squar
 grey, shrunk to 16 x 16 pixels and stored at 64 grey levels, one character per pixel. The
 first 1,000 photos (500 cats, 500 dogs, interleaved) are the ones the network learns from;
 the last 200 (100 of each, from the archive's validation folder) are never shown to it.
+
+Chapter 01 tells the reader that no flat cut sorts the 1,000 training photos. The script checks
+that before it writes the set: it looks for a weighted average of the cats that is, pixel for
+pixel, the same picture as a weighted average of the dogs. A flat cut would have to put that one
+picture on both sides, so finding it settles the question. The script stops if there is none.
 """
 import io
 import json
@@ -59,6 +64,47 @@ def interleave(cats: list[np.ndarray], dogs: list[np.ndarray]) -> tuple[list[np.
     return photos, labels
 
 
+def shared_blend(cats: np.ndarray, dogs: np.ndarray) -> tuple[np.ndarray, np.ndarray] | None:
+    """Weights for a blend of the cats and a blend of the dogs that are the same picture, or None.
+
+    Each set of weights is non-negative and sums to 1. They are found by non-negative least squares
+    (Lawson and Hanson's active-set method) on: blend of cats - blend of dogs = 0, both sums = 1.
+    """
+    system = np.vstack(
+        [
+            np.hstack([cats.T, -dogs.T]),
+            np.hstack([np.ones(len(cats)), np.zeros(len(dogs))]),
+            np.hstack([np.zeros(len(cats)), np.ones(len(dogs))]),
+        ]
+    )
+    target = np.concatenate([np.zeros(cats.shape[1]), [1.0, 1.0]])
+    count = system.shape[1]
+    active = np.zeros(count, dtype=bool)
+    weights = np.zeros(count)
+    for _ in range(3 * count):
+        pull = system.T @ (target - system @ weights)
+        pull[active] = -np.inf
+        if np.linalg.norm(system @ weights - target) < 1e-10 or pull.max() <= 1e-11:
+            break
+        active[int(np.argmax(pull))] = True
+        while True:
+            trial = np.zeros(count)
+            trial[active] = np.linalg.lstsq(system[:, active], target, rcond=None)[0]
+            if trial[active].min() > 0:
+                break
+            shrinking = active & (trial <= 0)
+            step = np.min(weights[shrinking] / (weights[shrinking] - trial[shrinking]))
+            weights = weights + step * (trial - weights)
+            active &= weights > 1e-13
+            weights[~active] = 0
+        weights = trial
+    cat_weights, dog_weights = weights[: len(cats)], weights[len(cats) :]
+    # The search is not trusted: the answer is checked directly.
+    same_picture = np.abs(cats.T @ cat_weights - dogs.T @ dog_weights).max() < 1e-9
+    proper = weights.min() >= 0 and abs(cat_weights.sum() - 1) < 1e-9 and abs(dog_weights.sum() - 1) < 1e-9
+    return (cat_weights, dog_weights) if same_picture and proper else None
+
+
 def main() -> None:
     if len(sys.argv) != 3:
         raise SystemExit(__doc__)
@@ -71,6 +117,18 @@ def main() -> None:
         thumbnails(archive, 'validation/dogs', HELD_OUT_PER_CLASS),
     )
     photos = train + held
+    pixels = np.array([photo.flatten() for photo in train], dtype=np.float64) / (len(ALPHABET) - 1)
+    is_dog = np.array([label == '1' for label in train_labels])
+    blend = shared_blend(pixels[~is_dog], pixels[is_dog])
+    if blend is None:
+        raise SystemExit(
+            'No blend of the cats matches a blend of the dogs, so a flat cut may sort these photos. '
+            'Chapter 01 says none does: do not install this set without changing that text.'
+        )
+    print(
+        f'no flat cut sorts the training photos: a blend of {int((blend[0] > 0).sum())} cats is the same '
+        f'picture as a blend of {int((blend[1] > 0).sum())} dogs'
+    )
     document = {
         'id': f'cats-dogs-{SIZE}',
         'kind': 'photo-set',

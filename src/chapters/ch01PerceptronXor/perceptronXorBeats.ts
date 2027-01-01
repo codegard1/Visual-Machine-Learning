@@ -31,7 +31,7 @@ export const CHAPTER_01_BEATS: readonly ChapterBeatSpec<Chapter01BeatId>[] = [
     ],
     narrative: [
       'Frank Rosenblatt’s 1958 [[perceptron]] multiplies each coordinate by [[weights]], adds a [[bias]], and slices the 2D plane along one straight [[decision boundary|decision-boundary]].',
-      'For logic gates like OR and AND, the data is [[linearly separable|linearly-separable]]: one flat line puts every amber (1) and green (0) point on its own side.',
+      'For logic gates like OR and AND, with each input written −1 for off and +1 for on, the data is [[linearly separable|linearly-separable]]: one flat line puts every amber (1) and green (0) point on its own side.',
     ],
     prompt:
       'DRAG ◆ DRAG w on the floor to rotate the weight vector by hand, drag ● SLIDE b to shift the line, or press STEP / RUN to watch Rosenblatt’s vector-addition rule.',
@@ -44,23 +44,23 @@ export const CHAPTER_01_BEATS: readonly ChapterBeatSpec<Chapter01BeatId>[] = [
     era: '1969 · MINSKY & PAPERT',
     title: 'THE LINEAR CONTRADICTION',
     lede: 'XOR answers 1 only when its two inputs differ, and no single straight line can split those answers apart.',
-    equation: 'x₁ ⊕ x₂ :  (0,0),(1,1) → 0   vs   (0,1),(1,0) → 1',
+    equation: 'x₁ ⊕ x₂ :  (−1,−1),(+1,+1) → 0   vs   (−1,+1),(+1,−1) → 1',
     equationParts: [
-      { text: 'x₁', label: 'x₁ · first input', gloss: 'Left-right position of a point on the floor: 0 or 1.' },
+      { text: 'x₁', label: 'x₁ · first input', gloss: 'Left-right position of a point on the floor: −1 for off, +1 for on.' },
       { text: ' ' },
-      { text: '⊕', label: '⊕ · XOR', gloss: 'Exclusive-or: the answer is 1 when exactly one of the two inputs is 1.' },
+      { text: '⊕', label: '⊕ · XOR', gloss: 'Exclusive-or: the answer is 1 when exactly one of the two inputs is on.' },
       { text: ' ' },
-      { text: 'x₂', label: 'x₂ · second input', gloss: 'Front-back position of a point on the floor: 0 or 1.' },
+      { text: 'x₂', label: 'x₂ · second input', gloss: 'Front-back position of a point on the floor: −1 for off, +1 for on.' },
       { text: ' :  ' },
       {
-        text: '(0,0),(1,1) → 0',
+        text: '(−1,−1),(+1,+1) → 0',
         label: 'Matching inputs → 0',
         gloss: 'When both inputs are the same the answer is 0. These two green corners share one diagonal.',
         sceneKey: 'xor-diag-0',
       },
       { text: '   vs   ' },
       {
-        text: '(0,1),(1,0) → 1',
+        text: '(−1,+1),(+1,−1) → 1',
         label: 'Differing inputs → 1',
         gloss: 'When the inputs differ the answer is 1. These two amber corners sit on the other diagonal, crossing the green one.',
         sceneKey: 'xor-diag-1',
@@ -71,7 +71,7 @@ export const CHAPTER_01_BEATS: readonly ChapterBeatSpec<Chapter01BeatId>[] = [
       'Any straight [[cut|decision-boundary]] that puts both amber corners on one side drags a green corner along with it. In 1969 Minsky & Papert proved a [[single-layer]] [[perceptron]] can never score better than 3 of 4 (75%) on [[XOR|xor]].',
     ],
     prompt:
-      'SPIN ◆ DRAG w a full 360° or press RUN. Watch how fixing any corner breaks another—then advance to Beat 03 to lift the sheet into 3D.',
+      'SPIN ◆ DRAG w a full 360° or press RUN, and read the count under this card: it never drops below 1 wrong. Then advance to Beat 03 to lift the sheet into 3D.',
     defaultView: 'top',
   },
   {
@@ -93,8 +93,8 @@ export const CHAPTER_01_BEATS: readonly ChapterBeatSpec<Chapter01BeatId>[] = [
       { text: '(w₂ᵀ·h + b₂)' },
     ],
     narrative: [
-      'Instead of bending the output neuron — which is still just a flat plane — a 3-unit [[hidden layer|hidden-layer]] warps the 2D floor into 3D space (X = H₁, Y = H₂, Z = H₃) using [[tanh]].',
-      '[[Backpropagation|backpropagation]] lifts the two amber [[XOR|xor]] corners up while pressing the green corners down, letting one flat cyan 3D sheet slice cleanly between them.',
+      'The output neuron still makes one flat cut. What changes is the space it cuts: a 3-unit [[hidden layer|hidden-layer]] warps the 2D floor into 3D (X = H₁, Y = H₂, Z = H₃) using [[tanh]].',
+      '[[Backpropagation|backpropagation]] moves the amber and the green [[XOR|xor]] points apart in that space until one flat cyan sheet passes between them.',
     ],
     prompt:
       'DRAG ANYWHERE ON THE STAGE to turn the 3D manifold over in space, or scrub SPACE FOLD below to watch the flat 3D cut project onto the floor as a curved 2D boundary.',
@@ -128,7 +128,7 @@ export const CHAPTER_01_BEATS: readonly ChapterBeatSpec<Chapter01BeatId>[] = [
     shortLabel: 'REAL PHOTOS',
     era: 'REAL DATA · 1,000 PHOTOGRAPHS OF CATS AND DOGS',
     title: 'THE SAME CUT, 256 DIMENSIONS UP',
-    lede: 'Give the same neuron 1,000 small photographs, each one a point with 256 coordinates, and ask it to cut the cats from the dogs.',
+    lede: 'Give the same neuron 1,000 small photographs and ask it to cut the cats from the dogs.',
     equation: 'ŷ = step(w₁·x₁ + w₂·x₂ + … + w₂₅₆·x₂₅₆ + b)',
     equationParts: [
       { text: 'ŷ', label: 'ŷ · answer', gloss: 'The neuron’s answer for one photo: DOG when the total is above zero, CAT otherwise. A tile on the wall turns red while its answer is wrong.' },
@@ -143,12 +143,11 @@ export const CHAPTER_01_BEATS: readonly ChapterBeatSpec<Chapter01BeatId>[] = [
       { text: ')' },
     ],
     narrative: [
-      'XOR is four points with two coordinates. A 16 × 16 grey photograph has 256, one brightness per pixel. To the [[perceptron]] it is still a point, and one neuron still makes one flat cut through the space, now with a [[weight|weights]] for every pixel.',
-      'All the neuron knows about a photo is one number: the weighted sum. The bar charts under the wall show that number for every photo, cats above the line and dogs below it. Where the two charts overlap, photos are on the wrong side, and they overlap however the weights are set, because this set is not [[linearly separable|linearly-separable]]. (That was checked with a linear program when the set was built.)',
-      'So Rosenblatt’s rule keeps correcting itself and keeps undoing what it had right, and the red never clears. Put one [[hidden layer|hidden-layer]] of 32 neurons in front and the same photos can all be sorted. The count for photos it was never shown tells the rest: fitting a set is not the same as knowing a cat from a dog.',
+      'A 16 × 16 grey photo is a point with 256 coordinates, one brightness per pixel. One neuron still makes one flat cut, with a [[weight|weights]] for every pixel. The bar charts show each photo’s weighted sum: where cats and dogs overlap, photos are on the wrong side.',
+      'They always overlap: this set is not [[linearly separable|linearly-separable]]. The script that builds it checks: some blend of the cats is the same picture as some blend of the dogs. One [[hidden layer|hidden-layer]] of 32 neurons sorts all 1,000. Read NEW PHOTOS RIGHT to see how much of that carries over.',
     ],
     prompt:
-      'PRESS RUN and watch the red tiles move about without ever clearing. Then choose ADD A HIDDEN LAYER and watch them go. Point at any photo to see its score, then continue to Chapter 02 to see how weights actually navigate 3D loss mountains.',
+      'PRESS RUN and watch the red tiles move about without clearing. Then choose ADD A HIDDEN LAYER and watch them go. Point at any photo to see its score.',
     defaultView: 'top',
   },
 ];

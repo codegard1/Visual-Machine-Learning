@@ -44,6 +44,12 @@ export interface PhotoClassifierPayload {
   readonly wrongCount: number;
   /** The fewest training photos wrong at any step of this run. */
   readonly bestWrongCount: number;
+  /** Training photos wrong before any step of this run. */
+  readonly startWrongCount: number;
+  /** Training photos the last step moved to the right side: 0 before the first step. */
+  readonly fixedLastStep: number;
+  /** Training photos the last step moved to the wrong side: 0 before the first step. */
+  readonly brokenLastStep: number;
   /** Held-out photos on the right side right now. */
   readonly heldOutRight: number;
   /** The model's output for each training photo; above zero means class 1. Reused between snapshots. */
@@ -98,6 +104,9 @@ export class PhotoClassifierEngine {
   readonly #history: Float32Array;
   #wrongCount = 0;
   #heldOutRight = 0;
+  #startWrong = 0;
+  #fixedLastStep = 0;
+  #brokenLastStep = 0;
 
   constructor(set: PhotoSet, config: PhotoClassifierConfig = {}) {
     this.#set = set;
@@ -195,6 +204,9 @@ export class PhotoClassifierEngine {
     this.#bestWrong = this.#set.trainCount;
     this.evaluate();
     this.#bestWrong = this.#wrongCount;
+    this.#startWrong = this.#wrongCount;
+    this.#fixedLastStep = 0;
+    this.#brokenLastStep = 0;
     this.#history.fill(0);
     this.#history[0] = this.#wrongCount / this.#set.trainCount;
   }
@@ -236,6 +248,9 @@ export class PhotoClassifierEngine {
       heldOutCount: this.#set.heldOut,
       wrongCount: this.#wrongCount,
       bestWrongCount: this.#bestWrong,
+      startWrongCount: this.#startWrong,
+      fixedLastStep: this.#fixedLastStep,
+      brokenLastStep: this.#brokenLastStep,
       heldOutRight: this.#heldOutRight,
       scores: this.#scores,
       wrong: this.#wrong,
@@ -348,11 +363,16 @@ export class PhotoClassifierEngine {
   private evaluate(): void {
     const { labels, trainCount, count } = this.#set;
     let wrong = 0;
+    let fixed = 0;
+    let broken = 0;
     let heldOutRight = 0;
     for (let photo = 0; photo < count; photo++) {
       const score = this.score(photo);
       const isWrong = score > 0 !== (labels[photo] === 1);
       if (photo < trainCount) {
+        const wasWrong = this.#wrong[photo] === 1;
+        if (wasWrong && !isWrong) fixed++;
+        else if (!wasWrong && isWrong) broken++;
         this.#scores[photo] = score;
         this.#wrong[photo] = isWrong ? 1 : 0;
         if (isWrong) wrong++;
@@ -361,6 +381,8 @@ export class PhotoClassifierEngine {
       }
     }
     this.#wrongCount = wrong;
+    this.#fixedLastStep = fixed;
+    this.#brokenLastStep = broken;
     this.#heldOutRight = heldOutRight;
   }
 }
