@@ -463,6 +463,8 @@ describe('ChapterController DOM & Choreography (Chapter 01)', () => {
     const field = (name: string): HTMLElement =>
       root.querySelector<HTMLElement>(`[data-ch-field="${name}"]`)!;
     const playing = (): boolean => button('[data-chapter-action="play"]').textContent === 'HALT';
+    const ready = (): boolean =>
+      button('[data-chapter-action="next-beat"]').classList.contains('is-ready');
 
     // The last beat of Chapter 03 leads on to Chapter 04.
     expect(button('[data-chapter-action="next-beat"]').textContent).toContain('CH.04');
@@ -514,9 +516,91 @@ describe('ChapterController DOM & Choreography (Chapter 01)', () => {
     expect(handle.hiddenLayers).toEqual([16, 16, 16, 16]);
     handle.setRunning(false);
 
-    // Beat 04: depth and width are picked separately and shapes over 1,500 weights are refused.
-    button('[data-beat-tab="04-build"]').click();
+    // POINTS and MISSES are switches, and they stay as set from beat to beat.
+    expect(button('[data-ch-show="misses"]').getAttribute('aria-pressed')).toBe('false');
+    button('[data-ch-show="misses"]').click();
+    expect(button('[data-ch-show="misses"]').getAttribute('aria-pressed')).toBe('true');
+    expect(button('[data-ch-show="points"]').getAttribute('aria-pressed')).toBe('false');
+    button('[data-ch-show="points"]').click();
+    expect(button('[data-ch-show="points"]').classList.contains('active')).toBe(true);
+    button('[data-ch-show="misses"]').click();
+    expect(button('[data-ch-show="misses"]').getAttribute('aria-pressed')).toBe('false');
+
+    // Beat 04: the inspector keeps the deep network that was being trained and singles out one
+    // neuron of its first layer, with the sheet fully raised.
+    for (let i = 0; i < 3; i++) handle.stepOnce();
+    button('[data-beat-tab="04-inside"]').click();
+    expect(handle.activeBeatId).toBe('04-inside');
+    expect(handle.hiddenLayers).toEqual([16, 16, 16, 16]);
+    expect(handle.step).toBe(3);
+    expect(handle.foldMorph).toBe(1);
+    expect(handle.watchedNeuron?.layer).toBe(0);
+    expect(field('neuronOut').textContent).toMatch(/^\d+ \/ 16 · ON OVER \d+%$/);
+    expect(field('liveHint').textContent).toContain('Layer 1, neuron');
+    const first = handle.watchedNeuron!.index;
+    button('[data-ch-neuron="1"]').click();
+    expect(handle.watchedNeuron).toEqual({ layer: 0, index: (first + 1) % 16 });
+    button('[data-ch-neuron="-1"]').click();
+    button('[data-ch-neuron="-1"]').click();
+    expect(handle.watchedNeuron).toEqual({ layer: 0, index: (first + 15) % 16 });
+    expect(field('neuronOut').textContent).toContain(`${((first + 15) % 16) + 1} / 16`);
+    // The stepper wraps round at both ends of a layer.
+    handle.watchNeuron!({ layer: 0, index: 15 });
+    button('[data-ch-neuron="1"]').click();
+    expect(handle.watchedNeuron).toEqual({ layer: 0, index: 0 });
+    button('[data-ch-neuron="-1"]').click();
+    expect(handle.watchedNeuron).toEqual({ layer: 0, index: 15 });
+    button('[data-ch-layer="3"]').click();
+    expect(handle.watchedNeuron?.layer).toBe(3);
+    expect(button('[data-ch-layer="3"]').classList.contains('active')).toBe(true);
+    expect(field('liveHint').textContent).toContain('Layer 4, neuron');
+    button('[data-ch-layer="out"]').click();
+    expect(handle.watchedNeuron).toBeNull();
+    expect(field('neuronOut').textContent).toBe('WHOLE NETWORK');
+    expect(button('[data-ch-neuron="1"]').disabled).toBe(true);
+    expect(button('[data-ch-layer="out"]').classList.contains('active')).toBe(true);
+    // NEXT waits until the run is finished and every layer has been looked at.
+    for (let i = 0; i < 200; i++) handle.stepOnce();
+    expect(handle.step).toBe(200);
+    expect(ready()).toBe(false);
+    button('[data-ch-layer="1"]').click();
+    expect(ready()).toBe(false);
+    handle.watchNeuron!({ layer: 2, index: 5 });
+    expect(handle.watchedNeuron).toEqual({ layer: 2, index: 5 });
+    expect(ready()).toBe(true);
+    handle.watchNeuron!(null);
+    expect(handle.watchedNeuron).toBeNull();
+    // Opened afresh from another beat, the inspector starts on an untrained deep network.
+    button('[data-beat-tab="01-border"]').click();
+    button('[data-beat-tab="04-inside"]').click();
+    expect(handle.step).toBe(0);
+    expect(handle.watchedNeuron?.layer).toBe(0);
+    expect(field('liveHint').textContent).toContain('untrained');
+    // Looking at every layer of an untrained network does not make NEXT ready.
+    for (const layer of [1, 2, 3]) button(`[data-ch-layer="${layer}"]`).click();
+    expect(ready()).toBe(false);
+
+    // Beat 05: both shapes get 1,000 steps, and NEW START reruns a shape from other weights.
+    button('[data-beat-tab="05-longer"]').click();
+    expect(handle.stepBudget).toBe(1000);
+    expect(handle.hiddenLayers).toEqual([240]);
+    expect(handle.watchedNeuron).toBeNull();
+    expect(handle.randomStart).toBe(0);
+    expect(playing()).toBe(false);
+    expect(button('[data-ch-new-start]').textContent).toContain('NO. 1');
+    button('[data-ch-new-start]').click();
+    expect(handle.randomStart).toBe(1);
+    expect(handle.hiddenLayers).toEqual([240]);
+    expect(playing()).toBe(true);
+    expect(button('[data-ch-new-start]').textContent).toContain('NO. 2');
+    handle.setRunning(false);
+    expect(field('scoreboard').textContent).toContain('RUNS');
+
+    // Beat 06: depth and width are picked separately and shapes over 1,500 weights are refused.
+    button('[data-beat-tab="06-build"]').click();
     expect(handle.hiddenLayers).toEqual([16, 16, 16]);
+    expect(handle.stepBudget).toBe(200);
+    expect(handle.randomStart).toBe(0);
     expect(handle.foldMorph).toBe(0);
     button('[data-ch-depth="6"]').click();
     expect(handle.hiddenLayers).toEqual([16, 16, 16, 16, 16, 16]);
@@ -526,6 +610,11 @@ describe('ChapterController DOM & Choreography (Chapter 01)', () => {
     expect(button('[data-ch-width="8"]').disabled).toBe(false);
     button('[data-ch-width="32"]').click();
     expect(handle.hiddenLayers).toEqual([16, 16, 16, 16, 16, 16]);
+    button('[data-ch-width="4"]').click();
+    expect(handle.hiddenLayers).toEqual([4, 4, 4, 4, 4, 4]);
+    // Four of this network's 24 neurons are dead before training starts, and the chip says so.
+    expect(field('parcelOut').textContent).toBe('PARCELS 0 / 23 · 4 DEAD');
+    button('[data-ch-width="16"]').click();
     button('[data-ch-depth="1"]').click();
     expect(button('[data-ch-width="240"]').disabled).toBe(false);
     button('[data-ch-width="4"]').click();
@@ -535,8 +624,47 @@ describe('ChapterController DOM & Choreography (Chapter 01)', () => {
     for (let i = 0; i < 200; i++) handle.stepOnce();
     expect(field('scoreboard').textContent).toContain('2 × 4');
     expect(field('scoreboard').textContent).toContain('1 × 8');
-    expect(field('parcelOut').textContent).toBe(`PARCELS ${handle.parcelsFound} / 23`);
+    expect(field('parcelOut').textContent).toContain(`PARCELS ${handle.parcelsFound} / 23`);
     expect(field('stepOut').textContent).toBe('200');
+
+    // A second run of the same shape from a new start joins its line on the scoreboard.
+    const line = (): string[] =>
+      [...field('scoreboard').querySelectorAll('.toy-score-row')]
+        .map((row) => [...row.children].map((cell) => cell.textContent ?? ''))
+        .find((cells) => cells[0] === '2 × 4')!;
+    expect(line().slice(1, 3)).toEqual(['37', '200']);
+    expect(line()[5]).toBe('1');
+    button('[data-ch-new-start]').click();
+    expect(handle.randomStart).toBe(1);
+    expect(handle.step).toBe(0);
+    handle.setRunning(false);
+    for (let i = 0; i < 200; i++) handle.stepOnce();
+    expect(line()[5]).toBe('2');
+    // Running the same start again replaces its own result instead of counting twice.
+    handle.setRunning(true);
+    handle.setRunning(false);
+    for (let i = 0; i < 200; i++) handle.stepOnce();
+    expect(line()[5]).toBe('2');
+
+    // The step budget is a choice here; changing it starts the network over without running it.
+    button('[data-ch-steps="1000"]').click();
+    expect(handle.stepBudget).toBe(1000);
+    expect(handle.step).toBe(0);
+    expect(playing()).toBe(false);
+    expect(button('[data-ch-steps="1000"]').classList.contains('active')).toBe(true);
+    for (let i = 0; i < 201; i++) handle.stepOnce();
+    expect(handle.step).toBe(201);
+    // The same shape at another step budget gets a line of its own.
+    for (let i = 201; i < 1000; i++) handle.stepOnce();
+    const lines = [...field('scoreboard').querySelectorAll('.toy-score-row')]
+      .map((row) => [...row.children].map((cell) => cell.textContent ?? ''))
+      .filter((cells) => cells[0] === '2 × 4');
+    expect(lines.map((cells) => [cells[2], cells[5]])).toEqual([
+      ['200', '2'],
+      ['1,000', '1'],
+    ]);
+    handle.setStepBudget!(200);
+    expect(handle.stepBudget).toBe(200);
 
     // The programmatic handle swaps shapes too, and starts the run.
     handle.setHiddenLayers!([8, 8]);
@@ -549,7 +677,13 @@ describe('ChapterController DOM & Choreography (Chapter 01)', () => {
     expect(handle.chapterId).toBe('01');
     handle.setRunning(false);
     handle.setHiddenLayers!([4]);
+    handle.setStepBudget!(1000);
+    handle.newRandomStart!();
+    handle.watchNeuron!({ layer: 0, index: 1 });
     expect(handle.hiddenLayers).toEqual([8, 8]);
+    expect(handle.stepBudget).toBe(200);
+    expect(handle.randomStart).toBe(1);
+    expect(handle.watchedNeuron).toBeNull();
     expect(playing()).toBe(false);
     button('[data-chapter-tab="04"]').click();
     expect(handle.chapterId).toBe('04');
@@ -557,5 +691,6 @@ describe('ChapterController DOM & Choreography (Chapter 01)', () => {
 
     controller.dispose();
     expect(stub.disposed()).toBe(true);
-  });
+    // About 2,200 training steps: well past the default five seconds when the suite runs in parallel.
+  }, 60_000);
 });

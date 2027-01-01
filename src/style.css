@@ -2571,8 +2571,24 @@ pre {
   white-space: nowrap;
 }
 
+/* The later beats add the step budget and the number of runs behind each line. */
+.toy-score-table.is-detailed {
+  grid-template-columns: minmax(0, 1.2fr) repeat(3, minmax(0, 0.9fr)) minmax(0, 1.3fr) minmax(0, 0.6fr);
+}
+
 .toy-score-row {
   display: contents;
+}
+
+.toy-score-row > span {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* An on/off switch sitting at the end of a readout row: it keeps its own width. */
+.toy-row .toy-toggle {
+  flex: 0 0 auto;
 }
 
 .toy-score-row.is-head > span {

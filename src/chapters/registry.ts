@@ -165,6 +165,15 @@ export function createChapterModules(host: ChapterHost): ChapterModules {
         get parcelsFound() {
           return ch04.parcelsFound;
         },
+        get stepBudget() {
+          return ch04.stepBudget;
+        },
+        get randomStart() {
+          return ch04.randomStart;
+        },
+        get watchedNeuron() {
+          return ch04.watched;
+        },
         selectChapter: (chapterId) => shell.selectChapter(chapterId),
         selectBeat: (beatId) => shell.selectBeat(beatId),
         setRunning: (running) => shell.setRunning(running),
@@ -200,6 +209,12 @@ export function createChapterModules(host: ChapterHost): ChapterModules {
         setClipGradients: (enabled) => ch03.setClipGradients(enabled),
         triggerWave: () => ch03.triggerWave(),
         setHiddenLayers: (layers) => ch04.setHiddenLayers(layers),
+        setStepBudget: (steps) => ch04.setStepBudget(steps),
+        newRandomStart: () => ch04.newRandomStart(),
+        watchNeuron: (target) => {
+          if (target) ch04.watchNeuron(target.layer, target.index);
+          else ch04.watchOutput();
+        },
         openLab: () => shell.openLab(),
         getStats: () => shell.getStats(),
       };

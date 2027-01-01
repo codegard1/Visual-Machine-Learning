@@ -12,7 +12,13 @@ export type Chapter03BeatId =
   | '05-deep'
   | '06-skip'
   | '07-norm';
-export type Chapter04BeatId = '01-border' | '02-wide' | '03-depth' | '04-build';
+export type Chapter04BeatId =
+  | '01-border'
+  | '02-wide'
+  | '03-depth'
+  | '04-inside'
+  | '05-longer'
+  | '06-build';
 export type ChapterBeatId =
   | Chapter01BeatId
   | Chapter02BeatId
@@ -155,6 +161,12 @@ export interface ChapterHandle {
   readonly hiddenLayers?: readonly number[];
   /** Chapter 04: parcels of the Baarle map the network has found so far. */
   readonly parcelsFound?: number;
+  /** Chapter 04: steps each run of the border network is given. */
+  readonly stepBudget?: number;
+  /** Chapter 04: which random start the network on screen began from (0 is the default). */
+  readonly randomStart?: number;
+  /** Chapter 04: the hidden neuron shown by itself, or `null` for the whole network. */
+  readonly watchedNeuron?: { readonly layer: number; readonly index: number } | null;
   selectChapter(chapterId: ChapterId): void;
   selectBeat(beatId: ChapterBeatId): void;
   setRunning(running: boolean): void;
@@ -180,6 +192,10 @@ export interface ChapterHandle {
   setClipGradients?(enabled: boolean): void;
   triggerWave?(): void;
   setHiddenLayers?(layers: readonly number[]): void;
+  setStepBudget?(steps: number): void;
+  newRandomStart?(): void;
+  /** Chapter 04: shows one hidden neuron by itself; pass `null` for the whole network again. */
+  watchNeuron?(target: { readonly layer: number; readonly index: number } | null): void;
   openLab(): void;
   getStats(): RendererStats;
 }
