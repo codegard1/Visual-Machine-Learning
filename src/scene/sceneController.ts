@@ -315,6 +315,11 @@ export class SceneController {
     return this.mounted.pickHandle(this.raycaster.ray);
   }
 
+  private pickInspectableAtClient(clientX: number, clientY: number): string | null {
+    if (!this.mounted?.pickInspectable || !this.updateRayFromClient(clientX, clientY)) return null;
+    return this.mounted.pickInspectable(this.raycaster.ray);
+  }
+
   private readonly onPointerDown = (e: PointerEvent): void => {
     if (e.button === 0 && !e.shiftKey) {
       const handleId = this.pickHandleAtClient(e.clientX, e.clientY);
@@ -367,6 +372,7 @@ export class SceneController {
         Math.hypot(e.clientX - this.dragging.startX, e.clientY - this.dragging.startY) > 4
       ) {
         this.dragging.moved = true;
+        this.mounted?.onInspectableHover?.(null, e.clientX, e.clientY);
       }
       if (!this.dragging.moved) return;
       const dx = e.clientX - this.dragging.x;
@@ -391,9 +397,19 @@ export class SceneController {
     const hoveredHandle = this.pickHandleAtClient(e.clientX, e.clientY);
     this.mounted?.setHoveredHandle?.(hoveredHandle);
     if (hoveredHandle !== null) {
+      this.mounted?.onInspectableHover?.(null, e.clientX, e.clientY);
       this.network?.setHoveredTarget(null);
       this.renderer.domElement.style.cursor = 'grab';
       return;
+    }
+    if (this.mounted?.pickInspectable) {
+      const inspectId = this.pickInspectableAtClient(e.clientX, e.clientY);
+      this.mounted.onInspectableHover?.(inspectId, e.clientX, e.clientY);
+      if (inspectId !== null) {
+        this.network?.setHoveredTarget(null);
+        this.renderer.domElement.style.cursor = 'pointer';
+        return;
+      }
     }
     const hit = this.pickTargetAtClient(e.clientX, e.clientY);
     this.network?.setHoveredTarget(hit);
@@ -416,6 +432,10 @@ export class SceneController {
     this.dragging = null;
     this.renderer.domElement.style.cursor = '';
     if (!wasClick) return;
+    if (this.mounted?.pickInspectable) {
+      const inspectId = this.pickInspectableAtClient(e.clientX, e.clientY);
+      this.mounted.onInspectableClick?.(inspectId, e.clientX, e.clientY);
+    }
     const hit = this.pickTargetAtClient(e.clientX, e.clientY);
     const same =
       hit !== null &&
@@ -437,6 +457,7 @@ export class SceneController {
 
   private readonly onPointerLeave = (): void => {
     this.mounted?.setHoveredHandle?.(null);
+    this.mounted?.onInspectableHover?.(null, 0, 0);
     this.network?.setHoveredTarget(null);
     this.renderer.domElement.style.cursor = '';
   };

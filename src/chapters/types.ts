@@ -1,10 +1,32 @@
 import type { RendererStats, ViewPreset } from '../scene';
 
-export type ChapterId = '01' | '02';
+export type ChapterId = '01' | '02' | '03' | '04';
 
-export type Chapter01BeatId = '01-linear' | '02-xor' | '03-fold' | '04-toy';
+export type Chapter01BeatId = '01-linear' | '02-xor' | '03-fold' | '04-toy' | '05-photos';
 export type Chapter02BeatId = '01-staircase' | '02-bowl' | '03-ravine' | '04-optimizers';
-export type ChapterBeatId = Chapter01BeatId | Chapter02BeatId;
+export type Chapter03BeatId =
+  | '01-credit'
+  | '02-chain'
+  | '03-vanish'
+  | '04-xor-backprop'
+  | '05-deep'
+  | '06-skip'
+  | '07-norm';
+export type Chapter04BeatId =
+  | '01-border'
+  | '02-wide'
+  | '03-depth'
+  | '04-inside'
+  | '05-longer'
+  | '06-build';
+export type ChapterBeatId =
+  | Chapter01BeatId
+  | Chapter02BeatId
+  | Chapter03BeatId
+  | Chapter04BeatId;
+
+export type BackpropPassMode = 'both' | 'forward' | 'backward';
+export type DeepActivation = 'sigmoid' | 'tanh' | 'relu';
 
 export type Chapter01Dataset =
   | 'or'
@@ -30,7 +52,10 @@ export type OptimizerRacerId = 'sgd' | 'momentum' | 'rmsprop' | 'adam';
 export interface ChapterMeta {
   readonly id: ChapterId;
   readonly dwg: string;
+  /** Tab label, shown after the chapter number (`01 · PERCEPTRON & XOR`). */
   readonly shortTitle: string;
+  /** One word for the card's NEXT button when it leads into this chapter (`CH.02: LOSS ▸`). */
+  readonly navLabel: string;
   readonly fullTitle: string;
 }
 
@@ -38,14 +63,30 @@ export const MONOGRAPH_CHAPTERS: readonly ChapterMeta[] = [
   {
     id: '01',
     dwg: 'DWG-001',
-    shortTitle: '01 · PERCEPTRON & XOR',
+    shortTitle: 'PERCEPTRON & XOR',
+    navLabel: 'PERCEPTRON',
     fullTitle: 'THE PERCEPTRON & THE XOR WALL',
   },
   {
     id: '02',
     dwg: 'DWG-002',
-    shortTitle: '02 · LOSS & GRADIENTS',
+    shortTitle: 'LOSS & GRADIENTS',
+    navLabel: 'LOSS',
     fullTitle: 'LOSS LANDSCAPES & GRADIENT DESCENT',
+  },
+  {
+    id: '03',
+    dwg: 'DWG-003',
+    shortTitle: 'BACKPROP',
+    navLabel: 'BACKPROP',
+    fullTitle: 'BACKPROPAGATION & THE CHAIN RULE',
+  },
+  {
+    id: '04',
+    dwg: 'DWG-004',
+    shortTitle: 'DEEP LEARNING',
+    navLabel: 'DEPTH',
+    fullTitle: 'DEEP LEARNING & THE BAARLE BORDER',
   },
 ];
 
@@ -108,6 +149,30 @@ export interface ChapterHandle {
   readonly dataset: Chapter01Dataset;
   readonly landscape?: LandscapeKind;
   readonly learningRate?: number;
+  readonly selectedSample?: number;
+  readonly passMode?: BackpropPassMode;
+  readonly saturationDrive?: number;
+  readonly deepActivation?: DeepActivation;
+  readonly deepWeightScale?: number;
+  readonly skipConnections?: boolean;
+  readonly layerNorm?: boolean;
+  readonly clipGradients?: boolean;
+  /** Chapter 01, photo beat: whether the photo set has arrived from the storage API. */
+  readonly photoSetStatus?: 'idle' | 'loading' | 'ready' | 'missing' | 'failed';
+  /** Chapter 01, photo beat: the model being trained on the photos. */
+  readonly photoModel?: 'perceptron' | 'hidden';
+  /** Chapter 01, photo beat: photos held back from training that the model gets right. */
+  readonly photosHeldOutRight?: number;
+  /** Chapter 04: neurons per hidden layer of the border network, input side first. */
+  readonly hiddenLayers?: readonly number[];
+  /** Chapter 04: parcels of the Baarle map the network has found so far. */
+  readonly parcelsFound?: number;
+  /** Chapter 04: steps each run of the border network is given. */
+  readonly stepBudget?: number;
+  /** Chapter 04: which random start the network on screen began from (0 is the default). */
+  readonly randomStart?: number;
+  /** Chapter 04: the hidden neuron shown by itself, or `null` for the whole network. */
+  readonly watchedNeuron?: { readonly layer: number; readonly index: number } | null;
   selectChapter(chapterId: ChapterId): void;
   selectBeat(beatId: ChapterBeatId): void;
   setRunning(running: boolean): void;
@@ -122,6 +187,22 @@ export interface ChapterHandle {
   setStartWeights?(w1: number, w2: number): void;
   setLandscape?(kind: LandscapeKind): void;
   setLearningRate?(lr: number): void;
+  setSelectedSample?(index: number): void;
+  setBackpropWeight?(edgeId: string, value: number): void;
+  setSaturationDrive?(drive: number): void;
+  setPassMode?(mode: BackpropPassMode): void;
+  setDeepActivation?(act: DeepActivation): void;
+  setDeepWeightScale?(scale: number): void;
+  setSkipConnections?(enabled: boolean): void;
+  setLayerNorm?(enabled: boolean): void;
+  setClipGradients?(enabled: boolean): void;
+  triggerWave?(): void;
+  setPhotoModel?(model: 'perceptron' | 'hidden'): void;
+  setHiddenLayers?(layers: readonly number[]): void;
+  setStepBudget?(steps: number): void;
+  newRandomStart?(): void;
+  /** Chapter 04: shows one hidden neuron by itself; pass `null` for the whole network again. */
+  watchNeuron?(target: { readonly layer: number; readonly index: number } | null): void;
   openLab(): void;
   getStats(): RendererStats;
 }

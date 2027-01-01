@@ -78,6 +78,12 @@ export interface VisualizationSceneHandle {
   dragHandle?(handleId: string, ray: THREE.Ray): void;
   /** Optional release hook invoked when an active handle drag completes or cancels. */
   endDragHandle?(handleId: string): void;
+  /** Optional ray-picking hook for inspectable 3D scene items (nodes/edges) that do not capture camera drag. */
+  pickInspectable?(ray: THREE.Ray): string | null;
+  /** Optional hover feedback hook when the pointer moves over/off an inspectable 3D item. */
+  onInspectableHover?(id: string | null, clientX: number, clientY: number): void;
+  /** Optional click hook when an inspectable 3D item (or empty canvas, id=null) is clicked without dragging. */
+  onInspectableClick?(id: string | null, clientX: number, clientY: number): void;
   /** Release GPU resources (geometries, materials, textures) and detach `root`; `SceneController` also ensures detachment on unmount. */
   dispose(): void;
 }

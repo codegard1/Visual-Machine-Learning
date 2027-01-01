@@ -28,6 +28,9 @@ data/*.db
 data/*.db-wal
 data/*.db-shm
 
+# Data sets installed by `npm run dataset:import` (kept out of the repository)
+data/datasets/
+
 # Playwright artifacts
 playwright-report/
 test-results/

@@ -10,6 +10,8 @@ import {
   validateImportRunPayload,
   validateSafeId,
 } from '../../src/server/apiGuards.ts';
+import type { PhotoSetDocument } from '../../src/datasets/photoSet.ts';
+import { DATASET_CACHE_CONTROL, readAtlasDataset } from '../../src/server/datasets.ts';
 import {
   enforceAtlasRateLimit,
   getAtlasDb,
@@ -50,9 +52,14 @@ export interface NetlifyApiDependencies {
   readonly getDb?: () => Promise<Db>;
   readonly enforceRateLimit?: (db: Db, ownerId: string, tier: RateLimitTier) => Promise<void>;
   readonly burstLimiter?: InMemoryBurstRateLimiter;
+  /** Data sets already read by this container; injected by tests to keep them apart. */
+  readonly datasetCache?: Map<string, PhotoSetDocument>;
 }
 
 const defaultBurstLimiter = new InMemoryBurstRateLimiter();
+const defaultDatasetCache = new Map<string, PhotoSetDocument>();
+/** How long a data set found missing is not looked up again, so strangers cannot make Atlas work. */
+const DATASET_MISS_TTL_MS = 60_000;
 
 /**
  * Creates a Netlify Functions v1 handler backed by MongoDB Atlas and secured by
@@ -65,6 +72,8 @@ export function createApiHandler(deps: NetlifyApiDependencies = {}): Handler {
   const getDb = deps.getDb ?? getAtlasDb;
   const enforceRateLimit = deps.enforceRateLimit ?? enforceAtlasRateLimit;
   const burstLimiter = deps.burstLimiter ?? defaultBurstLimiter;
+  const datasetCache = deps.datasetCache ?? defaultDatasetCache;
+  const datasetMisses = new Map<string, number>();
 
   return async (event: HandlerEvent, context: HandlerContext): Promise<HandlerResponse> => {
     try {
@@ -74,6 +83,27 @@ export function createApiHandler(deps: NetlifyApiDependencies = {}): Handler {
       if (pathname === '/api/health') {
         assertMethod(method, ['GET']);
         return jsonResponse(200, { ok: true, backend: 'atlas', authRequired: true });
+      }
+
+      // Data sets are public and read-only: the Monograph is read without signing in. Requests
+      // are limited per caller address, and a warm container answers repeats from memory, so
+      // Atlas is read once per data set (or once a minute while one is missing).
+      const datasetMatch = /^\/api\/datasets\/([^/]+)$/.exec(pathname);
+      if (datasetMatch) {
+        assertMethod(method, ['GET']);
+        const datasetId = validateSafeId(decodePathParam(datasetMatch[1]), 'datasetId');
+        burstLimiter.check(`anon:${clientAddress(event)}`, 'read');
+        let dataset = datasetCache.get(datasetId) ?? null;
+        if (!dataset && Date.now() - (datasetMisses.get(datasetId) ?? -Infinity) >= DATASET_MISS_TTL_MS) {
+          dataset = await readAtlasDataset(await getDb(), datasetId);
+          if (dataset) datasetCache.set(datasetId, dataset);
+          else {
+            if (datasetMisses.size > 100) datasetMisses.clear();
+            datasetMisses.set(datasetId, Date.now());
+          }
+        }
+        if (!dataset) throw new StorageNotFoundError(`Data set "${datasetId}" is not installed`);
+        return jsonResponse(200, { dataset }, { 'Cache-Control': DATASET_CACHE_CONTROL });
       }
 
       // Authenticate via Netlify Identity edge-verified clientContext
@@ -232,6 +262,11 @@ function extractAuthenticatedUserId(context: HandlerContext): string {
     throw new StorageAuthError('Authentication required. Please sign in with Netlify Identity.');
   }
   return user.sub.trim();
+}
+
+/** The caller's address as Netlify reports it; anonymous requests are rate-limited by it. */
+function clientAddress(event: HandlerEvent): string {
+  return getHeader(event.headers, 'x-nf-client-connection-ip')?.trim() || 'unknown';
 }
 
 function resolveRateLimitTier(method: string, pathname: string): RateLimitTier {

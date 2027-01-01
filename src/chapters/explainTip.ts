@@ -15,6 +15,16 @@ export interface ExplainTipOptions {
   readonly onEmphasis?: (sceneKey: string | null) => void;
 }
 
+export interface VirtualTipSpec {
+  readonly id: string;
+  readonly heading: string;
+  readonly body: string;
+  readonly clientX: number;
+  readonly clientY: number;
+  readonly sceneKey?: string;
+  readonly pinned?: boolean;
+}
+
 const TRIGGER_SELECTOR = '[data-tip-heading]';
 let tipIdCounter = 0;
 
@@ -25,6 +35,7 @@ export class ExplainTip {
   private readonly container: HTMLElement;
   private readonly onEmphasis: ((sceneKey: string | null) => void) | null;
   private activeTrigger: HTMLElement | null = null;
+  private activeVirtualId: string | null = null;
   private pinned = false;
   private disposed = false;
 
@@ -54,7 +65,11 @@ export class ExplainTip {
   }
 
   get isOpen(): boolean {
-    return this.activeTrigger !== null;
+    return this.activeTrigger !== null || this.activeVirtualId !== null;
+  }
+
+  get virtualId(): string | null {
+    return this.activeVirtualId;
   }
 
   get isPinned(): boolean {
@@ -68,6 +83,7 @@ export class ExplainTip {
     if (this.activeTrigger && this.activeTrigger !== trigger) {
       this.detachTrigger(this.activeTrigger);
     }
+    this.activeVirtualId = null;
     this.activeTrigger = trigger;
     this.pinned = pinned;
     trigger.classList.add('is-tip-active');
@@ -83,10 +99,42 @@ export class ExplainTip {
     this.onEmphasis?.(trigger.dataset.tipScene ?? null);
   }
 
+  showVirtual(spec: VirtualTipSpec): void {
+    if (this.disposed) return;
+    if (this.activeTrigger) {
+      this.detachTrigger(this.activeTrigger);
+      this.activeTrigger = null;
+    }
+    this.activeVirtualId = spec.id;
+    this.pinned = Boolean(spec.pinned);
+    this.headingEl.textContent = spec.heading;
+    this.headingEl.hidden = spec.heading.length === 0;
+    this.bodyEl.textContent = spec.body;
+    this.element.hidden = false;
+    this.positionAtPoint(spec.clientX, spec.clientY);
+    this.onEmphasis?.(spec.sceneKey ?? null);
+  }
+
+  updateVirtualContent(id: string, heading: string, body: string): void {
+    if (this.disposed || this.activeVirtualId !== id) return;
+    this.headingEl.textContent = heading;
+    this.headingEl.hidden = heading.length === 0;
+    this.bodyEl.textContent = body;
+  }
+
+  hideUnpinnedVirtual(): void {
+    if (this.activeVirtualId !== null && !this.pinned) {
+      this.hide();
+    }
+  }
+
   hide(): void {
-    if (!this.activeTrigger) return;
-    this.detachTrigger(this.activeTrigger);
-    this.activeTrigger = null;
+    if (!this.activeTrigger && this.activeVirtualId === null) return;
+    if (this.activeTrigger) {
+      this.detachTrigger(this.activeTrigger);
+      this.activeTrigger = null;
+    }
+    this.activeVirtualId = null;
     this.pinned = false;
     this.element.hidden = true;
     this.onEmphasis?.(null);
@@ -126,6 +174,25 @@ export class ExplainTip {
     let top = rect.bottom + 6;
     if (top + tipH > vh - margin) {
       top = Math.max(margin, rect.top - tipH - 6);
+    }
+    this.element.style.left = `${Math.round(left)}px`;
+    this.element.style.top = `${Math.round(top)}px`;
+  }
+
+  private positionAtPoint(clientX: number, clientY: number): void {
+    const vw = window.innerWidth || document.documentElement.clientWidth || 1024;
+    const vh = window.innerHeight || document.documentElement.clientHeight || 768;
+    const tipW = this.element.offsetWidth || 276;
+    const tipH = this.element.offsetHeight || 110;
+    const margin = 8;
+    let left = clientX + 14;
+    if (left + tipW > vw - margin) {
+      left = clientX - tipW - 14;
+    }
+    left = Math.max(margin, Math.min(left, vw - tipW - margin));
+    let top = clientY + 14;
+    if (top + tipH > vh - margin) {
+      top = Math.max(margin, clientY - tipH - 12);
     }
     this.element.style.left = `${Math.round(left)}px`;
     this.element.style.top = `${Math.round(top)}px`;
@@ -179,9 +246,19 @@ export class ExplainTip {
   };
 
   private readonly onDocumentPointerDown = (e: PointerEvent): void => {
-    if (!this.activeTrigger) return;
+    if (!this.activeTrigger && this.activeVirtualId === null) return;
     const target = e.target;
-    if (target instanceof Node && (this.element.contains(target) || this.activeTrigger.contains(target))) {
+    if (target instanceof Node && this.element.contains(target)) {
+      return;
+    }
+    if (
+      this.activeVirtualId !== null &&
+      target instanceof Element &&
+      target.classList.contains('viewport-canvas')
+    ) {
+      return;
+    }
+    if (this.activeTrigger && target instanceof Node && this.activeTrigger.contains(target)) {
       return;
     }
     if (this.triggerFrom(target)) return;
@@ -189,9 +266,9 @@ export class ExplainTip {
   };
 
   private readonly onKeyDown = (e: KeyboardEvent): void => {
-    if (e.key !== 'Escape' || !this.activeTrigger) return;
+    if (e.key !== 'Escape' || (!this.activeTrigger && this.activeVirtualId === null)) return;
     const trigger = this.activeTrigger;
     this.hide();
-    if (document.activeElement === trigger) trigger.blur();
+    if (trigger && document.activeElement === trigger) trigger.blur();
   };
 }

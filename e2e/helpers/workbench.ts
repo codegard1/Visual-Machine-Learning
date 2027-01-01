@@ -1,5 +1,6 @@
 import { expect, type Page } from '@playwright/test';
 import type { WorkbenchHandle } from '../../src/bench/workbench';
+import { drawOffDriverStartupNotices } from './driverNotices';
 import type { ViewPreset } from '../../src/scene/cameraRig';
 import type { RendererStats } from '../../src/scene/types';
 
@@ -26,6 +27,7 @@ export async function openWorkbench(
   page: Page,
   options: OpenWorkbenchOptions,
 ): Promise<WorkbenchSession> {
+  await drawOffDriverStartupNotices(page);
   const errors: string[] = [];
 
   page.on('pageerror', (err) => {
