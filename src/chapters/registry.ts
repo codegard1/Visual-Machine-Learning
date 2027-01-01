@@ -5,6 +5,8 @@ import { LossLandscapesChapter } from './ch02LossLandscapes/lossLandscapesChapte
 import { CHAPTER_03_BEATS } from './ch03Backprop/backpropBeats';
 import { BackpropChapter } from './ch03Backprop/backpropChapter';
 import type { BackpropEdgeId } from './ch03Backprop/backpropEngine';
+import { BeatRoutedChapter } from './beatRouter';
+import { PHOTO_BEAT_ID, PhotoBeat, type PhotoSetLoader } from './ch01PerceptronXor/photoBeat';
 import { CHAPTER_04_BEATS } from './ch04DeepLearning/deepLearningBeats';
 import { DeepLearningChapter } from './ch04DeepLearning/deepLearningChapter';
 import type { ChapterHost, ChapterModule } from './chapterModule';
@@ -83,12 +85,21 @@ export interface ChapterModules {
   buildHandle(shell: ChapterHandleShell): ChapterHandle;
 }
 
-export function createChapterModules(host: ChapterHost): ChapterModules {
+export interface ChapterModuleOptions {
+  /** Where Chapter 01's photo beat gets its photographs; the storage API unless told otherwise. */
+  readonly loadPhotoSet?: PhotoSetLoader;
+}
+
+export function createChapterModules(host: ChapterHost, options: ChapterModuleOptions = {}): ChapterModules {
   const ch01 = new PerceptronXorChapter(host);
+  // Chapter 01's last beat has an engine and a view of its own, so it is staged by a module
+  // of its own; the router sends every call to whichever module owns the beat on screen.
+  const photos = new PhotoBeat(host, options.loadPhotoSet);
+  const ch01Routed = new BeatRoutedChapter(host, CHAPTER_01_BEATS, ch01, new Map([[PHOTO_BEAT_ID, photos]]));
   const ch02 = new LossLandscapesChapter(host);
   const ch03 = new BackpropChapter(host);
   const ch04 = new DeepLearningChapter(host);
-  const all: readonly ChapterModule[] = [ch01, ch02, ch03, ch04];
+  const all: readonly ChapterModule[] = [ch01Routed, ch02, ch03, ch04];
   const byId = (chapterId: ChapterId): ChapterModule =>
     all.find((chapter) => chapter.id === chapterId) ?? ch01;
 
@@ -159,6 +170,15 @@ export function createChapterModules(host: ChapterHost): ChapterModules {
         get clipGradients() {
           return ch03.clipGradients;
         },
+        get photoSetStatus() {
+          return photos.photoSetStatus;
+        },
+        get photoModel() {
+          return photos.photoModel;
+        },
+        get photosHeldOutRight() {
+          return photos.heldOut.right;
+        },
         get hiddenLayers() {
           return ch04.hiddenLayers;
         },
@@ -208,6 +228,7 @@ export function createChapterModules(host: ChapterHost): ChapterModules {
         setLayerNorm: (enabled) => ch03.setLayerNorm(enabled),
         setClipGradients: (enabled) => ch03.setClipGradients(enabled),
         triggerWave: () => ch03.triggerWave(),
+        setPhotoModel: (model) => photos.setModel(model),
         setHiddenLayers: (layers) => ch04.setHiddenLayers(layers),
         setStepBudget: (steps) => ch04.setStepBudget(steps),
         newRandomStart: () => ch04.newRandomStart(),

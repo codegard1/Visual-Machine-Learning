@@ -86,6 +86,37 @@ The `WORK ORDERS` panel (left column) turns stage experiments into a game.
 - `COPY STAGE LINK` copies a URL such as `?stage=optimizer:adam,activation:relu`
   that reopens the app with those components mounted.
 
+## The Monograph
+
+The app opens on the Monograph, an interactive book in four chapters (the perceptron and XOR,
+loss and gradients, backpropagation, deep learning). Each chapter is a sequence of beats with a
+live stage; `?chapter=4&beat=05-longer` opens one directly. The CAD workstation described above
+is one click away (CAD LAB).
+
+### The photo set (Chapter 01, REAL PHOTOS)
+
+Chapter 01's last beat trains a perceptron on 1,000 small photographs of cats and dogs. The
+photographs are **not in this repository or in the app bundle**. The beat fetches them from the
+storage API (`GET /api/datasets/cats-dogs-16`, about 310 kB), which reads them
+from MongoDB in production and from the git-ignored folder `data/datasets/` in development.
+Until the set is installed the beat says so and the rest of the book works as usual.
+
+```bash
+# 1. Build the data set from a local copy of the source archive (Python 3, Pillow, NumPy).
+python3 scripts/photo-set-build.py cats_and_dogs_filtered.zip cats-dogs-16.json
+
+# 2. Install it for `npm run dev` (writes data/datasets/cats-dogs-16.json).
+npm run dataset:import -- cats-dogs-16.json --local-only
+
+# 3. Install it for the deployed site: the same command with the site's MongoDB settings.
+MONGODB_URI='mongodb+srv://...' MONGODB_DB_NAME='vml_cad' npm run dataset:import -- cats-dogs-16.json
+```
+
+Step 3 stores one document in the `datasets` collection. The deployed function answers for it
+without a sign-in (the book is public), read-only, rate-limited per address, and keeps it in
+memory between requests. See `THIRD_PARTY_NOTICES.md` for where the photographs come from and
+what is not yet known about their licence.
+
 ## Architecture
 
 ```
@@ -109,8 +140,10 @@ src/
 ├── game/              Work orders (missions.ts) and persisted progress, ranks, field notes (progress.ts)
 ├── scene/             three.js views: pipelineScene (slot layout), networkView, cameraRig, per-algorithm fixtures
 ├── hud/               DOM panels: pipelineConfigurator, gamePanel, inspectors, runScrubber, comparisonPanel
+├── chapters/          The Monograph: the chapter shell, one module per chapter, beat text and glossary
+├── datasets/          Data the app fetches instead of bundling (the photo-set format and loader)
 ├── storage/           Run and checkpoint repositories (memory, SQLite, MongoDB, HTTP client)
-├── server/            Storage API middleware and request guards
+├── server/            Storage API middleware, request guards and data-set storage
 ├── auth/              Identity client for the hosted storage backend
 └── bench/, fixtures/  Component workbench and its sample data
 ```

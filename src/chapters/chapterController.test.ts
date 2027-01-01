@@ -1,12 +1,16 @@
 // @vitest-environment happy-dom
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { VisualizationSceneHandle } from '../scene';
+import type { PhotoSet } from '../datasets/photoSet';
+import { makeTestPhotoSet } from '../datasets/photoSetTestKit';
 import { ChapterController, type ChapterSceneHost } from './chapterController';
 
 function createStubSceneHost(): {
   host: ChapterSceneHost;
   views: string[];
   disposed: () => boolean;
+  /** The stage view the shell last mounted. */
+  mounted: () => VisualizationSceneHandle | null;
 } {
   let mounted: VisualizationSceneHandle | null = null;
   let isDisposed = false;
@@ -36,7 +40,7 @@ function createStubSceneHost(): {
     },
   };
 
-  return { host, views, disposed: () => isDisposed };
+  return { host, views, disposed: () => isDisposed, mounted: () => mounted };
 }
 
 function stubCanvas2d(): void {
@@ -241,6 +245,7 @@ describe('ChapterController DOM & Choreography (Chapter 01)', () => {
       root,
       initialPaused: true,
       createSceneController: () => stub.host,
+      loadPhotoSet: async () => null,
       onOpenLab: () => {
         labOpened++;
       },
@@ -308,8 +313,16 @@ describe('ChapterController DOM & Choreography (Chapter 01)', () => {
     collapseBtn.click();
     expect(cardBody.hidden).toBe(false);
 
-    // Seamless cross-chapter flow: clicking NEXT at the end of Chapter 01 advances to Chapter 02!
+    // NEXT leads on to the chapter's last beat, the photographs, staged by a module of its own.
     const nextBtn = root.querySelector<HTMLButtonElement>('[data-chapter-action="next-beat"]')!;
+    expect(nextBtn.textContent).not.toContain('CH.02');
+    nextBtn.click();
+    expect(handle.activeBeatId).toBe('05-photos');
+    expect(stub.views.at(-1)).toBe('top');
+    expect(root.querySelector('button[data-ch-dataset]')).toBeNull();
+    expect(handle.photoSetStatus).toBe('loading');
+
+    // Seamless cross-chapter flow: clicking NEXT at the end of Chapter 01 advances to Chapter 02!
     expect(nextBtn.textContent).toContain('CH.02');
     nextBtn.click();
     expect(handle.chapterId).toBe('02');
@@ -693,4 +706,235 @@ describe('ChapterController DOM & Choreography (Chapter 01)', () => {
     expect(stub.disposed()).toBe(true);
     // About 2,200 training steps: well past the default five seconds when the suite runs in parallel.
   }, 60_000);
+});
+
+describe('ChapterController photo beat (Chapter 01, REAL PHOTOS)', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    document.body.replaceChildren();
+  });
+
+  function open(loadPhotoSet: (id: string) => Promise<PhotoSet | null>) {
+    stubCanvas2d();
+    const root = document.createElement('div');
+    document.body.appendChild(root);
+    const stub = createStubSceneHost();
+    const controller = new ChapterController({
+      root,
+      initialPaused: true,
+      initialBeatId: '05-photos',
+      createSceneController: () => stub.host,
+      loadPhotoSet,
+    });
+    const handle = controller.createHandle();
+    const button = (selector: string): HTMLButtonElement => root.querySelector<HTMLButtonElement>(selector)!;
+    const field = (name: string): HTMLElement => root.querySelector<HTMLElement>(`[data-ch-field="${name}"]`)!;
+    const ready = (): boolean => button('[data-chapter-action="next-beat"]').classList.contains('is-ready');
+    const arrived = (): Promise<void> => vi.waitFor(() => expect(handle.photoSetStatus).not.toBe('loading'));
+    return { root, stub, controller, handle, button, field, ready, arrived };
+  }
+
+  it('fetches the photos, fails to sort them with one neuron, then sorts them with a hidden layer', async () => {
+    const asked: string[] = [];
+    const { root, stub, controller, handle, button, field, ready, arrived } = open(async (id) => {
+      asked.push(id);
+      return makeTestPhotoSet({ kind: 'xor' });
+    });
+
+    // The beat opens before the photos have arrived.
+    expect(handle.chapterId).toBe('01');
+    expect(handle.activeBeatId).toBe('05-photos');
+    expect(stub.views.at(-1)).toBe('top');
+    expect(root.querySelector('[data-ch-field="title"]')?.textContent).toBe('THE SAME CUT, 256 DIMENSIONS UP');
+    expect(handle.photoSetStatus).toBe('loading');
+    expect(field('photoStatus').textContent).toContain('FETCHING');
+    expect(field('liveHint').textContent).toContain('Fetching');
+    expect(ready()).toBe(false);
+    handle.stepOnce();
+    expect(handle.step).toBe(0);
+
+    await arrived();
+    expect(asked).toEqual(['cats-dogs-16']);
+    expect(handle.photoSetStatus).toBe('ready');
+    expect(handle.photoModel).toBe('perceptron');
+    expect(button('[data-ch-photo-model="perceptron"]').classList.contains('active')).toBe(true);
+    expect(button('[data-ch-photo-model="perceptron"]').textContent).toContain('17 WEIGHTS');
+    expect(button('[data-ch-photo-model="hidden"]').textContent).toContain('577 WEIGHTS');
+    // Untrained: zero weights say CAT for all 200, so the 100 dogs are wrong.
+    expect(field('photoWrong').textContent).toBe('WRONG NOW 100 / 200');
+    expect(field('photoHeldOut').textContent).toBe('NEW PHOTOS RIGHT 20 / 40');
+    expect(field('accOut').textContent).toBe('100 / 200');
+    expect(field('liveHint').textContent).toContain('calls every photo a CAT');
+    expect(button('[data-chapter-action="play"]').textContent).toContain('RUN');
+
+    // One neuron: the whole budget, and never fewer than a quarter wrong.
+    for (let i = 0; i < 240; i++) {
+      handle.stepOnce();
+      expect(handle.errorCount).toBeGreaterThanOrEqual(50);
+    }
+    expect(handle.step).toBe(240);
+    handle.stepOnce();
+    expect(handle.step).toBe(240);
+    expect(field('liveHint').textContent).toContain('Run complete: shown every photo 30 times');
+    expect(field('liveHint').textContent).toContain('One flat cut cannot sort this set');
+    expect(field('photoBest').textContent).toMatch(/^FEWEST SO FAR \d+$/);
+    expect(handle.accuracy).toBeCloseTo(1 - handle.errorCount / 200, 6);
+    // NEXT waits for both models to have had their run.
+    expect(ready()).toBe(false);
+
+    // The hidden layer starts training at once.
+    button('[data-ch-photo-model="hidden"]').click();
+    expect(handle.photoModel).toBe('hidden');
+    expect(handle.step).toBe(0);
+    expect(button('[data-ch-photo-model="hidden"]').classList.contains('active')).toBe(true);
+    expect(button('[data-chapter-action="play"]').textContent).toContain('HALT');
+    handle.setRunning(false);
+    expect(field('liveHint').textContent).toContain('32 hidden neurons with random weights');
+    let steps = 0;
+    while (handle.errorCount > 0 && steps < 240) {
+      handle.stepOnce();
+      steps++;
+    }
+    expect(handle.errorCount).toBe(0);
+    expect(steps).toBeLessThan(240);
+    expect(field('photoWrong').textContent).toBe('WRONG NOW 0 / 200');
+    expect(field('liveHint').textContent).toContain(`All 200 photos are on the right side after ${steps} steps`);
+    // This made-up set has a rule to learn, and the held-out count shows that it was learned.
+    expect(handle.photosHeldOutRight).toBe(40);
+    expect(field('liveHint').textContent).toContain('so what it learned carries over');
+    expect(ready()).toBe(true);
+
+    // Pointing at a photo explains its score in terms of the model in use.
+    const tip = document.querySelector<HTMLElement>('.explain-tip')!;
+    const stage = stub.mounted()!;
+    stage.onInspectableHover!('photo:1', 40, 40);
+    expect(tip.hidden).toBe(false);
+    expect(tip.textContent).toContain('PHOTO 2 OF 200 · A DOG');
+    expect(tip.textContent).toContain('Each of the 32 hidden neurons adds up its 16 pixels');
+    expect(tip.textContent).toContain('so the model says DOG. Right.');
+    stage.onInspectableHover!(null, 0, 0);
+    expect(tip.hidden).toBe(true);
+
+    // RUN on a finished run starts it over.
+    button('[data-chapter-action="play"]').click();
+    expect(handle.step).toBeLessThan(steps);
+    expect(button('[data-chapter-action="play"]').textContent).toContain('HALT');
+
+    // RESET stops the run and returns to an untrained model of the same kind.
+    button('[data-chapter-action="reset"]').click();
+    expect(button('[data-chapter-action="play"]').textContent).toContain('RUN');
+    expect(handle.step).toBe(0);
+    expect(handle.photoModel).toBe('hidden');
+
+    // Leaving and coming back starts again from the single neuron; the photos are not fetched twice.
+    button('button[data-beat-tab="04-toy"]').click();
+    expect(handle.activeBeatId).toBe('04-toy');
+    expect(root.querySelector('[data-ch-photo-model]')).toBeNull();
+    expect(root.querySelector('button[data-ch-dataset="rings"]')).not.toBeNull();
+    // Away from the beat, the handle's model switch is ignored.
+    handle.setPhotoModel!('perceptron');
+    expect(handle.photoModel).toBe('hidden');
+    button('button[data-beat-tab="05-photos"]').click();
+    expect(handle.photoModel).toBe('perceptron');
+    expect(handle.step).toBe(0);
+    expect(field('photoWrong').textContent).toBe('WRONG NOW 100 / 200');
+    expect(asked).toEqual(['cats-dogs-16']);
+    stage.onInspectableHover!('photo:0', 40, 40);
+    expect(tip.textContent).toContain('PHOTO 1 OF 200 · A CAT');
+    expect(tip.textContent).toContain('Its 16 pixels, each multiplied by its weight and added up, come to 0.0');
+    expect(tip.textContent).toContain('That is at zero, so the model says CAT. Right.');
+    stage.onInspectableHover!(null, 0, 0);
+
+    // A run left half-way does not carry over to the next visit either.
+    for (let i = 0; i < 4; i++) handle.stepOnce();
+    expect(handle.step).toBe(4);
+    button('button[data-beat-tab="04-toy"]').click();
+    button('button[data-beat-tab="05-photos"]').click();
+    expect(handle.photoModel).toBe('perceptron');
+    expect(handle.step).toBe(0);
+    expect(field('photoWrong').textContent).toBe('WRONG NOW 100 / 200');
+
+    controller.dispose();
+    expect(stub.disposed()).toBe(true);
+  }, 60_000);
+
+  it('says the fit is memorised when it does not carry over to photos held back', async () => {
+    const { handle, field, arrived, controller } = open(async () =>
+      makeTestPhotoSet({ kind: 'noise', count: 100, heldOut: 40 }),
+    );
+    await arrived();
+
+    handle.setPhotoModel!('hidden');
+    handle.setRunning(false);
+    for (let i = 0; i < 240 && handle.errorCount > 0; i++) handle.stepOnce();
+
+    expect(handle.errorCount).toBe(0);
+    expect(handle.photosHeldOutRight).toBeLessThan(30);
+    expect(field('liveHint').textContent).toContain(`it gets ${handle.photosHeldOutRight} right: it has memorised this set`);
+    controller.dispose();
+  }, 60_000);
+
+  it('says plainly when the photo set is not installed, and lets the reader move on', async () => {
+    const { root, handle, button, field, ready, arrived, controller } = open(async () => null);
+    await arrived();
+
+    expect(handle.photoSetStatus).toBe('missing');
+    expect(field('photoStatus').textContent).toContain('PHOTO SET NOT INSTALLED');
+    expect(field('liveHint').textContent).toContain('not installed on this server');
+    expect(root.querySelector('[data-ch-photo-model]')).toBeNull();
+    expect(ready()).toBe(true);
+
+    // RUN, STEP and RESET have nothing to act on and do no harm.
+    button('[data-chapter-action="play"]').click();
+    handle.stepOnce();
+    button('[data-chapter-action="reset"]').click();
+    handle.setPhotoModel!('hidden');
+    expect(handle.step).toBe(0);
+    expect(handle.photoModel).toBe('perceptron');
+
+    button('[data-chapter-action="next-beat"]').click();
+    expect(handle.chapterId).toBe('02');
+    controller.dispose();
+  });
+
+  it('reports a photo set that failed to load', async () => {
+    const { handle, field, ready, arrived, controller } = open(async () => {
+      throw new Error('The photo set could not be loaded (HTTP 500)');
+    });
+    await arrived();
+
+    expect(handle.photoSetStatus).toBe('failed');
+    expect(field('photoStatus').textContent).toContain('FAILED TO LOAD');
+    expect(field('liveHint').textContent).toContain('HTTP 500');
+    expect(ready()).toBe(true);
+    controller.dispose();
+  });
+
+  it('does not fetch the photos until the beat is opened', async () => {
+    stubCanvas2d();
+    const root = document.createElement('div');
+    document.body.appendChild(root);
+    let asked = 0;
+    const controller = new ChapterController({
+      root,
+      initialPaused: true,
+      createSceneController: () => createStubSceneHost().host,
+      loadPhotoSet: async () => {
+        asked++;
+        return makeTestPhotoSet({ kind: 'xor' });
+      },
+    });
+    const handle = controller.createHandle();
+
+    expect(handle.activeBeatId).toBe('01-linear');
+    expect(handle.photoSetStatus).toBe('idle');
+    handle.selectBeat('04-toy');
+    handle.selectChapter('02');
+    expect(asked).toBe(0);
+
+    handle.selectBeat('05-photos');
+    expect(asked).toBe(1);
+    await vi.waitFor(() => expect(handle.photoSetStatus).toBe('ready'));
+    controller.dispose();
+  });
 });

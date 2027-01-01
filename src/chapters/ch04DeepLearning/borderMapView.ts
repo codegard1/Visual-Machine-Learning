@@ -34,7 +34,7 @@ const BELGIUM_COLOR = PALETTE.amber;
 const NETHERLANDS_COLOR = PALETTE.phosphor;
 const SURVEY_LINE_COLOR = new THREE.Color('#dff7ec');
 /** Lattice nodes the network gets wrong, when misses are shown. */
-const MISS_COLOR = new THREE.Color('#ff3d5a');
+const MISS_COLOR = PALETTE.alert;
 /** The fold of the one neuron being looked at. */
 const FOCUS_FOLD_COLOR = new THREE.Color('#ffffff');
 /**

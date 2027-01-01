@@ -12,6 +12,7 @@ import {
   adjacentChapter,
   beatsForChapter,
   createChapterModules,
+  type ChapterModuleOptions,
   inferChapterFromBeat,
   isChapterId,
   type ChapterModules,
@@ -53,6 +54,8 @@ export interface ChapterControllerOptions {
   readonly onOpenLab?: () => void;
   readonly onChapterChange?: (chapterId: ChapterId) => void;
   readonly createSceneController?: (container: HTMLElement) => ChapterSceneHost;
+  /** Test hook: where Chapter 01's photo beat gets its photographs instead of the storage API. */
+  readonly loadPhotoSet?: ChapterModuleOptions['loadPhotoSet'];
 }
 
 /**
@@ -136,7 +139,7 @@ export class ChapterController {
     this.baseSeed = options.seed ?? 1958;
     this.onOpenLabCallback = options.onOpenLab ?? null;
     this.onChapterChangeCallback = options.onChapterChange ?? null;
-    this.chapters = createChapterModules(this.createHost());
+    this.chapters = createChapterModules(this.createHost(), { loadPhotoSet: options.loadPhotoSet });
 
     const inferredChapter = inferChapterFromBeat(options.initialBeatId) ?? options.initialChapterId ?? '01';
     this.activeChapterId = inferredChapter;

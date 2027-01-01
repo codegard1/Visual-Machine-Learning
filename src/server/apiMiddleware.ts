@@ -8,6 +8,8 @@ import {
   StorageValidationError,
 } from '../storage/serialization.ts';
 import { DEFAULT_DB_PATH, SqliteStorageRepository } from '../storage/sqliteRepository.ts';
+import { isPhotoSetId } from '../datasets/photoSet.ts';
+import { DEFAULT_DATASET_DIR, readLocalDataset } from './datasets.ts';
 import type {
   CreateSavedPredictionInput,
   CreateTrainingRunInput,
@@ -24,6 +26,8 @@ export interface StorageApiMiddlewareOptions {
   readonly dbPath?: string;
   readonly repository?: StorageRepository;
   readonly maxBodyBytes?: number;
+  /** Folder that `GET /api/datasets/:id` serves from; see `npm run dataset:import`. */
+  readonly datasetDir?: string;
 }
 
 export type ConnectMiddleware = (
@@ -63,6 +67,7 @@ export function createStorageApiMiddleware(
 ): StorageApiMiddlewareHandle {
   const dbPath = options.dbPath ?? DEFAULT_DB_PATH;
   const maxBodyBytes = options.maxBodyBytes ?? DEFAULT_MAX_BODY_BYTES;
+  const datasetDir = options.datasetDir ?? DEFAULT_DATASET_DIR;
   let ownedRepo: SqliteStorageRepository | null = null;
   let closed = false;
 
@@ -91,7 +96,7 @@ export function createStorageApiMiddleware(
       return;
     }
 
-    void handleApiRequest(req, res, parsedUrl, getRepo, maxBodyBytes).catch((err) => {
+    void handleApiRequest(req, res, parsedUrl, getRepo, maxBodyBytes, datasetDir).catch((err) => {
       sendError(res, err);
     });
   };
@@ -105,6 +110,7 @@ async function handleApiRequest(
   url: URL,
   getRepo: () => StorageRepository,
   maxBodyBytes: number,
+  datasetDir: string,
 ): Promise<void> {
   const method = (req.method ?? 'GET').toUpperCase();
   const pathname = url.pathname;
@@ -112,6 +118,22 @@ async function handleApiRequest(
   if (pathname === '/api/health') {
     assertMethod(method, ['GET']);
     sendJson(res, 200, { ok: true });
+    return;
+  }
+
+  // Data sets (the Monograph's photo set) are read from a local folder in development.
+  const datasetMatch = /^\/api\/datasets\/([^/]+)$/.exec(pathname);
+  if (datasetMatch) {
+    assertMethod(method, ['GET']);
+    const datasetId = decodePathParam(datasetMatch[1]);
+    if (!isPhotoSetId(datasetId)) throw new StorageValidationError('datasetId contains invalid characters');
+    const dataset = readLocalDataset(datasetDir, datasetId);
+    if (!dataset) {
+      throw new StorageNotFoundError(
+        `Data set "${datasetId}" is not installed. Run: npm run dataset:import -- <file.json>`,
+      );
+    }
+    sendJson(res, 200, { dataset }, { 'Cache-Control': 'no-cache' });
     return;
   }
 

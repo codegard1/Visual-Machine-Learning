@@ -12,6 +12,7 @@ const BEATS: readonly ChapterBeatId[] = [
   '02-xor',
   '03-fold',
   '04-toy',
+  '05-photos',
   '01-staircase',
   '02-bowl',
   '03-ravine',

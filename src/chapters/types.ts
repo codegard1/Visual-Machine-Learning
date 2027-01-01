@@ -2,7 +2,7 @@ import type { RendererStats, ViewPreset } from '../scene';
 
 export type ChapterId = '01' | '02' | '03' | '04';
 
-export type Chapter01BeatId = '01-linear' | '02-xor' | '03-fold' | '04-toy';
+export type Chapter01BeatId = '01-linear' | '02-xor' | '03-fold' | '04-toy' | '05-photos';
 export type Chapter02BeatId = '01-staircase' | '02-bowl' | '03-ravine' | '04-optimizers';
 export type Chapter03BeatId =
   | '01-credit'
@@ -157,6 +157,12 @@ export interface ChapterHandle {
   readonly skipConnections?: boolean;
   readonly layerNorm?: boolean;
   readonly clipGradients?: boolean;
+  /** Chapter 01, photo beat: whether the photo set has arrived from the storage API. */
+  readonly photoSetStatus?: 'idle' | 'loading' | 'ready' | 'missing' | 'failed';
+  /** Chapter 01, photo beat: the model being trained on the photos. */
+  readonly photoModel?: 'perceptron' | 'hidden';
+  /** Chapter 01, photo beat: photos held back from training that the model gets right. */
+  readonly photosHeldOutRight?: number;
   /** Chapter 04: neurons per hidden layer of the border network, input side first. */
   readonly hiddenLayers?: readonly number[];
   /** Chapter 04: parcels of the Baarle map the network has found so far. */
@@ -191,6 +197,7 @@ export interface ChapterHandle {
   setLayerNorm?(enabled: boolean): void;
   setClipGradients?(enabled: boolean): void;
   triggerWave?(): void;
+  setPhotoModel?(model: 'perceptron' | 'hidden'): void;
   setHiddenLayers?(layers: readonly number[]): void;
   setStepBudget?(steps: number): void;
   newRandomStart?(): void;
