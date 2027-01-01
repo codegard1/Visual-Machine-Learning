@@ -2,7 +2,8 @@
  * Composition root:
  * - `?bench=<id>` boots the Isolated Visualization Workbench.
  * - `?lab=1` (or deep links carrying `?algo=`, `?stage=`, `?paused=`, `?step=` without `?chapter=`)
- *   boots the full multi-algorithm CAD Lab (`WorkstationController`).
+ *   boots the full multi-algorithm CAD Lab (`WorkstationController`). Its code is a chunk of its
+ *   own, fetched when the Lab is first opened, so the Monograph does not wait for it.
  * - Bare `/` or `?chapter=01|02` boots guided Monograph Mode (`ChapterController`),
  *   with seamless in-place switching between chapters and the full CAD Lab.
  */
@@ -16,8 +17,9 @@ import {
   type ChapterHandle,
   type ChapterId,
 } from './chapters';
+import { DeferredMode } from './deferredMode';
 import type { ViewPreset } from './scene';
-import { WorkstationController, type WorkstationHandle } from './workstation';
+import type { WorkstationHandle } from './workstation';
 
 declare global {
   interface Window {
@@ -58,7 +60,18 @@ if (benchId) {
   let activeDispose: (() => void) | null = null;
   let lastChapterId: ChapterId = '01';
 
+  const lab = new DeferredMode({
+    root: appRoot,
+    label: 'THE CAD LAB',
+    load: () => import('./workstation'),
+    backLabel: '◂ BACK TO THE MONOGRAPH',
+    onBack: () => mountChapterMode({ chapterId: lastChapterId, updateUrl: true }),
+  });
+  // Pointing at the CAD LAB button starts the fetch, so the click seldom has to wait for it.
+  const stopWarming = lab.warmOnIntent('[data-chapter-action="open-lab"]');
+
   const teardownActive = (): void => {
+    lab.cancel();
     delete window.__VML_WORKSTATION__;
     delete window.__VML_CHAPTER__;
     if (activeDispose) {
@@ -114,17 +127,19 @@ if (benchId) {
     if (opts.updateUrl) {
       window.history.replaceState(null, '', `${window.location.pathname}?lab=1`);
     }
-    const workstation = new WorkstationController({
-      root: appRoot,
-      initialAlgorithmId: opts.algo,
-      initialStep: opts.step,
-      initialPaused: opts.paused,
-      initialView: opts.view,
-      initialStage: opts.stage,
-      onOpenMonograph: () => mountChapterMode({ chapterId: lastChapterId, updateUrl: true }),
+    lab.open(({ WorkstationController }) => {
+      const workstation = new WorkstationController({
+        root: appRoot,
+        initialAlgorithmId: opts.algo,
+        initialStep: opts.step,
+        initialPaused: opts.paused,
+        initialView: opts.view,
+        initialStage: opts.stage,
+        onOpenMonograph: () => mountChapterMode({ chapterId: lastChapterId, updateUrl: true }),
+      });
+      window.__VML_WORKSTATION__ = workstation.createHandle();
+      activeDispose = () => workstation.dispose();
     });
-    window.__VML_WORKSTATION__ = workstation.createHandle();
-    activeDispose = () => workstation.dispose();
   };
 
   const stepParam = searchParams.get('step');
@@ -161,6 +176,7 @@ if (benchId) {
 
   if (import.meta.hot) {
     import.meta.hot.dispose(() => {
+      stopWarming();
       teardownActive();
     });
   }

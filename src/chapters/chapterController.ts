@@ -1,10 +1,7 @@
-import {
-  SceneController,
-  type RendererStats,
-  type ViewOptions,
-  type ViewPreset,
-  type VisualizationSceneHandle,
-} from '../scene';
+import type { RendererStats, ViewOptions, ViewPreset, VisualizationSceneHandle } from '../scene';
+// Imported from its own module, not the `../scene` barrel: the barrel re-exports every CAD Lab
+// view, and a value import through it would put them all in the Monograph's chunk.
+import { SceneController } from '../scene/sceneController';
 import type { ChapterHost, ChapterModule } from './chapterModule';
 import { ExplainTip } from './explainTip';
 import { getGlossaryEntry, listGlossaryEntries, parseGlossaryMarkup } from './glossary';

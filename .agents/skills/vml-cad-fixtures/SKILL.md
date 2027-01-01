@@ -71,6 +71,6 @@ When implementing or tuning a live algorithm visualization:
 Use the Node version in `.nvmrc`. Run after changes:
 1. `npm run typecheck` — strict TypeScript check of two projects (must exit 0). `tsconfig.json` covers `src` without Node types; `tsconfig.node.json` covers the paths that may use them (`src/storage`, `src/server`, `netlify`, `scripts`, `e2e`, the config files). A test that imports `node:fs` must live in one of those paths.
 2. `npm test` — Vitest suite, verifying `assertSceneLifecycle`, `assertFiniteGeometry`, `trackDisposals`, and fixture bit-identity.
-3. `npm run build` — production Vite build. Note the bundle size it prints and mention a change of more than a few kB.
+3. `npm run build` — production Vite build. Note the chunk sizes it prints and mention a change of more than a few kB. The CAD Lab (`workstation`) and the Monograph (`index`) are separate chunks and each must stay under 500 kB; see the chapters skill for what keeps them apart.
 4. `npm run test:e2e` — Playwright, when the change is visible in the browser. Screenshot tests compare against `e2e/__snapshots__`; update them only for a change you intended (`npm run test:e2e:update`).
 5. Preview in browser via the isolated workbench (`/?bench=<id>&fixture=<preset>&step=<n>`) or main workstation (`/?algo=<id>`). Look at the result: a scene can pass every test and still be clipped, mislabeled or unreadable.

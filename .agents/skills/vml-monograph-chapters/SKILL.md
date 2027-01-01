@@ -61,6 +61,15 @@ When a beat shares nothing with its chapter's engine (Chapter 01's photographs),
 - Anything a test or a deep link needs goes on `ChapterHandle` as an optional member, wired in `registry.ts`. Handle methods must do nothing while their chapter or beat is not on screen; test that.
 - Tooltips on stage objects: the view reports hovers (`pickInspectable`, `onInspectableHover`), the module answers with `host.explainTip.showVirtual({ id, heading, body, clientX, clientY })` and clears with `hideUnpinnedVirtual()`. Refresh a pinned tooltip in `publish()` with `updateVirtualContent`.
 
+## Staying out of the CAD Lab's chunk
+
+The Monograph and the CAD Lab build into separate chunks (`index` and `workstation`); `main.ts` fetches the Lab only when it is opened (`src/deferredMode.ts`). Nothing warns when chapter code pulls the Lab back in, so:
+
+- Never import from `src/workstation.ts`, `src/model/registry.ts`, `src/hud/` or `src/game/` in `src/chapters/`. Small pure helpers such as `src/model/rng` are fine.
+- Import scene values by their own module (`../../scene/palette`, `../../scene/textSprite`, `../scene/sceneController`), never through the `../../scene` barrel, which re-exports every Lab view. Type-only imports from the barrel cost nothing.
+- After adding a chapter, read the chunk sizes `npm run build` prints. `index` must stay under 500 kB; the four chapters so far take about 35 to 75 kB each after minification, so when it gets close, load chapters on demand the way the Lab is loaded instead of raising the limit.
+- `e2e/modeSplit.spec.ts` checks in a browser that the book loads without requesting Lab code.
+
 ## Data that is not committed
 
 Photographs and other bulky or licence-uncertain data stay out of git and out of the bundle.

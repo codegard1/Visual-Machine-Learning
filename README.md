@@ -121,8 +121,9 @@ what is not yet known about their licence.
 
 ```
 src/
-├── main.ts            Entry point: parses URL options (?stage=, ?view=, ?paused=) and mounts the Workstation
-├── workstation.ts     Composition root: simulation loop, scene, HUD panels, stage swaps, game layer, persistence
+├── main.ts            Entry point: parses URL options and mounts the Monograph, the CAD Lab or the workbench
+├── deferredMode.ts    Fetches the CAD Lab's code when the Lab is first opened (loading and failure notices)
+├── workstation.ts     The CAD Lab's composition root: simulation loop, scene, HUD panels, stage swaps, game layer, persistence
 ├── style.css          HUD theme (CSS custom properties mirror scene/palette.ts)
 ├── telemetry/         Shared types (descriptors, snapshots, hyperparameter specs) and the TelemetryStore
 ├── model/
@@ -181,3 +182,16 @@ Search the code for `EXTENSION POINT (Antigravity)`. Key seams:
 - `scene/sceneController.ts`: add post-processing (bloom, CRT) passes.
 - `hud/hud.ts`: add panels as independent `<section>`s.
 - `workstation.ts`: the only place that binds concrete implementations together.
+
+### Bundles
+
+The production build has two application chunks, each under Vite's 500 kB warning: `index` (the
+Monograph and the shared scene code) and `workstation` (the CAD Lab), next to the two three.js
+chunks set up in `vite.config.ts`. `main.ts` imports the Lab with a dynamic `import()`, so a reader
+of the Monograph does not download it; pointing at the CAD LAB button starts the fetch.
+
+The split holds only while the Monograph does not import Lab code. Two things undo it without any
+error: importing anything from `workstation.ts` outside `main.ts`'s dynamic import, and importing a
+value (not a type) through the `src/scene` barrel, which re-exports every Lab view. Import scene
+modules by their own path (`scene/sceneController`, `scene/palette`, ...). `npm run build` prints
+the chunk sizes, and `e2e/modeSplit.spec.ts` fails if the Monograph requests Lab code.
