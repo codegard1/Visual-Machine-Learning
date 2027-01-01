@@ -1,0 +1,80 @@
+---
+name: vml-monograph-chapters
+description: >-
+  Runbook for adding or changing chapters and beats of the Monograph, the
+  interactive book in Visual-Machine-Learning (src/chapters/): the
+  ChapterModule contract, beat text and its claims, dock controls, the
+  programmatic handle, data kept out of the repository, and the checks every
+  beat must pass.
+---
+
+# Monograph Chapters & Beats
+
+Use this skill when creating or updating:
+- A beat or a chapter in `src/chapters/`
+- A chapter's engine, stage view, dock controls or beat text
+- Data a beat needs that is too large, or too uncertain in licence, to commit
+
+The stage follows the CAD aesthetic in [vml-cad-fixtures](../vml-cad-fixtures/SKILL.md). This file covers what is particular to the book.
+
+## Map
+
+| Path | Holds |
+| :--- | :--- |
+| `src/chapters/chapterController.ts` | The shell: navigation, reading card, dock, RUN / STEP / RESET, NEXT. Knows nothing about any one chapter. |
+| `src/chapters/chapterModule.ts` | `ChapterModule` (what a chapter implements) and `ChapterHost` (what the shell gives it). |
+| `src/chapters/registry.ts` | Builds one module per chapter and assembles `window.__VML_CHAPTER__`. |
+| `src/chapters/types.ts` | `MONOGRAPH_CHAPTERS`, beat id unions, `ChapterBeatSpec`, `ChapterHandle`. |
+| `src/chapters/chNN…/` | Per chapter: `…Beats.ts` (text), `…Engine.ts` (the model, no DOM, no three.js), `…View.ts` (the stage), `…Chapter.ts` (the module), one test file. |
+| `src/chapters/beatRouter.ts` | `BeatRoutedChapter` and `StageSwitch`, for a beat staged by a module of its own. |
+| `src/chapters/glossary.ts` | Terms that beat text links to with `[[term]]` or `[[shown text|term-id]]`. |
+| `src/datasets/`, `src/server/datasets.ts` | Data fetched at run time instead of bundled. |
+
+`/?chapter=4&beat=05-longer` opens a beat directly.
+
+## Adding a beat to a chapter
+
+1. Add the id to the chapter's union in `types.ts` (`Chapter04BeatId`). Ids are unique across the whole book, not only the chapter; a test in `registry.test.ts` enforces it.
+2. Add the `ChapterBeatSpec` to the chapter's `…Beats.ts`: `lede` (one plain sentence), `equation` with `equationParts`, `narrative`, `prompt` (what to press and what to watch for), `defaultView`.
+3. Handle the beat in the module: `applyBeat` (configure the engine, set `host.running`), `publish` (`readyForNext`), `liveHint`, `renderControls`, `focusFor`, `is3DBeat`. Search the module for the previous last beat's id: several branches compare against it.
+4. Add the id to `BEATS` in `e2e/chapterLayout.spec.ts`, which checks at six viewports that no panel covers another.
+5. Extend the chapter's walk in `chapterController.test.ts`.
+
+A new chapter also needs an entry in `MONOGRAPH_CHAPTERS`, a module listed in `createChapterModules`, and its handle members wired in `buildHandle`.
+
+### A beat with its own engine and view
+
+When a beat shares nothing with its chapter's engine (Chapter 01's photographs), write it as a `ChapterModule` of its own and register it as a guest: `new BeatRoutedChapter(host, BEATS, main, new Map([[beatId, guest]]))`. The router forwards every call to the module that owns `host.beatId` and mounts all the views as one `StageSwitch`, so the existing chapter module is not touched.
+
+## Writing a beat
+
+- **Every number in beat text is measured.** Run the engine at the book's seed (`host.baseSeed`, 1958), over several random starts when the result varies, and write the range you saw ("eight to eleven of 23"), never the best run. Then pin the claim with a unit test that fails if the text stops being true (see the long-run test in `ch04DeepLearning/deepLearning.test.ts`).
+- **A hint states what the data shows, not what the lesson expects.** If a hint says a model memorised its training set, compute that from the held-out count and say the opposite when the count says the opposite.
+- **Say what limits the result.** If thirteen parcels hold fewer than ten sample points, the beat says so rather than letting the reader blame the network.
+- Plain words, short sentences, no em-dashes. Define a term once and link it to the glossary; every `[[…]]` id must exist (`glossary.test.ts` checks).
+- `readyForNext` lights NEXT when the reader has done what the beat is for. Never make it depend on something that can fail to arrive: a beat whose data is missing must still let the reader move on.
+
+## Dock controls and the handle
+
+- `renderControls()` returns HTML. Rows are `.toy-row` with a `.toy-label`; readouts are `.toy-score` carrying `data-ch-field="name"`; buttons carry a `data-ch-*` attribute that `handleClick` reads from `button.dataset`. Toggles set `aria-pressed`.
+- `publish()` writes readouts through `host.controlsEl.querySelector('[data-ch-field="…"]')`. Call `host.renderControls()` only when the set of controls changes, and `host.syncPlayback()` after changing `host.running`.
+- Anything a test or a deep link needs goes on `ChapterHandle` as an optional member, wired in `registry.ts`. Handle methods must do nothing while their chapter or beat is not on screen; test that.
+- Tooltips on stage objects: the view reports hovers (`pickInspectable`, `onInspectableHover`), the module answers with `host.explainTip.showVirtual({ id, heading, body, clientX, clientY })` and clears with `hideUnpinnedVirtual()`. Refresh a pinned tooltip in `publish()` with `updateVirtualContent`.
+
+## Data that is not committed
+
+Photographs and other bulky or licence-uncertain data stay out of git and out of the bundle.
+
+- Build a compact JSON document with a script in `scripts/` (`photo-set-build.py`), validate it with `parsePhotoSetDocument`, install it with `npm run dataset:import -- <file.json>`: always into the git-ignored `data/datasets/`, and into MongoDB when `MONGODB_URI` is set.
+- The app fetches it from `GET /api/datasets/:id` (`loadPhotoSet`). The loader resolves `null` when the set is not installed, and the beat shows a plain "not installed" state with the install command. The book must work without the data.
+- The production route is public and read-only: keep it rate-limited per address, cached in the function's memory, and never return a stored record without parsing it into a clean copy first.
+- Tests never need the real data: `makeTestPhotoSet` (`src/datasets/photoSetTestKit.ts`) makes small sets with known properties, and browser tests answer the request with `page.route`.
+- Record the source, and anything unverified about its licence, in `THIRD_PARTY_NOTICES.md` and in the pull request. Never put credentials in a script, a variable file or a test.
+
+## Verification
+
+1. `npm run typecheck`, `npm test`, `npm run build` (see the CAD skill for what each covers).
+2. Browser: `npx playwright test e2e/chapterLayout.spec.ts e2e/<chapter>.spec.ts --trace off`. The layout audit must pass for every beat; add a spec for behaviour a unit test cannot see (RUN halting by itself, tooltips, the stage loading data).
+3. Open the beat and look at it at 1280 × 720 in each state it can be in (untrained, mid-run, finished, data missing). Check that banners are not clipped and that every label says what the picture shows.
+4. For logic a reader's conclusion depends on (scoring rules, readiness, what gets painted red), break it on purpose and confirm a test fails. A test suite that passes with the rule inverted is not testing the rule.
+5. In the pull request, report measured effect sizes, what was not verified, and any licence question left open.

@@ -17,6 +17,7 @@ Authoritative visual, spatial, and lifecycle specifications extracted from `src/
 | Amber | `#ffb02e` | `PALETTE.amber` | `--amber` | Class 1, X axis, `h2` headings, high loss surface, `CONVERGED` badge |
 | Cyan | `#3ce6ff` | `PALETTE.cyan` | `--cyan` | Class 2, Z axis, `h3` headings, decision planes, highlight brackets, projections |
 | Magenta | `#ff4fd8` | `PALETTE.magenta` | `--magenta` | Class 3, Adam / 4th series, secondary planes |
+| Alert | `#ff3d5a` | `PALETTE.alert` | `--alert` | Mistakes only: misclassified lattice nodes, photos on the wrong side, wrong-side histogram bars |
 | Readout Text | `#b8ffd9` | — | `--text` | Primary monospace HUD body text |
 
 ### Series & Label Indexing Order
@@ -47,7 +48,8 @@ Multi-class / multi-series scenes cycle through `['phosphor', 'amber', 'cyan', '
   - `createTextSprite(text, color, worldHeight)` for static labels.
   - `createDynamicTextSprite(...)` when text updates frequently without reallocating textures.
   - `createFloorLabelStrip(...)` for aligned floor axis annotations.
-  - All three helpers automatically substitute a 1×1 `DataTexture` when `document` is undefined (Vitest headless Node environment).
+  - All three helpers automatically substitute a 1×1 `DataTexture` when `document` is undefined (Vitest headless Node environment). Under happy-dom they need a stubbed 2D context instead.
+  - `createDynamicTextSprite` renders a space as `␣`; pass no-break spaces for prose.
 
 ---
 
