@@ -6,10 +6,13 @@ import {
   createDynamicTextSprite,
   createTextSprite,
   type DynamicTextSprite,
+  stageText,
 } from '../../scene/textSprite';
 import type { PipelineBounds, ViewOptions, VisualizationScene } from '../../scene/types';
+import { landscapeBanner } from './landscapeHints';
 import {
   type CoupledDataSample,
+  curvatureAt,
   type LossLandscapePayload,
   SURFACE_BASE_Y,
   SURFACE_MAX_WORLD_Y,
@@ -383,39 +386,22 @@ export class LossLandscapeView implements VisualizationScene<LossLandscapePayloa
 
   private updateBanners(payload: LossLandscapePayload): void {
     const titleByKind: Record<LossLandscapePayload['landscape'], string> = {
-      'step-staircase': '0-1 STEP LOSS STAIRCASE · DISCRETE TERRACES (∇L = 0)',
-      'smooth-bowl': 'ADALINE SMOOTH MSE BOWL · CONTINUOUS PARABOLOID',
-      ravine: '100:1 ILL-CONDITIONED RAVINE · STEEP CROSS-CANYON WALLS',
-      saddle: 'SADDLE POINT RIDGE · L(w) = 1.35·w₂² − 0.95·w₁² + 0.26·w₁⁴',
-      banana: 'ROSENBROCK CURVED VALLEY · NON-LINEAR CORRIDOR',
-      'dual-minima': 'NON-CONVEX DUAL BASINS · GLOBAL vs LOCAL MINIMUM',
+      'step-staircase': 'MISTAKE COUNT · FLAT TERRACES, SLOPE 0',
+      'smooth-bowl': 'MEAN SQUARED ERROR · ONE SMOOTH BOWL',
+      ravine: `RAVINE · ${ravineSteepness()}× STEEPER ACROSS THAN ALONG`,
+      saddle: 'SADDLE · DOWN ALONG w₁, UP ALONG w₂',
+      banana: 'ROSENBROCK · A CURVED VALLEY',
+      'dual-minima': 'TWO BASINS · ONE DEEPER THAN THE OTHER',
     };
-    this.topBanner.setText(titleByKind[payload.landscape], PALETTE.cyan);
+    this.topBanner.setText(stageText(titleByKind[payload.landscape]), PALETTE.cyan);
 
-    if (payload.stalledOnPlateau) {
-      this.bottomBanner.setText(
-        `STALLED ON FLAT TERRACE · |∇L| = 0.000 · CALCULUS HAS NO DOWNHILL DIRECTION`,
-        PALETTE.amber,
-      );
-    } else if (payload.racers.some((r) => r.diverged)) {
-      this.bottomBanner.setText(
-        `LR=${payload.learningRate.toFixed(2)} TOO LARGE · OVERSHOOTING CANYON WALLS (DIVERGED)`,
-        PALETTE.magenta,
-      );
-    } else if (payload.converged) {
-      this.bottomBanner.setText(
-        `MINIMUM REACHED · LOSS ${payload.primaryLoss.toFixed(4)} · |∇L| ${payload.primaryGradNorm.toFixed(3)}`,
-        PALETTE.phosphor,
-      );
-    } else {
-      this.bottomBanner.setText(
-        `STEP ${String(payload.step).padStart(3, '0')} · LOSS ${payload.primaryLoss.toFixed(3)} · |∇L| ${payload.primaryGradNorm.toFixed(2)} · LR ${payload.learningRate.toFixed(2)}`,
-        PALETTE.amber,
-      );
-    }
+    const banner = landscapeBanner(payload);
+    const bannerColor =
+      banner.tone === 'good' ? PALETTE.phosphor : banner.tone === 'warn' ? PALETTE.magenta : PALETTE.amber;
+    this.bottomBanner.setText(stageText(banner.text), bannerColor);
 
     this.dataBanner.setText(
-      `w₁=${fmtSigned(payload.primaryW1)}  w₂=${fmtSigned(payload.primaryW2)}`,
+      stageText(`w₁=${fmtSigned(payload.primaryW1)}  w₂=${fmtSigned(payload.primaryW2)}`),
       PALETTE.phosphor,
     );
   }
@@ -611,22 +597,30 @@ export class LossLandscapeView implements VisualizationScene<LossLandscapePayloa
 
     const tau = this.currReliefMorph;
 
-    // 1. Minimum target marker (`⊕ MIN`)
-    const [minLocX, minLocZ] = weightToWorldXZ(payload.minW1, payload.minW2);
-    const minWX = TERRAIN_CENTER_X + minLocX;
-    const minWY =
-      (1 - tau) * SURFACE_BASE_Y + tau * this.sampleCurrHeightAtLocal(minLocX, minLocZ) + 0.05;
-    const minBox = new THREE.BoxGeometry(0.32, 0.08, 0.32);
-    const minEdges = new THREE.EdgesGeometry(minBox);
-    minBox.dispose();
-    const minMarker = new THREE.LineSegments(
-      minEdges,
-      new THREE.LineBasicMaterial({ color: PALETTE.phosphor }),
-    );
-    minMarker.position.set(minWX, minWY, minLocZ);
-    const minLabel = createTextSprite('⊕ MIN', PALETTE.phosphor, 0.2);
-    minLabel.position.set(minWX, minWY + 0.26, minLocZ);
-    this.handlesGroup.add(minMarker, minLabel);
+    // 1. A marker on every minimum the surface has. The staircase has no point minimum, so it
+    //    gets one marker on its terrace with no mistakes.
+    const marks =
+      payload.minima.length > 0
+        ? payload.minima.map((m) => ({ w1: m.w1, w2: m.w2, label: m.lowest ? '⊕ MIN' : '⊕ LOCAL MIN' }))
+        : [{ w1: payload.minW1, w2: payload.minW2, label: '⊕ MIN' }];
+    for (const mark of marks) {
+      const [minLocX, minLocZ] = weightToWorldXZ(mark.w1, mark.w2);
+      const minWX = TERRAIN_CENTER_X + minLocX;
+      const minWY =
+        (1 - tau) * SURFACE_BASE_Y + tau * this.sampleCurrHeightAtLocal(minLocX, minLocZ) + 0.05;
+      const minBox = new THREE.BoxGeometry(0.32, 0.08, 0.32);
+      const minEdges = new THREE.EdgesGeometry(minBox);
+      minBox.dispose();
+      const minMarker = new THREE.LineSegments(
+        minEdges,
+        new THREE.LineBasicMaterial({ color: PALETTE.phosphor }),
+      );
+      minMarker.name = 'loss-minimum-marker';
+      minMarker.position.set(minWX, minWY, minLocZ);
+      const minLabel = createTextSprite(mark.label, PALETTE.phosphor, 0.2);
+      minLabel.position.set(minWX, minWY + 0.26, minLocZ);
+      this.handlesGroup.add(minMarker, minLabel);
+    }
 
     // 2. Draggable start-weight diamond handle (`◆ DRAG w`)
     const [stLocX, stLocZ] = weightToWorldXZ(this.startW1, this.startW2);
@@ -982,4 +976,10 @@ function extractIsoLevelSegments(
       }
     }
   }
+}
+
+/** How many times steeper the ravine is across its floor than along it (the same everywhere on it). */
+function ravineSteepness(): number {
+  const [low, high] = curvatureAt('ravine', 0, 0);
+  return Math.round(high / low);
 }

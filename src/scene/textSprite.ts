@@ -115,7 +115,8 @@ export function createDynamicTextSprite(options: DynamicTextSpriteOptions): Dyna
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
       ctx.fillStyle = `#${hex}`;
-      ctx.fillText(display, canvas.width / 2, canvas.height / 2);
+      // The fourth argument narrows a line that is wider than the canvas, where it used to be cut off at both ends.
+      ctx.fillText(display, canvas.width / 2, canvas.height / 2, canvas.width - 12);
       texture.needsUpdate = true;
     },
     setSnippet(snippet: string, ctxStart: number, ctxLen: number): void {
@@ -246,6 +247,14 @@ export function createFloorLabelStrip(
   mesh.rotateX(-Math.PI / 2);
   mesh.renderOrder = 4;
   return mesh;
+}
+
+/**
+ * Text for a stage banner. `setText` draws an ordinary space as a visible mark, which the
+ * Lab's token views want and a sentence does not; a no-break space is drawn as a space.
+ */
+export function stageText(text: string): string {
+  return text.replace(/ /g, '\u00a0');
 }
 
 function visibleGlyph(s: string): string {

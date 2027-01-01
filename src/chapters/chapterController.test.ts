@@ -263,9 +263,15 @@ describe('ChapterController DOM & Choreography (Chapter 01)', () => {
       'THE SINGLE STRAIGHT CUT',
     );
 
+    const hint = (): string => root.querySelector('[data-ch-field="liveHint"]')?.textContent ?? '';
+    // The opening cut has all four corners wrong, and the hint has nothing to report yet.
+    expect(handle.errorCount).toBe(4);
+    expect(hint()).toBe('');
+
     // Manual handle weight update solves OR gate -> NEXT button lights up ready
     handle.setLinearWeights(1, 1, 0.5);
     expect(handle.errorCount).toBe(0);
+    expect(hint()).toBe('All 4 points are on the right side: one straight line is enough for this set.');
     expect(root.querySelector('[data-ch-field="accOut"]')?.textContent).toBe('100%');
     expect(
       root.querySelector('[data-chapter-action="next-beat"]')?.classList.contains('is-ready'),
@@ -275,16 +281,29 @@ describe('ChapterController DOM & Choreography (Chapter 01)', () => {
     root.querySelector<HTMLButtonElement>('[data-chapter-action="next-beat"]')?.click();
     expect(handle.activeBeatId).toBe('02-xor');
     expect(handle.dataset).toBe('xor-corners');
+    // The opening line is already as good as a line gets on XOR, and the hint says so.
+    expect(handle.errorCount).toBe(1);
+    expect(hint()).toBe('1 of 4 wrong, and no straight line does better: fix this one and another goes wrong.');
     for (let i = 0; i < 6; i++) {
       root.querySelector<HTMLButtonElement>('[data-chapter-action="step"]')?.click();
     }
     expect(handle.accuracy).toBeLessThanOrEqual(0.75);
+    // Two wrong is not a wall: the hint gives the count now and the best a line can do.
+    expect(handle.errorCount).toBe(2);
+    expect(hint()).toBe('2 of 4 wrong. A straight line can get down to 1 wrong and no lower.');
 
     // Click FOLD INTO 3D chip -> transitions camera to ISO and mounts 3-unit tanh fold
     root.querySelector<HTMLButtonElement>('button[data-beat-jump="03-fold"]')?.click();
     expect(handle.activeBeatId).toBe('03-fold');
     expect(stub.views.at(-1)).toBe('iso');
     expect(handle.hiddenUnits).toBe(3);
+    expect(hint()).toBe('');
+    handle.setRunning(false);
+    for (let i = 0; i < 40 && handle.errorCount > 0; i++) handle.stepOnce();
+    expect(handle.errorCount).toBe(0);
+    expect(hint()).toBe(
+      'Solved: all 36 points are on the right side. The cut is one flat sheet in the folded space and a curved boundary on the floor.',
+    );
 
     // Scrub SPACE FOLD slider
     const slider = root.querySelector<HTMLInputElement>('input[data-ch-input="foldMorph"]')!;
@@ -297,6 +316,11 @@ describe('ChapterController DOM & Choreography (Chapter 01)', () => {
     expect(handle.activeBeatId).toBe('04-toy');
     expect(handle.activation).toBe('relu');
     expect(handle.dataset).toBe('xor-cloud');
+    handle.setRunning(false);
+    for (let i = 0; i < 40 && handle.errorCount > 0; i++) handle.stepOnce();
+    expect(handle.errorCount).toBe(0);
+    // A ReLU fold bends the floor along creases, so its boundary is not called curved.
+    expect(hint()).toContain('a boundary of straight pieces on the floor');
 
     // Switch to Concentric Rings and step through 3 -> 9 -> 81 units
     root.querySelector<HTMLButtonElement>('button[data-ch-dataset="rings"]')?.click();
@@ -436,25 +460,34 @@ describe('ChapterController DOM & Choreography (Chapter 01)', () => {
     root.querySelector<HTMLButtonElement>('button[data-beat-jump="06-skip"]')?.click();
     expect(handle.activeBeatId).toBe('06-skip');
     expect(handle.skipConnections).toBe(true);
-    expect(root.querySelector<HTMLElement>('[data-ch-field="liveHint"]')?.textContent).toContain(
-      'Skip highway active',
-    );
+    const hintText = (): string => root.querySelector<HTMLElement>('[data-ch-field="liveHint"]')?.textContent ?? '';
+    expect(hintText()).toContain('Layer 1 gets 1.70× the gradient Layer 6 gets');
+    expect(hintText()).toContain('Without the +x rails, on these same weights: 0.0005×');
     root.querySelector<HTMLButtonElement>('button[data-ch-skip="off"]')?.click();
     expect(handle.skipConnections).toBe(false);
+    expect(hintText()).toContain('Vanishing gradient: Layer 1 gets 0.0005× the gradient Layer 6 gets');
+    expect(hintText()).not.toContain('+x');
 
     // Beat 07: Pre-Norm + Skip modern block stabilizes WIDE 1.65x ReLU
     root.querySelector<HTMLButtonElement>('button[data-beat-jump="07-norm"]')?.click();
     expect(handle.activeBeatId).toBe('07-norm');
     expect(handle.layerNorm).toBe(true);
     expect(handle.skipConnections).toBe(true);
-    expect(root.querySelector<HTMLElement>('[data-ch-field="liveHint"]')?.textContent).toContain(
-      'Pre-Norm + Skip block stable',
-    );
+    expect(handle.clipGradients).toBe(true);
+    expect(hintText()).toContain('The forward signal is 2.71 at Layer 1 and 12.7 at Layer 6');
+    expect(hintText()).toContain('CLIP ∇ divides this step by 36.0');
     root.querySelector<HTMLButtonElement>('button[data-ch-norm="off"]')?.click();
     expect(handle.layerNorm).toBe(false);
-    expect(root.querySelector<HTMLElement>('[data-ch-field="liveHint"]')?.textContent).toContain(
-      'Forward activation blowup',
-    );
+    expect(hintText()).toContain('The forward signal is 2.31 at Layer 1 and 247 at Layer 6');
+    expect(hintText()).toContain('CLIP ∇ divides this step by 10,192');
+
+    // With clipping off the block runs away, the run stops, and the hint says so.
+    root.querySelector<HTMLButtonElement>('button[data-ch-norm="on"]')?.click();
+    root.querySelector<HTMLButtonElement>('button[data-chapter-action="toggle-clip"]')?.click();
+    expect(handle.clipGradients).toBe(false);
+    for (let i = 0; i < 12; i++) handle.stepOnce();
+    expect(handle.step).toBe(5);
+    expect(hintText()).toContain('The loss ran away: 16.544 at the start, 4.9 million at step 5');
 
     // Clean teardown
     controller.dispose();
@@ -991,9 +1024,13 @@ describe('ChapterController photo beat (Chapter 01, REAL PHOTOS)', () => {
     expect(handle.step).toBe(240);
     handle.stepOnce();
     expect(handle.step).toBe(240);
-    expect(field('liveHint').textContent).toContain('Run complete: shown every photo 30 times');
-    expect(field('liveHint').textContent).toContain('One flat cut cannot sort this set');
+    expect(field('liveHint').textContent).toContain('Run complete: 6,000 photos shown');
+    expect(field('liveHint').textContent).toContain(`${handle.errorCount} of 200 are still on the wrong side`);
     expect(field('photoBest').textContent).toMatch(/^FEWEST SO FAR \d+$/);
+    const fewest = field('photoBest').textContent!.replace('FEWEST SO FAR ', '');
+    expect(field('liveHint').textContent).toContain(`The fewest at any step was ${fewest}.`);
+    // The hint reports the run. That no cut could do it is the text's claim, checked where the set is built.
+    expect(field('liveHint').textContent).not.toContain('cannot sort');
     expect(handle.accuracy).toBeCloseTo(1 - handle.errorCount / 200, 6);
     // NEXT waits for both models to have had their run.
     expect(ready()).toBe(false);

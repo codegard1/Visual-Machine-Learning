@@ -6,7 +6,7 @@ import type {
   FocusPoint,
   LiveHint,
 } from '../chapterModule';
-import type { BackpropPassMode, DeepActivation, FoldActivation } from '../types';
+import type { BackpropPassMode, Chapter03BeatId, DeepActivation, FoldActivation } from '../types';
 import { CHAPTER_03_BEATS } from './backpropBeats';
 import {
   BackpropEngine,
@@ -15,9 +15,37 @@ import {
   type BackpropEdgeId,
   type BackpropPayload,
 } from './backpropEngine';
+import { backpropHint } from './backpropHints';
 import { BackpropView } from './backpropView';
 
 const BACKPROP_STEP_INTERVAL_SEC = 0.09;
+/** The deep chain needs up to 1,500 steps to show how a run ends, so its steps come faster. */
+const DEEP_STEP_INTERVAL_SEC = 0.01;
+
+/** Weight scales offered on the deep beats, as the dock names them. */
+export const DEEP_SCALES: readonly { readonly scale: number; readonly label: string }[] = [
+  { scale: 0.55, label: 'TINY' },
+  { scale: 1.0, label: 'MID' },
+  { scale: 1.65, label: 'WIDE' },
+];
+
+/**
+ * Drive presets on the saturation beat. Each name holds at all four corners for its unit:
+ * a tanh unit at +3.1 is saturated, a ReLU unit at −1.4 is off and at +3.1 is on.
+ */
+export const DRIVE_PRESETS: Readonly<
+  Record<FoldActivation, readonly { readonly drive: number; readonly label: string }[]>
+> = {
+  tanh: [
+    { drive: 0, label: 'ACTIVE (0.0)' },
+    { drive: 3.1, label: 'SATURATED (+3.1)' },
+  ],
+  relu: [
+    { drive: 0, label: 'START (0.0)' },
+    { drive: 3.1, label: 'ON (+3.1)' },
+    { drive: -1.4, label: 'OFF (−1.4)' },
+  ],
+};
 
 interface DeepPreset {
   readonly deepActivation: DeepActivation;
@@ -254,7 +282,7 @@ export class BackpropChapter implements ChapterModule {
         deepWeightScale: 1.65,
         skipConnections: true,
         layerNorm: true,
-        clipGradients: false,
+        clipGradients: true,
         resetWeights: true,
       });
       this.host.running = false;
@@ -271,11 +299,17 @@ export class BackpropChapter implements ChapterModule {
   }
 
   stepIntervalSec(): number {
-    return BACKPROP_STEP_INTERVAL_SEC;
+    return this.engine.mode === 'deep-chain' ? DEEP_STEP_INTERVAL_SEC : BACKPROP_STEP_INTERVAL_SEC;
+  }
+
+  /** A deep run ends when it has trained, run away, lost its gradient or used its steps. */
+  private get finished(): boolean {
+    const s = this.snapshot;
+    return s.mode === 'deep-chain' ? s.deepFinished : s.converged;
   }
 
   restartIfFinished(): boolean {
-    if (!this.snapshot.converged) return false;
+    if (!this.finished) return false;
     this.engine.reset();
     return true;
   }
@@ -286,7 +320,7 @@ export class BackpropChapter implements ChapterModule {
   }
 
   shouldAutoHalt(): boolean {
-    return this.snapshot.converged;
+    return this.finished;
   }
 
   publish(): ChapterTelemetry {
@@ -340,40 +374,7 @@ export class BackpropChapter implements ChapterModule {
   }
 
   liveHint(): LiveHint | null {
-    const beat = this.host.beatId;
-    let text = '';
-    let tone: LiveHint['tone'] = 'info';
-    const s = this.snapshot;
-    if (beat === '03-vanish' && s.h1Saturated) {
-      text =
-        s.activation === 'tanh'
-          ? 'h₁ saturated (tanh′ ≈ 0): blame drops to a trickle before reaching w₁₁ and w₁₂.'
-          : 'Dead ReLU (z₁ ≤ 0): slope is exactly 0 — backward gradient stops cold at h₁.';
-      tone = 'warn';
-    } else if (beat === '04-xor-backprop' && s.errorCount === 0) {
-      text = 'Backprop solved XOR (100%): look at the carved diagonal band on the 2D plate.';
-      tone = 'good';
-    } else if (s.mode === 'deep-chain') {
-      if (beat === '07-norm' && s.layerNorm && s.skipConnections) {
-        text = 'Pre-Norm + Skip block stable: both forward activations (green) and backward gradients (magenta) stay bounded.';
-        tone = 'good';
-      } else if (!s.layerNorm && s.deepLayers.some((l) => l.actBlowup)) {
-        text = 'Forward activation blowup! Adding +x without Pre-Norm compounded signals past 200×.';
-        tone = 'warn';
-      } else if (s.skipConnections && s.deepGradRatio > 0.35) {
-        text = `Skip highway active: L₁/L₆ blame ratio jumped to ${s.deepGradRatio.toFixed(2)}×!`;
-        tone = 'good';
-      } else if (s.deepLayers.some((l) => l.status === 'exploding')) {
-        text = s.clipGradients
-          ? `Exploding gradient caught! Clipping scaled updates by ${s.deepClipScale.toFixed(2)}×.`
-          : 'Exploding gradient across layers — toggle CLIP ∇ or lower init scale.';
-        tone = 'warn';
-      } else if (s.deepLayers[0]?.status === 'frozen') {
-        text = `Vanishing gradient: Layer 1 blame collapsed to ${s.deepGradRatio.toExponential(1)}× of Layer 6.`;
-        tone = 'warn';
-      }
-    }
-    return text ? { text, tone } : null;
+    return backpropHint(this.host.beatId as Chapter03BeatId, this.snapshot);
   }
 
   renderControls(): string {
@@ -444,9 +445,12 @@ export class BackpropChapter implements ChapterModule {
             <span class="toy-label">UNIT</span>
             <button type="button" data-ch-bp-act="tanh" class="${act === 'tanh' ? 'active' : ''}">TANH</button>
             <button type="button" data-ch-bp-act="relu" class="${act === 'relu' ? 'active' : ''}">RELU</button>
-            <button type="button" data-ch-drive="0" class="${near(0) ? 'active' : ''}">ACTIVE (0.0)</button>
-            <button type="button" data-ch-drive="3.1" class="${near(3.1) ? 'active' : ''}">SAT (+3.1)</button>
-            <button type="button" data-ch-drive="-1.4" class="${near(-1.4) ? 'active' : ''}">DEAD (−1.4)</button>
+            ${DRIVE_PRESETS[act]
+              .map(
+                (p) =>
+                  `<button type="button" data-ch-drive="${p.drive}" class="${near(p.drive) ? 'active' : ''}">${p.label}</button>`,
+              )
+              .join('')}
             <button type="button" class="breakthrough-chip" data-chapter-action="trace-wave">⚡ TRACE WAVE</button>
           </div>
           <label class="toy-slider">
@@ -475,9 +479,10 @@ export class BackpropChapter implements ChapterModule {
           </div>
           <div class="toy-row">
             <span class="toy-label">INIT SCALE</span>
-            <button type="button" data-ch-deep-scale="0.55" class="${nearS(0.55) ? 'active' : ''}">TINY 0.55×</button>
-            <button type="button" data-ch-deep-scale="1.12" class="${nearS(1.12) ? 'active' : ''}">BALANCED 1.12×</button>
-            <button type="button" data-ch-deep-scale="1.65" class="${nearS(1.65) ? 'active' : ''}">WIDE 1.65×</button>
+            ${DEEP_SCALES.map(
+              (p) =>
+                `<button type="button" data-ch-deep-scale="${p.scale}" class="${nearS(p.scale) ? 'active' : ''}">${p.label} ${p.scale.toFixed(2)}×</button>`,
+            ).join('')}
             <button type="button" class="breakthrough-chip" data-beat-jump="06-skip">ADD +x SKIP RAILS ▸</button>
           </div>
         </div>
@@ -521,7 +526,7 @@ export class BackpropChapter implements ChapterModule {
             <span class="toy-label">SCENARIO</span>
             <button type="button" data-ch-deep-preset="relu-wide" class="${snap.deepActivation === 'relu' && Math.abs(snap.deepWeightScale - 1.65) < 0.05 ? 'active' : ''}">WIDE RELU 1.65×</button>
             <button type="button" data-ch-deep-preset="sigmoid-1" class="${snap.deepActivation === 'sigmoid' ? 'active' : ''}">6-LAYER SIGMOID</button>
-            <button type="button" data-ch-deep-preset="tanh-bal" class="${snap.deepActivation === 'tanh' && Math.abs(snap.deepWeightScale - 1.12) < 0.05 ? 'active' : ''}">BALANCED TANH</button>
+            <button type="button" data-ch-deep-preset="tanh-bal" class="${snap.deepActivation === 'tanh' && Math.abs(snap.deepWeightScale - 1.12) < 0.05 ? 'active' : ''}">TANH 1.12×</button>
           </div>
         </div>
       `;

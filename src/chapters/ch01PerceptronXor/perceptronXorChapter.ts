@@ -7,8 +7,9 @@ import {
   type FocusPoint,
   type LiveHint,
 } from '../chapterModule';
-import type { Chapter01Dataset, FoldActivation, HiddenUnitCount } from '../types';
+import type { Chapter01BeatId, Chapter01Dataset, FoldActivation, HiddenUnitCount } from '../types';
 import { PerceptronFoldEngine, type SpaceFoldPayload } from './perceptronFoldEngine';
+import { foldHint } from './perceptronHints';
 import { CHAPTER_01_BEATS } from './perceptronXorBeats';
 import { SpaceFoldView } from './spaceFoldView';
 
@@ -195,24 +196,7 @@ export class PerceptronXorChapter implements ChapterModule {
   }
 
   liveHint(): LiveHint | null {
-    const beat = this.host.beatId;
-    let text = '';
-    let tone: LiveHint['tone'] = 'info';
-    const s = this.snapshot;
-    if (beat === '02-xor' && s.step >= 4 && s.accuracy <= 0.75) {
-      text = 'Stuck at ≤75%: every straight cut that fixes one corner breaks the opposite diagonal.';
-      tone = 'warn';
-    } else if (beat === '01-linear' && s.errorCount === 0) {
-      text = '100% separated — one straight line is enough for linearly separable gates.';
-      tone = 'good';
-    } else if (
-      (beat === '03-fold' || beat === '04-toy') &&
-      s.errorCount === 0
-    ) {
-      text = 'Solved! A flat 3D cut projects back down onto the floor as a curved boundary.';
-      tone = 'good';
-    }
-    return text ? { text, tone } : null;
+    return foldHint(this.host.beatId as Chapter01BeatId, this.snapshot);
   }
 
   renderControls(): string {

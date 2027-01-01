@@ -53,6 +53,8 @@ export interface SpaceFoldPayload extends PointCloudPayload {
   readonly loss: number;
   readonly errorCount: number;
   readonly totalCount: number;
+  /** The fewest points any straight line leaves on the wrong side of this set: 0 when one line sorts it. */
+  readonly bestLinearErrorCount: number;
   readonly converged: boolean;
   /** Flat 2D floor world coordinates `(N * 3)` at `y = FLOOR_POINT_Y`. */
   readonly positions2D: Float32Array;
@@ -122,6 +124,7 @@ export class PerceptronFoldEngine {
   #scanCursor = 0;
   #perceptronLr = 0.45;
   #lastMistake: PerceptronMistakeTelemetry | null = null;
+  #bestLinearErrors = 0;
 
   // MLP 2 -> H -> 1 parameters
   #W1 = new Float32Array(0); // [H * 2]: row j has (w_{j,0}, w_{j,1})
@@ -254,6 +257,11 @@ export class PerceptronFoldEngine {
   }
 
   private buildDataset(rng: Rng): void {
+    this.buildPoints(rng);
+    this.#bestLinearErrors = fewestLinearErrors(this.#features, this.#labels);
+  }
+
+  private buildPoints(rng: Rng): void {
     this.#pointLabels = undefined;
 
     if (this.#dataset === 'or' || this.#dataset === 'and' || this.#dataset === 'xor-corners') {
@@ -270,6 +278,7 @@ export class PerceptronFoldEngine {
         const [cx, cy] = corners[i];
         this.#features[i * 2] = cx;
         this.#features[i * 2 + 1] = cy;
+        // An input is −1 for off and +1 for on, the same numbers the cut's equation is written in.
         const b0 = cx > 0 ? 1 : 0;
         const b1 = cy > 0 ? 1 : 0;
         const y =
@@ -279,11 +288,7 @@ export class PerceptronFoldEngine {
               ? b0 & b1
               : b0 ^ b1;
         this.#labels[i] = y;
-        names.push(
-          this.#dataset === 'xor-corners'
-            ? `${b0}⊕${b1}=${y}`
-            : `(${b0},${b1})→${y}`,
-        );
+        names.push(`(${signedUnit(cx)},${signedUnit(cy)})→${y}`);
       }
       this.#pointLabels = names;
       return;
@@ -564,6 +569,7 @@ export class PerceptronFoldEngine {
       loss: N > 0 ? hingeLoss / N : 0,
       errorCount: N - correct,
       totalCount: N,
+      bestLinearErrorCount: this.#bestLinearErrors,
       converged: correct === N,
       positions: positions2D,
       positions2D,
@@ -692,6 +698,7 @@ export class PerceptronFoldEngine {
       loss: avgLoss,
       errorCount: N - correct,
       totalCount: N,
+      bestLinearErrorCount: this.#bestLinearErrors,
       converged: correct === N && avgLoss < 0.12,
       positions: positions3D,
       positions2D,
@@ -864,6 +871,52 @@ export class PerceptronFoldEngine {
       literalAxes: false,
     };
   }
+}
+
+/** `−1` or `+1`, as a corner's coordinate is written on the stage and in the text. */
+function signedUnit(v: number): string {
+  return v > 0 ? '+1' : '−1';
+}
+
+/**
+ * The fewest points any straight line leaves on the wrong side, whichever side it calls class 1.
+ *
+ * Any line can be slid and turned, with no point crossing it, until it passes through two of the
+ * points. So it is enough to try the line through every pair and count the points strictly off it:
+ * the two on the line can each be put on their own side by a nudge. With three points in a row the
+ * count is still never too high; none of the chapter's sets has three in a row, and the test checks
+ * the answer against lines that exist.
+ */
+export function fewestLinearErrors(features: ArrayLike<number>, labels: ArrayLike<number>): number {
+  const n = labels.length;
+  let ones = 0;
+  for (let i = 0; i < n; i++) if (labels[i] === 1) ones++;
+  let best = Math.min(ones, n - ones);
+  for (let a = 0; a < n && best > 0; a++) {
+    const ax = features[a * 2];
+    const ay = features[a * 2 + 1];
+    for (let b = a + 1; b < n; b++) {
+      const nx = ay - features[b * 2 + 1];
+      const ny = features[b * 2] - ax;
+      let onesAhead = 0;
+      let zerosAhead = 0;
+      let onesBehind = 0;
+      let zerosBehind = 0;
+      for (let k = 0; k < n; k++) {
+        if (k === a || k === b) continue;
+        const side = nx * (features[k * 2] - ax) + ny * (features[k * 2 + 1] - ay);
+        if (side > 0) {
+          if (labels[k] === 1) onesAhead++;
+          else zerosAhead++;
+        } else if (side < 0) {
+          if (labels[k] === 1) onesBehind++;
+          else zerosBehind++;
+        }
+      }
+      best = Math.min(best, zerosAhead + onesBehind, onesAhead + zerosBehind);
+    }
+  }
+  return best;
 }
 
 function clampFeature(v: number): number {

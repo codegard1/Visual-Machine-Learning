@@ -8,9 +8,9 @@ import type {
   LiveHint,
 } from '../chapterModule';
 import type { Chapter01BeatId, ChapterBeatSpec } from '../types';
+import { photoHint } from './perceptronHints';
 import { CHAPTER_01_BEATS } from './perceptronXorBeats';
 import {
-  PERCEPTRON_PHOTOS_PER_STEP,
   PHOTO_HIDDEN_UNITS,
   PhotoClassifierEngine,
   type PhotoClassifierPayload,
@@ -20,8 +20,6 @@ import { PhotoWallView } from './photoWallView';
 
 export const PHOTO_BEAT_ID: Chapter01BeatId = '05-photos';
 const PHOTO_STEP_INTERVAL_SEC = 0.05;
-/** A model that fits its training photos but gets fewer than this share of new ones right has memorised. */
-const MEMORISED_BELOW = 0.75;
 
 /** Where the photo set stands: it is fetched the first time the beat is opened. */
 export type PhotoSetStatus = 'idle' | 'loading' | 'ready' | 'missing' | 'failed';
@@ -189,52 +187,7 @@ export class PhotoBeat implements ChapterModule {
     const s = this.snapshot;
     const set = this.set;
     if (!s || !set) return null;
-    const total = formatCount(s.trainCount);
-    const [zero, one] = set.classes;
-    if (s.model === 'perceptron') {
-      if (s.step === 0) {
-        return {
-          text: `Untrained: every weight is zero, so the neuron calls every photo a ${zero} and is wrong about every ${one}.`,
-          tone: 'info',
-        };
-      }
-      if (!s.finished) {
-        return {
-          text: `${formatCount(s.wrongCount)} of ${total} wrong. Each correction fixes some photos and puts others back on the wrong side.`,
-          tone: 'info',
-        };
-      }
-      const passes = Math.round((s.step * PERCEPTRON_PHOTOS_PER_STEP) / s.trainCount);
-      return {
-        text: `Run complete: shown every photo ${passes} times, the neuron corrected itself ${formatCount(s.updates)} times and still has ${formatCount(s.wrongCount)} of ${total} on the wrong side. One flat cut cannot sort this set.`,
-        tone: 'warn',
-      };
-    }
-    if (s.step === 0) {
-      return {
-        text: `Untrained: ${PHOTO_HIDDEN_UNITS} hidden neurons with random weights, each making its own cut through the photos.`,
-        tone: 'info',
-      };
-    }
-    // Whether the fit carries over is read off the photos held back, never assumed.
-    const heldOutShare = s.heldOutCount > 0 ? s.heldOutRight / s.heldOutCount : 0;
-    const heldOut =
-      s.heldOutCount === 0
-        ? ''
-        : ` Of ${formatCount(s.heldOutCount)} photos it was never shown it gets ${formatCount(s.heldOutRight)} right` +
-          (heldOutShare < MEMORISED_BELOW
-            ? `: it has memorised this set far more than it has learned what a ${zero} is.`
-            : ', so what it learned carries over to new photos.');
-    if (s.wrongCount === 0) {
-      return { text: `All ${total} photos are on the right side after ${s.step} steps.${heldOut}`, tone: 'good' };
-    }
-    if (s.finished) {
-      return { text: `Run complete: ${formatCount(s.wrongCount)} of ${total} still wrong.${heldOut}`, tone: 'warn' };
-    }
-    return {
-      text: `${formatCount(s.wrongCount)} of ${total} wrong and falling: the output combines ${PHOTO_HIDDEN_UNITS} cuts instead of making one.`,
-      tone: 'info',
-    };
+    return photoHint(s, set.classes);
   }
 
   renderControls(): string {

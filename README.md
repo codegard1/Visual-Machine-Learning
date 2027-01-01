@@ -103,6 +103,8 @@ Until the set is installed the beat says so and the rest of the book works as us
 
 ```bash
 # 1. Build the data set from a local copy of the source archive (Python 3, Pillow, NumPy).
+#    The script also checks what the beat tells the reader, that no flat cut sorts the
+#    training photos, and stops if that is not so.
 python3 scripts/photo-set-build.py cats_and_dogs_filtered.zip cats-dogs-16.json
 
 # 2. Install it for `npm run dev` (writes data/datasets/cats-dogs-16.json).
