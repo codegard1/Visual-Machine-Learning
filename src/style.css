@@ -9,6 +9,7 @@
   --amber: #ffb02e;
   --cyan: #3ce6ff;
   --magenta: #ff4fd8;
+  --alert: #ff3d5a;
   --text: #b8ffd9;
   --font: 'IBM Plex Mono', 'Cascadia Mono', 'Consolas', 'Courier New', monospace;
 
@@ -105,6 +106,49 @@ h3 {
 h3 {
   margin-top: 8px;
   color: var(--cyan);
+}
+
+/* Shown in place of a mode (the CAD Lab) while its code is fetched, or when the fetch fails. */
+.mode-notice {
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  max-width: min(420px, calc(100% - 48px));
+  padding: 12px 14px;
+  font-family: var(--font);
+  font-size: 12px;
+  color: var(--text);
+}
+.mode-notice h2 {
+  margin: 0 0 8px;
+  border: none;
+  padding: 0;
+}
+.mode-notice.is-failed h2 {
+  color: var(--alert);
+}
+.mode-notice p {
+  margin: 0 0 10px;
+  line-height: 1.5;
+}
+.mode-notice-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.mode-notice button {
+  font: inherit;
+  font-size: 10px;
+  letter-spacing: 0.09em;
+  color: var(--phosphor);
+  background: transparent;
+  border: 1px solid var(--line);
+  padding: 4px 8px;
+  cursor: pointer;
+}
+.mode-notice button:hover,
+.mode-notice button:focus-visible {
+  background: rgba(57, 255, 156, 0.09);
 }
 
 .sep {
@@ -809,8 +853,38 @@ pre {
   color: var(--line);
 }
 
-.hyperparam-fields .slider {
-  grid-template-columns: 72px 1fr 4.2em;
+/*
+ * One label column for the whole form, at least --hp-label-min wide and otherwise as wide as the
+ * longest word in any of its labels: a label wraps at its spaces, a single word cannot. Every row
+ * takes its columns from the form (subgrid), so all controls start on one line and no label can
+ * run under its own control, whatever an engine names its parameters.
+ */
+.hyperparam-fields {
+  --hp-label-min: 72px;
+  --hp-value: 4.2em;
+  display: grid;
+  grid-template-columns: minmax(var(--hp-label-min), min-content) minmax(0, 1fr) var(--hp-value);
+  column-gap: 8px;
+}
+
+.hyperparam-fields > * {
+  grid-column: 1 / -1;
+}
+
+.hyperparam-fields > .slider,
+.hyperparam-fields > .widget-field {
+  display: grid;
+  grid-template-columns: subgrid;
+}
+
+/* A select or a switch has no value readout beside it, so it takes that column too. */
+.hyperparam-fields > .widget-field > :last-child {
+  grid-column: 2 / -1;
+}
+
+/* A range input will not shrink below its default width unless told it may. */
+.hyperparam-fields > .slider > input[type='range'] {
+  min-width: 0;
 }
 
 .hyperparam-lock-note {
@@ -1536,12 +1610,12 @@ pre {
   color: var(--magenta);
 }
 
-.hud-col-left .hyperparam-fields .slider {
-  grid-template-columns: 68px minmax(0, 1fr) 3.8em;
+.hud-col-left .hyperparam-fields {
+  --hp-label-min: 68px;
+  --hp-value: 3.8em;
 }
 
-.hud-col-left .hyperparam-fields .slider input[type='range'] {
-  min-width: 0;
+.hud-col-left .hyperparam-fields > .slider > input[type='range'] {
   width: 100%;
 }
 
@@ -2571,8 +2645,24 @@ pre {
   white-space: nowrap;
 }
 
+/* The later beats add the step budget and the number of runs behind each line. */
+.toy-score-table.is-detailed {
+  grid-template-columns: minmax(0, 1.2fr) repeat(3, minmax(0, 0.9fr)) minmax(0, 1.3fr) minmax(0, 0.6fr);
+}
+
 .toy-score-row {
   display: contents;
+}
+
+.toy-score-row > span {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* An on/off switch sitting at the end of a readout row: it keeps its own width. */
+.toy-row .toy-toggle {
+  flex: 0 0 auto;
 }
 
 .toy-score-row.is-head > span {

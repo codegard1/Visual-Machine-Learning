@@ -111,6 +111,8 @@ export interface WorkstationOptions {
 
 export interface WorkstationHandle {
   readonly activeAlgorithmId: string;
+  /** Every model the Lab can mount, in registry order. */
+  readonly algorithmIds: readonly string[];
   readonly step: number;
   selectAlgorithm(id: string): void;
   setRunning(running: boolean): void;
@@ -738,6 +740,9 @@ export class WorkstationController {
     return {
       get activeAlgorithmId() {
         return controller.activeAlgorithmId;
+      },
+      get algorithmIds() {
+        return controller.registry.listDescriptors().map((d) => d.id);
       },
       get step() {
         return controller.currentStep;

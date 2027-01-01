@@ -49,6 +49,64 @@ describe('AttentionArcView (isolated)', () => {
     expect(view.root.parent).toBeNull();
   });
 
+  it('keeps the title clear of every lane label in the ISO view, for any number of heads and tokens', () => {
+    // Screen axes of the ISO preset: azimuth 45 degrees, elevation atan(1/sqrt 2).
+    const elevation = Math.atan(1 / Math.SQRT2);
+    const right = new THREE.Vector3(Math.SQRT1_2, 0, -Math.SQRT1_2);
+    const up = new THREE.Vector3(
+      -Math.sin(elevation) * Math.SQRT1_2,
+      Math.cos(elevation),
+      -Math.sin(elevation) * Math.SQRT1_2,
+    );
+    /** The rectangle a camera-facing label covers on screen, in world units. */
+    const onScreen = (sprite: THREE.Object3D) => {
+      const x = sprite.position.dot(right);
+      const y = sprite.position.dot(up);
+      return {
+        left: x - sprite.scale.x / 2,
+        right: x + sprite.scale.x / 2,
+        bottom: y - sprite.scale.y / 2,
+        top: y + sprite.scale.y / 2,
+      };
+    };
+
+    const view = new AttentionArcView();
+    for (const headCount of [1, 2, 3, 4]) {
+      for (const tokenCount of [2, 8, 16]) {
+        const tokens = Array.from({ length: tokenCount }, (_, i) => String.fromCharCode(97 + (i % 26)));
+        view.apply({
+          kind: 'attention-arc',
+          step: 0,
+          tokens,
+          headCount,
+          activeHead: 0,
+          weights: new Float32Array(headCount * tokenCount * tokenCount),
+        });
+
+        const titles: THREE.Object3D[] = [];
+        const laneLabels: THREE.Object3D[] = [];
+        view.root.traverse((obj) => {
+          if (obj.name === 'attention-title') titles.push(obj);
+          if (obj.name === 'attention-lane-label') laneLabels.push(obj);
+        });
+        expect(titles).toHaveLength(1);
+        expect(laneLabels).toHaveLength(headCount);
+
+        const title = onScreen(titles[0]);
+        for (const label of laneLabels.map(onScreen)) {
+          const sideBySide = label.right < title.left || label.left > title.right;
+          const clearBelow = label.top < title.bottom;
+          expect(sideBySide || clearBelow, `${headCount} heads, ${tokenCount} tokens`).toBe(true);
+          // Where the two share a column of the screen, there is a visible gap, not a touch.
+          if (!sideBySide) expect(title.bottom - label.top).toBeGreaterThan(0.1);
+        }
+        // The title never drops below where it used to sit, above the arcs.
+        expect(titles[0].position.y).toBeGreaterThanOrEqual(4.9);
+      }
+    }
+    view.dispose();
+  });
+
   it('clearTransient clears active pulses and prevents update() from animating them until next apply()', () => {
     const view = new AttentionArcView();
     const seq = createAttentionFixture(202);

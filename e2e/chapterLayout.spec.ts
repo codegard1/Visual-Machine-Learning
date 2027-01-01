@@ -12,6 +12,7 @@ const BEATS: readonly ChapterBeatId[] = [
   '02-xor',
   '03-fold',
   '04-toy',
+  '05-photos',
   '01-staircase',
   '02-bowl',
   '03-ravine',
@@ -26,7 +27,9 @@ const BEATS: readonly ChapterBeatId[] = [
   '01-border',
   '02-wide',
   '03-depth',
-  '04-build',
+  '04-inside',
+  '05-longer',
+  '06-build',
 ];
 
 interface LayoutReport {

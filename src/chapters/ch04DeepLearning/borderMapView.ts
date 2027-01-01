@@ -7,8 +7,8 @@ import {
   type DynamicTextSprite,
 } from '../../scene/textSprite';
 import type { PipelineBounds, VisualizationSceneHandle } from '../../scene/types';
-import { BAARLE_PARCELS, baarleParcelProbes } from './baarleMap';
-import { BORDER_LATTICE_RES, type BorderNetPayload } from './borderNetEngine';
+import { BAARLE_PARCELS, baarleParcelAt, baarleParcelProbes, rasterizeBaarle } from './baarleMap';
+import { BORDER_LATTICE_RES, type BorderNetPayload, type SurveyPool } from './borderNetEngine';
 
 /** World units per map unit: the map's -1..1 square becomes a plate this many units each way. */
 export const MAP_WORLD_SCALE = 3.6;
@@ -19,7 +19,10 @@ const SURFACE_Y = 0.03;
 const FOLD_Y = 0.045;
 const CUT_Y = 0.06;
 const OUTLINE_Y = 0.075;
+const POINT_Y = 0.09;
 const LABEL_Y = 0.2;
+/** A pointer this close to a small parcel's middle (in map units) still counts as on it. */
+const SMALL_PARCEL_REACH = 0.045;
 /** Parcels lower than this (in map units) get their name above them instead of on top. */
 const SMALL_PARCEL_HEIGHT = 0.14;
 
@@ -30,6 +33,10 @@ const RELIEF_WORLD_HEIGHT = 1.35;
 const BELGIUM_COLOR = PALETTE.amber;
 const NETHERLANDS_COLOR = PALETTE.phosphor;
 const SURVEY_LINE_COLOR = new THREE.Color('#dff7ec');
+/** Lattice nodes the network gets wrong, when misses are shown. */
+const MISS_COLOR = PALETTE.alert;
+/** The fold of the one neuron being looked at. */
+const FOCUS_FOLD_COLOR = new THREE.Color('#ffffff');
 /**
  * Fold-line colour per hidden layer: green for the first, then blue, violet and magenta. Cyan
  * is left to the network's border and amber to Belgium.
@@ -42,9 +49,25 @@ const FOLD_LAYER_COLORS: readonly THREE.Color[] = [
   new THREE.Color('#ff8fa8'),
   new THREE.Color('#ffd9e6'),
 ];
+/** Sheet colour when one neuron is looked at by itself, by its layer: the fold colours, brighter. */
+const NEURON_SHEET_COLORS: readonly THREE.Color[] = [
+  PALETTE.phosphor,
+  new THREE.Color('#5f9bff'),
+  new THREE.Color('#b08cff'),
+  PALETTE.magenta,
+  new THREE.Color('#ff9fb4'),
+  new THREE.Color('#ffe1ea'),
+];
 
 /** Stage objects a card tooltip can point at (see `ChapterBeatSpec.equationParts`). */
 export type BorderMapEmphasis = 'survey' | 'cut' | 'folds' | 'wash';
+
+export interface BorderMapViewOptions {
+  /** The pointer moved onto a parcel (its index in `BAARLE_PARCELS`) or off all of them (`null`). */
+  readonly onParcelHover?: (parcel: number | null, clientX: number, clientY: number) => void;
+  /** A parcel, or the map outside every parcel (`null`), was clicked. */
+  readonly onParcelClick?: (parcel: number | null, clientX: number, clientY: number) => void;
+}
 
 const BASE_OPACITY: Readonly<Record<BorderMapEmphasis, number>> = {
   survey: 0.95,
@@ -62,6 +85,9 @@ const BASE_OPACITY: Readonly<Record<BorderMapEmphasis, number>> = {
  * - thin lines: one fold per hidden neuron, coloured by layer (see `FOLD_LAYER_COLORS`)
  * - survey outlines: the true parcels; one the network has found turns bright and shows its name
  *
+ * When the payload singles out one neuron (`payload.watched`) the sheet shows that neuron's own
+ * output instead, with its fold in white over the folds of the layers below it.
+ *
  * Every buffer is allocated once and updated in place, so training steps allocate nothing here.
  */
 export class BorderMapView implements VisualizationSceneHandle {
@@ -70,7 +96,10 @@ export class BorderMapView implements VisualizationSceneHandle {
 
   private readonly res = BORDER_LATTICE_RES;
   private readonly logits = new Float32Array(BORDER_LATTICE_RES * BORDER_LATTICE_RES);
+  /** Height of the sheet at each lattice node at full relief, from -1 to 1. */
+  private readonly heights = new Float32Array(BORDER_LATTICE_RES * BORDER_LATTICE_RES);
   private hasPayload = false;
+  private readonly options: BorderMapViewOptions;
 
   private readonly washPositions: THREE.BufferAttribute;
   private readonly washColors: THREE.BufferAttribute;
@@ -82,11 +111,20 @@ export class BorderMapView implements VisualizationSceneHandle {
 
   private readonly foldLines: THREE.LineSegments;
   private readonly foldMaterial: THREE.LineBasicMaterial;
+  /** Draws the fold of the neuron being looked at, at full strength. */
+  private readonly focusFoldMaterial: THREE.LineBasicMaterial;
   private foldPositions: THREE.BufferAttribute;
   private foldColors: THREE.BufferAttribute;
-  /** Fold segments of the latest payload in map units, kept so relief can re-drape them. */
+  /** Fold segments on show in map units, kept so relief can re-drape them. */
   private foldMapXY = new Float32Array(0);
   private foldCount = 0;
+  /** Whether the latest payload singled out one neuron. */
+  private watching = false;
+
+  private showMisses = false;
+  private surveyPoints: THREE.Points | null = null;
+  private readonly found = new Uint8Array(BAARLE_PARCELS.length);
+  private hoveredParcel = -1;
 
   private readonly surveyColors: THREE.BufferAttribute;
   private readonly surveyMaterial: THREE.LineBasicMaterial;
@@ -103,7 +141,8 @@ export class BorderMapView implements VisualizationSceneHandle {
   private emphasis: BorderMapEmphasis | null = null;
   private readonly tmpColor = new THREE.Color();
 
-  constructor() {
+  constructor(options: BorderMapViewOptions = {}) {
+    this.options = options;
     this.root.name = 'border-map-view';
     const res = this.res;
     const nodeCount = res * res;
@@ -166,7 +205,17 @@ export class BorderMapView implements VisualizationSceneHandle {
       opacity: BASE_OPACITY.folds,
       depthWrite: false,
     });
-    this.foldLines = new THREE.LineSegments(new THREE.BufferGeometry(), this.foldMaterial);
+    this.focusFoldMaterial = new THREE.LineBasicMaterial({
+      color: FOCUS_FOLD_COLOR,
+      transparent: true,
+      opacity: 1,
+      depthWrite: false,
+      depthTest: false,
+    });
+    this.foldLines = new THREE.LineSegments(new THREE.BufferGeometry(), [
+      this.foldMaterial,
+      this.focusFoldMaterial,
+    ]);
     this.foldLines.name = 'border-map-folds';
     this.foldLines.frustumCulled = false;
 
@@ -211,7 +260,7 @@ export class BorderMapView implements VisualizationSceneHandle {
       labels.add(label);
       return label;
     });
-    this.paintSurvey(null);
+    this.paintSurvey();
 
     // Plate frame and the two floor banners.
     const s = MAP_WORLD_SCALE;
@@ -267,10 +316,100 @@ export class BorderMapView implements VisualizationSceneHandle {
       if (this.emphasis === null) return BASE_OPACITY[layer];
       return this.emphasis === layer ? Math.min(1, BASE_OPACITY[layer] + 0.4) : BASE_OPACITY[layer] * 0.35;
     };
-    this.surveyMaterial.opacity = level('survey');
-    this.cutMaterial.opacity = level('cut');
-    this.foldMaterial.opacity = level('folds');
-    this.washMaterial.opacity = level('wash');
+    // Beside a single neuron's sheet the survey and the network's own border are only there for
+    // reference, and the pale survey ink must not be mistaken for the neuron's white fold.
+    this.surveyMaterial.opacity = level('survey') * (this.watching ? 0.4 : 1);
+    this.cutMaterial.opacity = level('cut') * (this.watching ? 0.45 : 1);
+    this.foldMaterial.opacity = level('folds') * (this.showMisses && !this.watching ? 0.4 : 1);
+    this.washMaterial.opacity = level('wash') + (this.watching ? 0.16 : 0);
+  }
+
+  /** Marks in red every point of the map the network gets wrong. */
+  setMisses(show: boolean): void {
+    if (this.showMisses === show) return;
+    this.showMisses = show;
+    if (this.hasPayload && !this.watching) this.paintWash();
+    this.setEmphasis(this.emphasis);
+  }
+
+  /**
+   * Shows the points the network learns from as dots in their country's colour, or hides them
+   * (`null`). The dots are built on first use.
+   */
+  showSurveyPoints(pool: SurveyPool | null): void {
+    if (pool === null) {
+      if (this.surveyPoints) this.surveyPoints.visible = false;
+      return;
+    }
+    if (!this.surveyPoints) {
+      const count = pool.belgian.length;
+      const positions = new Float32Array(count * 3);
+      const colors = new Float32Array(count * 3);
+      for (let i = 0; i < count; i++) {
+        positions[i * 3] = pool.xy[i * 2] * MAP_WORLD_SCALE;
+        positions[i * 3 + 1] = POINT_Y;
+        positions[i * 3 + 2] = -pool.xy[i * 2 + 1] * MAP_WORLD_SCALE;
+        const color = pool.belgian[i] === 1 ? BELGIUM_COLOR : NETHERLANDS_COLOR;
+        colors[i * 3] = color.r;
+        colors[i * 3 + 1] = color.g;
+        colors[i * 3 + 2] = color.b;
+      }
+      const geometry = new THREE.BufferGeometry();
+      geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+      geometry.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+      this.surveyPoints = new THREE.Points(
+        geometry,
+        new THREE.PointsMaterial({
+          size: 2,
+          sizeAttenuation: false,
+          vertexColors: true,
+          transparent: true,
+          opacity: 0.85,
+          depthWrite: false,
+          depthTest: false,
+        }),
+      );
+      this.surveyPoints.name = 'border-map-survey-points';
+      this.surveyPoints.renderOrder = 6;
+      this.root.add(this.surveyPoints);
+    }
+    this.surveyPoints.visible = true;
+  }
+
+  /** The parcel under a pointer ray, as `parcel:<index>`; small parcels get a little extra reach. */
+  pickInspectable(ray: THREE.Ray): string | null {
+    if (Math.abs(ray.direction.y) < 1e-6) return null;
+    const t = -ray.origin.y / ray.direction.y;
+    if (t < 0) return null;
+    const x = (ray.origin.x + t * ray.direction.x) / MAP_WORLD_SCALE;
+    const y = -(ray.origin.z + t * ray.direction.z) / MAP_WORLD_SCALE;
+    if (Math.abs(x) > 1 || Math.abs(y) > 1) return null;
+    let parcel = baarleParcelAt(x, y);
+    let reach = SMALL_PARCEL_REACH;
+    for (let i = 0; i < BAARLE_PARCELS.length; i++) {
+      const box = parcelBox(i);
+      if (Math.max(box.maxX - box.minX, box.maxY - box.minY) >= SMALL_PARCEL_HEIGHT) continue;
+      const distance = Math.hypot(x - (box.minX + box.maxX) / 2, y - (box.minY + box.maxY) / 2);
+      if (distance < reach) {
+        reach = distance;
+        parcel = i;
+      }
+    }
+    return parcel >= 0 ? `parcel:${parcel}` : null;
+  }
+
+  onInspectableHover(id: string | null, clientX: number, clientY: number): void {
+    const parcel = parcelFromId(id);
+    if (parcel !== this.hoveredParcel) {
+      this.hoveredParcel = parcel;
+      this.paintSurvey();
+    }
+    this.options.onParcelHover?.(parcel >= 0 ? parcel : null, clientX, clientY);
+  }
+
+  onInspectableClick(id: string | null, clientX: number, clientY: number): void {
+    const parcel = parcelFromId(id);
+    this.options.onParcelClick?.(parcel >= 0 ? parcel : null, clientX, clientY);
   }
 
   getBounds(): PipelineBounds {
@@ -289,19 +428,38 @@ export class BorderMapView implements VisualizationSceneHandle {
     }
     this.logits.set(payload.logits);
     this.hasPayload = true;
+    const watched = payload.watched;
+    const wasWatching = this.watching;
+    this.watching = watched !== null;
 
-    this.paintWash();
+    const heights = this.heights;
+    if (watched) {
+      const scale = watched.peak > 0 ? 1 / watched.peak : 0;
+      for (let node = 0; node < heights.length; node++) heights[node] = watched.field[node] * scale;
+      this.paintNeuronSheet(watched.layer);
+    } else {
+      for (let node = 0; node < heights.length; node++) {
+        heights[node] = Math.max(-1, Math.min(1, this.logits[node] / RELIEF_FULL_LOGIT));
+      }
+      this.paintWash();
+    }
     this.traceCut();
     this.loadFolds(payload);
     this.syncHeights();
-    this.paintSurvey(payload.parcelFound);
+    this.found.set(payload.parcelFound);
+    this.paintSurvey();
+    if (wasWatching !== this.watching) this.setEmphasis(this.emphasis);
 
     const layers = payload.hiddenLayers;
     const uniform = layers.every((width) => width === layers[0]);
     const shape = uniform ? `${layers.length} × ${layers[0]}` : layers.join(' → ');
     this.networkBanner.setText(
-      bannerText(`NETWORK ${shape} · ${payload.neuronCount} NEURONS · ${payload.weightCount} WEIGHTS`),
-      PALETTE.cyan,
+      bannerText(
+        watched
+          ? `LAYER ${watched.layer + 1} · NEURON ${watched.index + 1} OF ${layers[watched.layer]} · ON OVER ${Math.round(watched.activeShare * 100)}% OF THE MAP`
+          : `NETWORK ${shape} · ${payload.neuronCount} NEURONS · ${payload.weightCount} WEIGHTS`,
+      ),
+      watched ? NEURON_SHEET_COLORS[Math.min(watched.layer, NEURON_SHEET_COLORS.length - 1)] : PALETTE.cyan,
     );
     this.scoreBanner.setText(
       bannerText(
@@ -332,14 +490,13 @@ export class BorderMapView implements VisualizationSceneHandle {
     return -((row / (this.res - 1)) * 2 - 1) * MAP_WORLD_SCALE;
   }
 
-  /** World height the relief gives a network output. Linear, so flat facets stay flat. */
-  private lift(logit: number): number {
-    const clamped = Math.max(-RELIEF_FULL_LOGIT, Math.min(RELIEF_FULL_LOGIT, logit));
-    return this.currRelief * (clamped / RELIEF_FULL_LOGIT) * RELIEF_WORLD_HEIGHT;
+  /** World height of the sheet where `heights` says `height`. Linear, so flat facets stay flat. */
+  private lift(height: number): number {
+    return this.currRelief * height * RELIEF_WORLD_HEIGHT;
   }
 
-  /** The network's output at a map point, interpolated between the four lattice nodes around it. */
-  private sampleLogit(x: number, y: number): number {
+  /** The sheet's height at a map point, interpolated between the four lattice nodes around it. */
+  private sampleHeight(x: number, y: number): number {
     const res = this.res;
     const u = Math.max(0, Math.min(res - 1.0001, ((x + 1) / 2) * (res - 1)));
     const v = Math.max(0, Math.min(res - 1.0001, ((y + 1) / 2) * (res - 1)));
@@ -348,23 +505,47 @@ export class BorderMapView implements VisualizationSceneHandle {
     const fu = u - col;
     const fv = v - row;
     const at = row * res + col;
-    const south = this.logits[at] * (1 - fu) + this.logits[at + 1] * fu;
-    const north = this.logits[at + res] * (1 - fu) + this.logits[at + res + 1] * fu;
+    const south = this.heights[at] * (1 - fu) + this.heights[at + 1] * fu;
+    const north = this.heights[at + res] * (1 - fu) + this.heights[at + res + 1] * fu;
     return south * (1 - fv) + north * fv;
   }
 
   private paintWash(): void {
     const colors = this.washColors.array as Float32Array;
     const dim = PALETTE.dim;
+    const truth = this.showMisses ? rasterizeBaarle(this.res).belgian : null;
     for (let node = 0; node < this.logits.length; node++) {
       const logit = this.logits[node];
+      if (truth !== null && logit > 0 !== (truth[node] === 1)) {
+        colors[node * 3] = MISS_COLOR.r;
+        colors[node * 3 + 1] = MISS_COLOR.g;
+        colors[node * 3 + 2] = MISS_COLOR.b;
+        continue;
+      }
       const country = logit > 0 ? BELGIUM_COLOR : NETHERLANDS_COLOR;
       // Sure answers are saturated; near the network's border the wash fades to a dark seam.
       const sureness = Math.tanh(Math.abs(logit) * 0.6);
-      const mix = 0.12 + 0.88 * sureness;
+      // With the misses marked, everything the network gets right steps back.
+      const mix = (0.12 + 0.88 * sureness) * (truth !== null ? 0.5 : 1);
       colors[node * 3] = dim.r + (country.r - dim.r) * mix;
       colors[node * 3 + 1] = dim.g + (country.g - dim.g) * mix;
       colors[node * 3 + 2] = dim.b + (country.b - dim.b) * mix;
+    }
+    this.washColors.needsUpdate = true;
+  }
+
+  /** One neuron's sheet: dark where it is switched off, its layer's colour where it is on. */
+  private paintNeuronSheet(layer: number): void {
+    const colors = this.washColors.array as Float32Array;
+    const dim = PALETTE.dim;
+    const on = NEURON_SHEET_COLORS[Math.min(layer, NEURON_SHEET_COLORS.length - 1)];
+    for (let node = 0; node < this.heights.length; node++) {
+      const height = this.heights[node];
+      // Kept well below full strength so the folds drawn over the sheet stay readable.
+      const mix = height > 0 ? 0.2 + 0.45 * height : 0.05;
+      colors[node * 3] = dim.r + (on.r - dim.r) * mix;
+      colors[node * 3 + 1] = dim.g + (on.g - dim.g) * mix;
+      colors[node * 3 + 2] = dim.b + (on.b - dim.b) * mix;
     }
     this.washColors.needsUpdate = true;
   }
@@ -453,26 +634,52 @@ export class BorderMapView implements VisualizationSceneHandle {
       geometry.setAttribute('color', this.foldColors);
       this.foldLines.geometry = geometry;
     }
-    const count = payload.foldSegmentCount;
-    this.foldCount = count;
-    this.foldMapXY.set(payload.foldSegments.subarray(0, count * 4));
     const colors = this.foldColors.array as Float32Array;
-    for (let i = 0; i < count; i++) {
-      const color = FOLD_LAYER_COLORS[Math.min(payload.foldLayers[i], FOLD_LAYER_COLORS.length - 1)];
-      colors[i * 6] = colors[i * 6 + 3] = color.r;
-      colors[i * 6 + 1] = colors[i * 6 + 4] = color.g;
-      colors[i * 6 + 2] = colors[i * 6 + 5] = color.b;
+    const xy = this.foldMapXY;
+    const segments = payload.foldSegments;
+    const watched = payload.watched;
+    let kept = 0;
+    const keep = (i: number, color: THREE.Color): void => {
+      xy[kept * 4] = segments[i * 4];
+      xy[kept * 4 + 1] = segments[i * 4 + 1];
+      xy[kept * 4 + 2] = segments[i * 4 + 2];
+      xy[kept * 4 + 3] = segments[i * 4 + 3];
+      colors[kept * 6] = colors[kept * 6 + 3] = color.r;
+      colors[kept * 6 + 1] = colors[kept * 6 + 4] = color.g;
+      colors[kept * 6 + 2] = colors[kept * 6 + 5] = color.b;
+      kept++;
+    };
+    // Everything on show first: all folds, or with one neuron singled out only the folds of
+    // the layers below it, which are the creases it inherits.
+    for (let i = 0; i < payload.foldSegmentCount; i++) {
+      const layer = payload.foldLayers[i];
+      if (watched && layer >= watched.layer) continue;
+      keep(i, FOLD_LAYER_COLORS[Math.min(layer, FOLD_LAYER_COLORS.length - 1)]);
     }
+    const ordinary = kept;
+    // Then the singled-out neuron's own fold, drawn by the second material at full strength.
+    if (watched) {
+      for (let i = 0; i < payload.foldSegmentCount; i++) {
+        if (payload.foldLayers[i] === watched.layer && payload.foldNeurons[i] === watched.index) {
+          keep(i, FOCUS_FOLD_COLOR);
+        }
+      }
+    }
+    this.foldCount = kept;
     this.foldColors.needsUpdate = true;
-    this.foldLines.geometry.setDrawRange(0, count * 2);
+    const geometry = this.foldLines.geometry;
+    geometry.clearGroups();
+    geometry.addGroup(0, ordinary * 2, 0);
+    geometry.addGroup(ordinary * 2, (kept - ordinary) * 2, 1);
+    geometry.setDrawRange(0, kept * 2);
   }
 
   /** Sets the height of the sheet and of the folds lying on it for the current relief. */
   private syncHeights(): void {
     if (!this.hasPayload) return;
     const positions = this.washPositions.array as Float32Array;
-    for (let node = 0; node < this.logits.length; node++) {
-      positions[node * 3 + 1] = SURFACE_Y + this.lift(this.logits[node]);
+    for (let node = 0; node < this.heights.length; node++) {
+      positions[node * 3 + 1] = SURFACE_Y + this.lift(this.heights[node]);
     }
     this.washPositions.needsUpdate = true;
 
@@ -483,28 +690,66 @@ export class BorderMapView implements VisualizationSceneHandle {
       const x = xy[i * 2];
       const y = xy[i * 2 + 1];
       folds[i * 3] = x * MAP_WORLD_SCALE;
-      folds[i * 3 + 1] = FOLD_Y + (flat ? 0 : this.lift(this.sampleLogit(x, y)));
+      folds[i * 3 + 1] = FOLD_Y + (flat ? 0 : this.lift(this.sampleHeight(x, y)));
       folds[i * 3 + 2] = -y * MAP_WORLD_SCALE;
     }
     this.foldPositions.needsUpdate = true;
   }
 
-  /** Outlines are faint survey ink until the network finds a parcel: then bright, with its name. */
-  private paintSurvey(found: Uint8Array | null): void {
+  /**
+   * Outlines are faint survey ink until the network finds a parcel: then bright, with its name.
+   * The parcel under the pointer is picked out in cyan and named whether found or not.
+   */
+  private paintSurvey(): void {
     const colors = this.surveyColors.array as Float32Array;
     for (let i = 0; i < BAARLE_PARCELS.length; i++) {
-      const isFound = found !== null && found[i] === 1;
+      const isFound = this.found[i] === 1;
+      const isHovered = i === this.hoveredParcel;
       const [start, count] = this.surveyRanges[i];
-      this.tmpColor.copy(SURVEY_LINE_COLOR).multiplyScalar(isFound ? 1 : 0.62);
+      if (isHovered) this.tmpColor.copy(PALETTE.cyan);
+      else this.tmpColor.copy(SURVEY_LINE_COLOR).multiplyScalar(isFound ? 1 : 0.62);
       for (let v = start; v < start + count; v++) {
         colors[v * 3] = this.tmpColor.r;
         colors[v * 3 + 1] = this.tmpColor.g;
         colors[v * 3 + 2] = this.tmpColor.b;
       }
-      this.parcelLabels[i].visible = isFound;
+      this.parcelLabels[i].visible = isFound || isHovered;
     }
     this.surveyColors.needsUpdate = true;
   }
+}
+
+function parcelFromId(id: string | null): number {
+  return id !== null && id.startsWith('parcel:') ? Number(id.slice(7)) : -1;
+}
+
+interface ParcelBox {
+  readonly minX: number;
+  readonly maxX: number;
+  readonly minY: number;
+  readonly maxY: number;
+}
+
+const parcelBoxes: ParcelBox[] = [];
+
+/** A parcel's bounding box in map units. */
+function parcelBox(index: number): ParcelBox {
+  if (parcelBoxes.length === 0) {
+    for (const { ring } of BAARLE_PARCELS) {
+      let minX = 1;
+      let maxX = -1;
+      let minY = 1;
+      let maxY = -1;
+      for (let i = 0; i < ring.length; i += 2) {
+        minX = Math.min(minX, ring[i]);
+        maxX = Math.max(maxX, ring[i]);
+        minY = Math.min(minY, ring[i + 1]);
+        maxY = Math.max(maxY, ring[i + 1]);
+      }
+      parcelBoxes.push({ minX, maxX, minY, maxY });
+    }
+  }
+  return parcelBoxes[index];
 }
 
 /**
@@ -517,17 +762,7 @@ function bannerText(text: string): string {
 
 /** Where a parcel's name tag goes, in map units: on a large parcel, just above a small one. */
 function labelAnchor(index: number): readonly [x: number, y: number] {
-  const { ring } = BAARLE_PARCELS[index];
-  let minX = 1;
-  let maxX = -1;
-  let minY = 1;
-  let maxY = -1;
-  for (let i = 0; i < ring.length; i += 2) {
-    minX = Math.min(minX, ring[i]);
-    maxX = Math.max(maxX, ring[i]);
-    minY = Math.min(minY, ring[i + 1]);
-    maxY = Math.max(maxY, ring[i + 1]);
-  }
+  const { minX, maxX, minY, maxY } = parcelBox(index);
   const midX = (minX + maxX) / 2;
   const midY = (minY + maxY) / 2;
   if (maxY - minY < SMALL_PARCEL_HEIGHT) return [midX, maxY + 0.045];

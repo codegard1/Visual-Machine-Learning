@@ -49,3 +49,33 @@ the Commons page was not checked when the outlines were traced. Before this proj
 or distributed, someone should confirm the image's source and licence and, if it is CC BY-SA,
 add the attribution it requires here and decide whether the traced outlines count as a derived
 work. The outlines can also be replaced with ones traced from a source whose licence is known.
+
+## The cats-and-dogs photo set (Chapter 01, REAL PHOTOS)
+
+Chapter 01's last beat trains on 1,200 photographs of cats and dogs, each reduced to a
+16 × 16 grey thumbnail. **The photographs are not in this repository and not in the app
+bundle.** `scripts/photo-set-build.py` builds the thumbnails from an archive the person running
+it supplies, and `npm run dataset:import` installs the result in a git-ignored local folder and,
+for the deployed site, in the site's own MongoDB database. The app fetches it from there.
+
+- Archive used: `cats_and_dogs_filtered.zip` (68,606,236 bytes, SHA-256
+  `91af24e0be191e9380dafc8710d0933fa826ec8e51f26f85c1fddba4e8018e3f`), a 3,000-photo subset that
+  Google distributes with its TensorFlow course material.
+- That subset is drawn from the Kaggle "Dogs vs. Cats" competition data
+  (<https://www.kaggle.com/competitions/dogs-vs-cats>), which came from the Asirra project of
+  Microsoft Research with photographs supplied by Petfinder.com.
+- The idea of showing a perceptron failing on cats and dogs follows section 1.5 of the notebook
+  `1_perceptron_cats_vs_dogs.ipynb` in <https://github.com/stephencwelch/ai_book> (MIT, see
+  above), which uses a different photo set. No code or data was copied from it.
+
+### Open question: the photographs' licence
+
+The terms under which these photographs may be redistributed have not been verified. The Kaggle
+competition data is offered under that competition's rules, and the original Asirra photographs
+were provided for research use; neither was checked here, and the Kaggle pages could not be
+reached when this was written. That is one reason the photographs are kept out of the
+repository. Serving the thumbnails from a public website is still a form of distribution, so
+before the deployed site carries them someone should read the competition rules and decide
+whether 16 × 16 grey thumbnails may be served, or swap in a photo set whose licence is known
+(the build script takes any archive laid out as `train/cats`, `train/dogs`, `validation/cats`
+and `validation/dogs`).

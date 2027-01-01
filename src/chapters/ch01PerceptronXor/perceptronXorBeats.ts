@@ -119,7 +119,36 @@ export const CHAPTER_01_BEATS: readonly ChapterBeatSpec<Chapter01BeatId>[] = [
       'Scale up to 9 and 81 units (3¹ → 3² → 9²): 81 straight creases coalesce into a smooth 3D dome — demonstrating [[universal approximation|universal-approximation]] in space.',
     ],
     prompt:
-      'SWITCH DATA to RINGS, toggle RELU (ORIGAMI), and step through UNITS: 3 → 9 → 81—then continue to Chapter 02 to see how weights actually navigate 3D loss mountains.',
+      'SWITCH DATA to RINGS, toggle RELU (ORIGAMI), and step through UNITS: 3 → 9 → 81. Then carry on to the last beat, where the same neuron meets real photographs.',
     defaultView: 'iso',
+  },
+  {
+    id: '05-photos',
+    code: '05',
+    shortLabel: 'REAL PHOTOS',
+    era: 'REAL DATA · 1,000 PHOTOGRAPHS OF CATS AND DOGS',
+    title: 'THE SAME CUT, 256 DIMENSIONS UP',
+    lede: 'Give the same neuron 1,000 small photographs, each one a point with 256 coordinates, and ask it to cut the cats from the dogs.',
+    equation: 'ŷ = step(w₁·x₁ + w₂·x₂ + … + w₂₅₆·x₂₅₆ + b)',
+    equationParts: [
+      { text: 'ŷ', label: 'ŷ · answer', gloss: 'The neuron’s answer for one photo: DOG when the total is above zero, CAT otherwise. A tile on the wall turns red while its answer is wrong.' },
+      { text: ' = step(' },
+      {
+        text: 'w₁·x₁ + w₂·x₂ + … + w₂₅₆·x₂₅₆',
+        label: 'w·x · one weight per pixel',
+        gloss: 'Each x is the brightness of one pixel of a 16 × 16 grey photo, and each w is the weight the neuron gives that pixel. The weights are drawn as a tile of their own beside the photo: cyan pushes towards DOG, magenta towards CAT.',
+      },
+      { text: ' + ' },
+      { text: 'b', label: 'b · bias', gloss: 'Shifts the total up or down for every photo alike, exactly as it slid the line on the floor in the first beat.' },
+      { text: ')' },
+    ],
+    narrative: [
+      'XOR is four points with two coordinates. A 16 × 16 grey photograph has 256, one brightness per pixel. To the [[perceptron]] it is still a point, and one neuron still makes one flat cut through the space, now with a [[weight|weights]] for every pixel.',
+      'All the neuron knows about a photo is one number: the weighted sum. The bar charts under the wall show that number for every photo, cats above the line and dogs below it. Where the two charts overlap, photos are on the wrong side, and they overlap however the weights are set, because this set is not [[linearly separable|linearly-separable]]. (That was checked with a linear program when the set was built.)',
+      'So Rosenblatt’s rule keeps correcting itself and keeps undoing what it had right, and the red never clears. Put one [[hidden layer|hidden-layer]] of 32 neurons in front and the same photos can all be sorted. The count for photos it was never shown tells the rest: fitting a set is not the same as knowing a cat from a dog.',
+    ],
+    prompt:
+      'PRESS RUN and watch the red tiles move about without ever clearing. Then choose ADD A HIDDEN LAYER and watch them go. Point at any photo to see its score, then continue to Chapter 02 to see how weights actually navigate 3D loss mountains.',
+    defaultView: 'top',
   },
 ];

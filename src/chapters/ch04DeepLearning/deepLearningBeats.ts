@@ -59,7 +59,7 @@ export const CHAPTER_04_BEATS: readonly ChapterBeatSpec<Chapter04BeatId>[] = [
       'Two scores sit on the floor: the share of the map it gets right, and how many parcels it has outlined. A parcel counts once the network is right about most of its inside and most of a narrow band around it, so one generous blob outlines nothing.',
     ],
     prompt:
-      'PRESS RUN. Every run gets the same 200 steps. Watch eight straight folds try to follow a border with 23 parcels, then read the two scores.',
+      'PRESS RUN. Every run gets the same 200 steps. Watch eight straight folds try to follow a border with 23 parcels, then read the two scores. POINTS shows what the network learns from, and pointing at a parcel shows how it is doing there.',
     defaultView: 'top',
   },
   {
@@ -136,16 +136,86 @@ export const CHAPTER_04_BEATS: readonly ChapterBeatSpec<Chapter04BeatId>[] = [
     ],
     digression: COUNTING_PIECES_DIGRESSION,
     prompt:
-      'RUN WIDE 1 × 240, then DEEP 4 × 16, and compare them on the scoreboard. Drag LIFT to raise the wash into the folded sheet: its height is the network’s output, and the border is where it crosses the floor.',
+      'RUN WIDE 1 × 240, then DEEP 4 × 16, and compare them on the scoreboard. Drag LIFT to raise the wash into the folded sheet: its height is the network’s output, and the border is where it crosses the floor. MISSES marks in red what each network still gets wrong.',
     defaultView: 'iso',
   },
   {
-    id: '04-build',
+    id: '04-inside',
     code: '04',
+    shortLabel: 'INSIDE THE STACK',
+    era: 'ONE NEURON AT A TIME',
+    title: 'WHAT EACH LAYER SEES',
+    lede: 'Open the deep network and look at one neuron at a time: each layer’s sheets are built from the folded sheets of the layer below.',
+    equation: 'hₖ[j] = ReLU(Wₖ[j]·hₖ₋₁ + bₖ[j])',
+    equationParts: [
+      {
+        text: 'hₖ[j]',
+        label: 'hₖ[j] · one neuron’s sheet',
+        gloss: 'The output of neuron j in layer k at every point of the map. It is the raised sheet on the stage: flat on the floor where the neuron is switched off, rising where it is on.',
+        sceneKey: 'wash',
+      },
+      { text: ' = ' },
+      {
+        text: 'ReLU',
+        label: 'ReLU(·)',
+        gloss: 'Keeps what is above zero and flattens the rest to zero. The white line is where this neuron’s total is exactly zero: its own fold.',
+        sceneKey: 'folds',
+      },
+      { text: '(' },
+      {
+        text: 'Wₖ[j]·hₖ₋₁',
+        label: 'Wₖ[j]·hₖ₋₁ · a blend of the layer below',
+        gloss: 'A weighted sum of the sixteen sheets of the layer below. Every crease those sheets have is carried into this one, which is why the coloured folds of the earlier layers show through.',
+        sceneKey: 'folds',
+      },
+      { text: ' + bₖ[j])' },
+    ],
+    narrative: [
+      'A neuron in layer 1 reads the map’s two coordinates, so its sheet is a single ramp: zero on one side of one straight fold, rising on the other. That is all any neuron of a one-layer network can ever be.',
+      'A neuron in layer 2 adds up sixteen of those ramps before it folds. Its sheet is already creased along every layer-1 fold, and its own white fold changes direction each time it crosses one. By layer 4 a single neuron’s fold can turn enough corners to run around a parcel.',
+      'Not every neuron earns its place. Some are switched on everywhere, so they add no fold of their own on this map, and a [[dead ReLU|dead-relu]] is zero everywhere and contributes nothing. The counter shows how much of the map each neuron is on for.',
+    ],
+    prompt:
+      'PRESS RUN to train the deep network, then step through LAYER 1, 2, 3, 4 and OUTPUT. Use ◀ ▶ to look at other neurons of a layer, and LIFT to flatten the sheet back onto the map.',
+    defaultView: 'iso',
+  },
+  {
+    id: '05-longer',
+    code: '05',
+    shortLabel: 'GIVE IT LONGER',
+    era: 'A FAIRER TEST · FIVE TIMES THE STEPS',
+    title: 'DOES THE WIDE ONE JUST NEED MORE TIME?',
+    lede: 'Two hundred steps is a short lesson, so give both networks a thousand and train each from more than one random start.',
+    equation: 'steps: 200 → 1,000      weights: 961 (WIDE)  ·  881 (DEEP)',
+    equationParts: [
+      {
+        text: 'steps: 200 → 1,000',
+        label: 'steps · the length of a run',
+        gloss: 'Each step shows the network 24 batches of 64 survey points. A thousand steps is five times the lesson the earlier beats allowed.',
+      },
+      { text: '      ' },
+      {
+        text: 'weights: 961 (WIDE)  ·  881 (DEEP)',
+        label: 'weights · what each shape spends',
+        gloss: 'The wide network has slightly more weights than the deep one, so the comparison is not tilted in favour of depth.',
+      },
+    ],
+    narrative: [
+      'One run proves little. A network starts from random [[weights]], and a different start gives a different result, so a fair comparison trains each shape more than once. NEW START does that, and the scoreboard then shows the range across starts.',
+      'With five times the steps the wide layer does improve, to about 92% of the map, but on six starts it never outlined more than two parcels: more time gives it better-placed straight folds, and straight folds are the problem.',
+      'The deep network turns the extra steps into parcels. On the six starts tested for this page it reached about 95% of the map and outlined eight to eleven of the 23 parcels. The rest are mostly too small to learn: thirteen parcels hold fewer than ten of the 6,000 survey points, and H7 holds none, so no amount of training can find it.',
+    ],
+    prompt:
+      'RUN WIDE 1 × 240 and DEEP 4 × 16 for 1,000 steps each (about twenty seconds a run). Then press NEW START to train the same shape again from different random weights, and watch the PARCELS column turn into a range.',
+    defaultView: 'top',
+  },
+  {
+    id: '06-build',
+    code: '06',
     shortLabel: 'BUILD YOUR OWN',
     era: 'DEPTH × WIDTH · A BUDGET OF 1,500 WEIGHTS',
     title: 'SPEND YOUR WEIGHTS',
-    lede: 'Choose how many layers and how wide, and the scoreboard shows what each shape made of the same 200 steps.',
+    lede: 'Choose how many layers, how wide and how long to train, and the scoreboard shows what each shape made of it.',
     equation: 'weights = 3·W + (D − 1)·(W² + W) + W + 1',
     equationParts: [
       { text: 'weights = ' },
@@ -169,11 +239,11 @@ export const CHAPTER_04_BEATS: readonly ChapterBeatSpec<Chapter04BeatId>[] = [
     ],
     narrative: [
       'A layer of W neurons stacked on another costs W² + W weights. That is why four layers of 16 cost about as much as one layer of 240, and why the buttons that would break the budget are switched off.',
-      'Try narrow and deep, wide and shallow, and the shapes in between. Depth alone is not enough: at 6 × 4 a run can stall, because a [[dead ReLU|dead-relu]] passes nothing on and four neurons per layer leave nothing to spare.',
+      'Try narrow and deep, wide and shallow, and the shapes in between, at 200 steps or 1,000. Depth alone is not enough: at 6 × 4 a run can stall, because a [[dead ReLU|dead-relu]] passes nothing on and four neurons per layer leave nothing to spare.',
       'Networks in use today make the same trade at scale: many layers of moderate width, with the [[skip connections|skip-connection]] and [[normalisation|layer-norm]] of Chapter 03 keeping the gradients alive on the way down.',
     ],
     prompt:
-      'PICK A DEPTH AND A WIDTH, PRESS RUN, AND FILL THE SCOREBOARD. Which shape outlines the most parcels for the fewest weights?',
+      'PICK A DEPTH, A WIDTH AND A NUMBER OF STEPS, PRESS RUN, AND FILL THE SCOREBOARD. Which shape outlines the most parcels for the fewest weights, and does it still win from a NEW START?',
     defaultView: 'iso',
   },
 ];

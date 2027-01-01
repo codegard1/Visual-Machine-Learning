@@ -1,10 +1,7 @@
-import {
-  SceneController,
-  type RendererStats,
-  type ViewOptions,
-  type ViewPreset,
-  type VisualizationSceneHandle,
-} from '../scene';
+import type { RendererStats, ViewOptions, ViewPreset, VisualizationSceneHandle } from '../scene';
+// Imported from its own module, not the `../scene` barrel: the barrel re-exports every CAD Lab
+// view, and a value import through it would put them all in the Monograph's chunk.
+import { SceneController } from '../scene/sceneController';
 import type { ChapterHost, ChapterModule } from './chapterModule';
 import { ExplainTip } from './explainTip';
 import { getGlossaryEntry, listGlossaryEntries, parseGlossaryMarkup } from './glossary';
@@ -12,6 +9,7 @@ import {
   adjacentChapter,
   beatsForChapter,
   createChapterModules,
+  type ChapterModuleOptions,
   inferChapterFromBeat,
   isChapterId,
   type ChapterModules,
@@ -53,6 +51,8 @@ export interface ChapterControllerOptions {
   readonly onOpenLab?: () => void;
   readonly onChapterChange?: (chapterId: ChapterId) => void;
   readonly createSceneController?: (container: HTMLElement) => ChapterSceneHost;
+  /** Test hook: where Chapter 01's photo beat gets its photographs instead of the storage API. */
+  readonly loadPhotoSet?: ChapterModuleOptions['loadPhotoSet'];
 }
 
 /**
@@ -136,7 +136,7 @@ export class ChapterController {
     this.baseSeed = options.seed ?? 1958;
     this.onOpenLabCallback = options.onOpenLab ?? null;
     this.onChapterChangeCallback = options.onChapterChange ?? null;
-    this.chapters = createChapterModules(this.createHost());
+    this.chapters = createChapterModules(this.createHost(), { loadPhotoSet: options.loadPhotoSet });
 
     const inferredChapter = inferChapterFromBeat(options.initialBeatId) ?? options.initialChapterId ?? '01';
     this.activeChapterId = inferredChapter;

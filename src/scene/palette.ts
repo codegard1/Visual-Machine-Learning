@@ -16,6 +16,8 @@ export const PALETTE = {
   magenta: new THREE.Color('#ff4fd8'),
   frame: new THREE.Color('#2f8f6a'),
   dim: new THREE.Color('#1b3b30'),
+  /** Mistakes only: a misclassified point, a photo on the wrong side. Not a series color. */
+  alert: new THREE.Color('#ff3d5a'),
 } as const;
 
 export const FONT_STACK = '"IBM Plex Mono", "Cascadia Mono", "Consolas", "Courier New", monospace';
