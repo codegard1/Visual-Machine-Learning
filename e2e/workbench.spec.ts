@@ -205,11 +205,45 @@ test.describe('Isolated Visualization Workbench (?bench=)', () => {
       view: 'iso',
     });
 
-    await expect(page.locator('button[data-algo-id="gd-optimizers"]')).toHaveClass(/active/);
-    await page.click('button[data-algo-id="char-mlp"]');
-    await expect(page.locator('button[data-algo-id="char-mlp"]')).toHaveClass(/active/);
-    await page.click('button[data-algo-id="gd-optimizers"]');
-    await expect(page.locator('button[data-algo-id="gd-optimizers"]')).toHaveClass(/active/);
+    const picker = page.locator('.algo-picker');
+    const pipelineTab = picker.locator('button[data-picker-mode="pipeline"]');
+    const sandboxTab = picker.locator('button[data-picker-mode="sandbox"]');
+    const charMlp = picker.locator('button[data-algo-id="char-mlp"]');
+    const gdOptimizers = picker.locator('button[data-algo-id="gd-optimizers"]');
+    const description = picker.locator('.algo-desc');
+
+    // The fixture opens on a sandbox model, so the picker opens on its SANDBOX tab and the
+    // pipeline models sit behind the other tab.
+    await expect(gdOptimizers).toHaveClass(/active/);
+    await expect(sandboxTab).toHaveClass(/active/);
+    await expect(pipelineTab).not.toHaveClass(/active/);
+    await expect(charMlp).toBeHidden();
+    await expect(description).toContainText('Compare SGD');
+
+    // Browsing to the other tab shows its models without changing the selection.
+    await pipelineTab.click();
+    await expect(pipelineTab).toHaveClass(/active/);
+    await expect(sandboxTab).not.toHaveClass(/active/);
+    await expect(charMlp).toBeVisible();
+    await expect(gdOptimizers).toBeHidden();
+    await expect(description).toContainText('Compare SGD');
+
+    // Selecting a pipeline model keeps the picker on that tab and swaps the parameter form.
+    await charMlp.click();
+    await expect(charMlp).toHaveClass(/active/);
+    await expect(pipelineTab).toHaveClass(/active/);
+    await expect(description).toContainText('3-char context');
+    await expect(page.locator('[data-param-key="hidden"]')).toBeVisible();
+    await expect(page.locator('[data-param-key="surface"]')).toHaveCount(0);
+
+    // And back, so the screenshot below is of the state the fixture opens in.
+    await sandboxTab.click();
+    await expect(charMlp).toBeHidden();
+    await gdOptimizers.click();
+    await expect(gdOptimizers).toHaveClass(/active/);
+    await expect(sandboxTab).toHaveClass(/active/);
+    await expect(page.locator('[data-param-key="surface"]')).toBeVisible();
+    await expect(page.locator('[data-param-key="hidden"]')).toHaveCount(0);
 
     await expect(page).toHaveScreenshot('hud-widgets-step10.png', {
       maxDiffPixelRatio: 0.01,
