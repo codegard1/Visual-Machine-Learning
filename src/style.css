@@ -853,8 +853,38 @@ pre {
   color: var(--line);
 }
 
-.hyperparam-fields .slider {
-  grid-template-columns: 72px 1fr 4.2em;
+/*
+ * One label column for the whole form, at least --hp-label-min wide and otherwise as wide as the
+ * longest word in any of its labels: a label wraps at its spaces, a single word cannot. Every row
+ * takes its columns from the form (subgrid), so all controls start on one line and no label can
+ * run under its own control, whatever an engine names its parameters.
+ */
+.hyperparam-fields {
+  --hp-label-min: 72px;
+  --hp-value: 4.2em;
+  display: grid;
+  grid-template-columns: minmax(var(--hp-label-min), min-content) minmax(0, 1fr) var(--hp-value);
+  column-gap: 8px;
+}
+
+.hyperparam-fields > * {
+  grid-column: 1 / -1;
+}
+
+.hyperparam-fields > .slider,
+.hyperparam-fields > .widget-field {
+  display: grid;
+  grid-template-columns: subgrid;
+}
+
+/* A select or a switch has no value readout beside it, so it takes that column too. */
+.hyperparam-fields > .widget-field > :last-child {
+  grid-column: 2 / -1;
+}
+
+/* A range input will not shrink below its default width unless told it may. */
+.hyperparam-fields > .slider > input[type='range'] {
+  min-width: 0;
 }
 
 .hyperparam-lock-note {
@@ -1580,12 +1610,12 @@ pre {
   color: var(--magenta);
 }
 
-.hud-col-left .hyperparam-fields .slider {
-  grid-template-columns: 68px minmax(0, 1fr) 3.8em;
+.hud-col-left .hyperparam-fields {
+  --hp-label-min: 68px;
+  --hp-value: 3.8em;
 }
 
-.hud-col-left .hyperparam-fields .slider input[type='range'] {
-  min-width: 0;
+.hud-col-left .hyperparam-fields > .slider > input[type='range'] {
   width: 100%;
 }
 

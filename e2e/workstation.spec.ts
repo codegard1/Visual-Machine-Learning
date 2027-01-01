@@ -223,6 +223,103 @@ test.describe('Multi-Algorithm Workstation Visual Regression & E2E', () => {
     expect(issues.webglWarnings).toEqual([]);
   });
 
+  test('fits every parameter label beside its control, for every model and every option', async ({
+    page,
+  }) => {
+    const issues = attachIssueListeners(page);
+    await page.goto('/?algo=char-mlp&paused=1&step=1');
+    await waitForWorkstationReady(page);
+
+    /**
+     * Every fault in the parameter panel as it stands: a label whose text leaves its own box or
+     * shares pixels with a control in its row, and a control squeezed too narrow or out of the panel.
+     */
+    const auditPanel = (): Promise<{ labels: string[]; problems: string[] }> =>
+      page.evaluate(() => {
+        const MIN_CONTROL_PX = 60;
+        const form = document.querySelector('.hyperparam-fields');
+        if (!form) return { labels: [], problems: ['the parameter panel is missing'] };
+        const panel = form.getBoundingClientRect();
+        const labels: string[] = [];
+        const problems: string[] = [];
+        for (const row of form.children) {
+          const label = row.querySelector(':scope > span');
+          if (!label) continue;
+          const name = label.textContent ?? '';
+          labels.push(name);
+          const range = document.createRange();
+          range.selectNodeContents(label);
+          const text = range.getBoundingClientRect();
+          const box = label.getBoundingClientRect();
+          if (text.width === 0) problems.push(`"${name}" is not drawn`);
+          if (text.right > box.right + 0.5 || text.left < box.left - 0.5) {
+            problems.push(`"${name}" runs ${Math.round(text.right - box.right)}px past its column`);
+          }
+          for (const control of row.querySelectorAll('input, select, button, output')) {
+            const c = control.getBoundingClientRect();
+            const tag = control.tagName.toLowerCase();
+            const shares =
+              text.right > c.left + 0.5 &&
+              text.left < c.right - 0.5 &&
+              text.bottom > c.top + 0.5 &&
+              text.top < c.bottom - 0.5;
+            if (shares) problems.push(`"${name}" runs under its ${tag}`);
+            if (c.left < panel.left - 0.5 || c.right > panel.right + 0.5) {
+              problems.push(`the ${tag} of "${name}" leaves the panel`);
+            }
+            if (tag !== 'output' && c.width < MIN_CONTROL_PX) {
+              problems.push(`the ${tag} of "${name}" is only ${Math.round(c.width)}px wide`);
+            }
+          }
+        }
+        return { labels, problems };
+      });
+
+    const ids = await page.evaluate(() => window.__VML_WORKSTATION__!.algorithmIds);
+    expect(ids.length).toBeGreaterThanOrEqual(14);
+
+    const seen = new Set<string>();
+    const problems: string[] = [];
+    const record = async (where: string): Promise<void> => {
+      await waitTwoFrames(page);
+      const result = await auditPanel();
+      for (const name of result.labels) seen.add(name);
+      for (const problem of result.problems) problems.push(`${where}: ${problem}`);
+    };
+
+    for (const id of ids) {
+      await page.evaluate((algoId) => window.__VML_WORKSTATION__!.selectAlgorithm(algoId), id);
+      await record(id);
+
+      // A select can change which parameters the model has, so try each of its options.
+      const selects = await page.evaluate(() =>
+        Array.from(
+          document.querySelectorAll<HTMLSelectElement>('.hyperparam-fields select:not(:disabled)'),
+          (s) => ({ key: s.dataset.paramKey ?? '', values: Array.from(s.options, (o) => o.value) }),
+        ),
+      );
+      for (const { key, values } of selects) {
+        for (const value of values) {
+          const select = page.locator(`.hyperparam-fields select[data-param-key="${key}"]`);
+          if ((await select.count()) === 0 || (await select.isDisabled())) continue;
+          await select.selectOption(value);
+          await record(`${id}, ${key} = ${value}`);
+        }
+      }
+    }
+
+    expect(problems).toEqual([]);
+    // The audit has to have looked at something: the Lab's models name about thirty parameters.
+    expect(seen.size).toBeGreaterThanOrEqual(25);
+    for (const name of ['Initialization', 'Covariance regularization', 'Regularization C']) {
+      expect(seen).toContain(name);
+    }
+
+    expect(issues.pageErrors).toEqual([]);
+    expect(issues.consoleErrors).toEqual([]);
+    expect(issues.webglWarnings).toEqual([]);
+  });
+
   test('persists checkpoints to SQLite, scrubs, exports JSON, reloads, imports, and restores algorithm', async ({
     page,
   }, testInfo) => {
