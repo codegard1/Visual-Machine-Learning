@@ -17,6 +17,7 @@ import {
   type BackpropNodeId,
   type BackpropPayload,
 } from './backpropEngine';
+import { deepBanner } from './backpropHints';
 
 export type ShallowHandleMode = 'weights' | 'drive' | 'none';
 
@@ -48,6 +49,9 @@ export const XOR_PLATE_HALF = 1.32;
 
 export const DEEP_STATION_X: readonly number[] = [-4.6, -3.0, -1.4, 0.2, 1.8, 3.4];
 const DEEP_LOSS_X = 4.95;
+/** Half the length of a floor pad (1.95 wide), and how far off its long axis a click still lands on it. */
+const CORNER_PAD_HALF_LENGTH = 0.85;
+const CORNER_PAD_PICK_RADIUS = 0.3;
 const DEEP_NODE_Z = -0.55;
 const DEEP_BAR_Z = 0.78;
 const DEEP_NODE_Y = 1.15;
@@ -146,6 +150,9 @@ interface CornerPadVisual {
   readonly frameMat: THREE.LineBasicMaterial;
   readonly fillMat: THREE.MeshBasicMaterial;
   readonly label: DynamicTextSprite;
+  /** The pad's long axis, for picking. */
+  readonly hitStart: THREE.Vector3;
+  readonly hitEnd: THREE.Vector3;
   lastText: string;
 }
 
@@ -531,6 +538,17 @@ export class BackpropView implements VisualizationSceneHandle {
     }
     if (bestId !== null) return bestId;
 
+    // The floor pads name the same four corners as the plate, and pick the same way.
+    for (let i = 0; i < this.cornerPads.length; i++) {
+      const pad = this.cornerPads[i];
+      const distSq = ray.distanceSqToSegment(pad.hitStart, pad.hitEnd, this.tmpVecA, this.tmpVecB);
+      if (distSq <= CORNER_PAD_PICK_RADIUS * CORNER_PAD_PICK_RADIUS && distSq < bestDistSq) {
+        bestDistSq = distSq;
+        bestId = `corner:${i}`;
+      }
+    }
+    if (bestId !== null) return bestId;
+
     if (ray.distanceSqToPoint(SCOPE_CENTER) <= 0.85 * 0.85) {
       return 'scope:f1';
     }
@@ -827,17 +845,10 @@ export class BackpropView implements VisualizationSceneHandle {
       payload.skipConnections ? PALETTE.phosphor : PALETTE.cyan,
     );
 
-    const ratioText =
-      payload.deepGradRatio < 0.01
-        ? payload.deepGradRatio.toExponential(1)
-        : payload.deepGradRatio.toFixed(2);
+    const banner = deepBanner(payload);
     this.bottomBanner.setText(
-      `L₁/L₆ BLAME RATIO: ${ratioText}× · GLOBAL ‖∇‖ ${payload.deepGlobalGradNorm.toFixed(3)} · CLICK ANY TOWER OR SKIP ARCH`,
-      payload.deepDiverged
-        ? PALETTE.amber
-        : payload.skipConnections && payload.layerNorm
-          ? PALETTE.phosphor
-          : PALETTE.magenta,
+      banner.text,
+      banner.tone === 'alarm' ? PALETTE.amber : banner.tone === 'trained' ? PALETTE.phosphor : PALETTE.magenta,
     );
 
     for (let l = 0; l < this.deepStations.length && l < payload.deepLayers.length; l++) {
@@ -898,7 +909,8 @@ export class BackpropView implements VisualizationSceneHandle {
 
     for (let l = 0; l < this.deepLinks.length; l++) {
       const link = this.deepLinks[l];
-      const layer = payload.deepLayers[l + 1];
+      // Link l runs from layer l + 1 back to layer l: it carries the blame arriving at layer l's output.
+      const layer = payload.deepLayers[l];
       if (!layer) continue;
       link.targetBwdMag = Math.min(1, Math.log10(1 + layer.upstreamGradNorm * 10) * 0.85);
       if (snapImmediate) link.currBwdMag = link.targetBwdMag;
@@ -909,7 +921,7 @@ export class BackpropView implements VisualizationSceneHandle {
     const lossText = `L=${payload.deepLoss.toFixed(3)}`;
     if (lossText !== this.lastDeepLossText && this.deepLossLabel) {
       this.lastDeepLossText = lossText;
-      this.deepLossLabel.setText(lossText, payload.deepDiverged ? PALETTE.amber : PALETTE.cyan);
+      this.deepLossLabel.setText(lossText, payload.deepRanAway ? PALETTE.amber : PALETTE.cyan);
     }
   }
 
@@ -1420,7 +1432,15 @@ export class BackpropView implements VisualizationSceneHandle {
       label.sprite.position.set(startX + i * stepX, 0.16, z);
 
       this.cornersGroup.add(fill, frame, label.sprite);
-      this.cornerPads.push({ frameMat, fillMat, label, lastText: '' });
+      const padX = startX + i * stepX;
+      this.cornerPads.push({
+        frameMat,
+        fillMat,
+        label,
+        hitStart: new THREE.Vector3(padX - CORNER_PAD_HALF_LENGTH, 0.04, z),
+        hitEnd: new THREE.Vector3(padX + CORNER_PAD_HALF_LENGTH, 0.04, z),
+        lastText: '',
+      });
     }
   }
 

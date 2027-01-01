@@ -156,7 +156,7 @@ export const CHAPTER_03_BEATS: readonly ChapterBeatSpec<Chapter03BeatId>[] = [
       '[[ReLU|relu]] avoids saturation for positive inputs (slope = 1), but if z₁ ≤ 0 it becomes a [[dead ReLU|dead-relu]] with slope exactly 0.',
     ],
     prompt:
-      'SCRUB DRIVE z₁ between 0.0 (ACTIVE) and +3.1 (SATURATED), or switch to RELU (−1.4) and hit TRACE WAVE to watch the blame pulse die at h₁.',
+      'SCRUB DRIVE z₁ between ACTIVE (0.0) and SATURATED (+3.1). Then switch to RELU, press OFF (−1.4) and hit TRACE WAVE to watch the blame pulse stop at h₁.',
     defaultView: 'iso',
   },
   {
@@ -196,7 +196,7 @@ export const CHAPTER_03_BEATS: readonly ChapterBeatSpec<Chapter03BeatId>[] = [
     shortLabel: 'DEEP',
     era: '1991 · HOCHREITER · 6-LAYER CHAIN',
     title: 'DEEP CHAINS: VANISHING & EXPLODING',
-    lede: 'Stack six layers deep and multiplying local slopes six times either starves Layer 1 to zero or blows gradients sky-high.',
+    lede: 'Stack six layers and the backward pass multiplies by one local slope per layer. The product can starve Layer 1 or swamp it.',
     equation: '‖∂L/∂a₁‖  ≈  ‖∂L/∂a₆‖ · ∏ (‖Wℓ‖ · f′ℓ)',
     equationParts: [
       {
@@ -215,17 +215,17 @@ export const CHAPTER_03_BEATS: readonly ChapterBeatSpec<Chapter03BeatId>[] = [
       { text: ' · ' },
       {
         text: '∏ (‖Wℓ‖ · f′ℓ)',
-        label: '6-layer product',
-        gloss: 'Multiplying six factors below 1 shrinks exponentially (0.25⁶ ≈ 0.0002); above 1 explodes exponentially!',
+        label: 'Layer-by-layer product',
+        gloss: 'Five factors carry the gradient from Layer 6 back to Layer 1. On this sigmoid chain each is about 0.22, and 0.22⁵ ≈ 0.0005. Factors above 1 grow it just as fast.',
         sceneKey: 'deep-skyline',
       },
     ],
     narrative: [
-      'A 6-layer sigmoid chain multiplies by σ′ ≤ 0.25 at every layer, producing a [[vanishing gradient|vanishing-gradient]] where Layer 1 is frozen (L₁/L₆ ≈ 0.001×).',
-      'With large ReLU weights, the same product causes an [[exploding gradient|exploding-gradient]]. [[Xavier / He initialization|xavier-he-init]] balances the scale, and [[gradient clipping|gradient-clipping]] caps runaway spikes.',
+      'A sigmoid multiplies the gradient by σ′ ≤ 0.25 at every layer: Layer 1 gets about 0.0005× the gradient Layer 6 gets, a [[vanishing gradient|vanishing-gradient]]. RUN leaves the loss at 0.211.',
+      'On WIDE RELU Layer 1 gets 7.76×: an [[exploding gradient|exploding-gradient]]. [[Xavier / He initialization|xavier-he-init]] picks the scale that holds the gradient: MID for ReLU, WIDE for tanh. [[Gradient clipping|gradient-clipping]] caps the step.',
     ],
     prompt:
-      'COMPARE SIGMOID vs RELU, test TINY (0.55×), BALANCED (1.12×), and WIDE (1.65×), toggle CLIP ∇, and click any skyline bar to inspect its gradient norm.',
+      'SWITCH UNIT AND INIT SCALE and read the ratio below. RUN WIDE RELU with CLIP ∇ off: every unit switches off and the loss sticks at 0.211. With CLIP ∇ on it trains in 543 steps.',
     digression: {
       buttonLabel: 'DIGRESSION · WHY TRANSFORMERS NEED SKIP RAILS',
       era: '2015–2017 · RESNET → TRANSFORMER',
@@ -281,7 +281,7 @@ export const CHAPTER_03_BEATS: readonly ChapterBeatSpec<Chapter03BeatId>[] = [
     ],
     narrative: [
       'A [[residual skip connection|skip-connection]] routes an identity copy of the input over each layer along the elevated cyan arches.',
-      'Even on the exact same 6-layer sigmoid chain that froze Layer 1 in Beat 05, the +1 derivative term keeps Layer 1’s skyline bar alive.',
+      'Even on the exact same 6-layer sigmoid chain that froze Layer 1 in Beat 05, the +1 derivative term keeps Layer 1’s skyline bar alive: it now gets 1.70× the gradient Layer 6 gets, where it got 0.0005×.',
     ],
     prompt:
       'TOGGLE +x SKIP RAILS ON / OFF on the 6-layer sigmoid stack and watch Layer 1’s skyline bar jump back to life — or click any cyan arch.',
@@ -313,7 +313,7 @@ export const CHAPTER_03_BEATS: readonly ChapterBeatSpec<Chapter03BeatId>[] = [
     shortLabel: 'NORM',
     era: '2016–2019 · LAYERNORM & RMSNORM',
     title: 'PRE-NORM + SKIP: THE MODERN BLOCK',
-    lede: 'Skip rails rescue vanishing gradients, but adding +x at every layer can still compound activations — Pre-Norm locks both forward and backward scales steady.',
+    lede: 'Skip rails keep the gradient alive, but with wide weights every +x block multiplies the signal. Pre-norm makes each block add to it instead.',
     equation: 'aℓ = aℓ₋₁ + F(Norm(aℓ₋₁))',
     equationParts: [
       {
@@ -337,11 +337,11 @@ export const CHAPTER_03_BEATS: readonly ChapterBeatSpec<Chapter03BeatId>[] = [
       { text: ')' },
     ],
     narrative: [
-      '[[Residual skip connection|skip-connection]] blocks solve vanishing gradients, yet repeated +x additions with large weights can still trigger an [[exploding gradient|exploding-gradient]] and blow up activations.',
-      'Wrapping F with [[LayerNorm / RMSNorm|layer-norm]] stabilizes both forward towers (green) and backward skyline bars (magenta) — the exact block inside modern Transformers.',
+      'On WIDE RELU with [[skip|skip-connection]] rails each block multiplies its input by about 2.5: by Layer 6 the signal is 247 and the gradient 10,192, an [[exploding gradient|exploding-gradient]].',
+      '[[LayerNorm / RMSNorm|layer-norm]] rescales each block’s input to size 1, so each block adds about 2 instead: Layer 6 reads 12.7 and the gradient 36. This is the block inside modern Transformers. It holds the size of the signal, not of the step.',
     ],
     prompt:
-      'TOGGLE PRE-NORM OFF on WIDE RELU (1.65×) + SKIP to watch green activations and magenta gradients blow past 200× — then turn PRE-NORM ON and press RUN.',
+      'TOGGLE PRE-NORM OFF and read Layer 6: 247 where it was 12.7. Turn it back ON and RUN: the loss falls under 0.015 at step 1,332. With CLIP ∇ off it runs away by step 5.',
     digression: {
       buttonLabel: 'DIGRESSION · WHY TRANSFORMERS NEED SKIP RAILS',
       era: '2015–2017 · RESNET → TRANSFORMER',

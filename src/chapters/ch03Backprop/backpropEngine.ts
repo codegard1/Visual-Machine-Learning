@@ -6,6 +6,19 @@ export const XOR_GRID_RES = 13;
 export const XOR_GRID_MIN = -0.2;
 export const XOR_GRID_MAX = 1.2;
 export const DEEP_LAYER_COUNT = 6;
+/** Most steps one deep-chain run takes before it stops. */
+export const DEEP_STEP_BUDGET = 1500;
+/** The deep chain counts as trained while its loss is under this. */
+export const DEEP_SOLVED_LOSS = 0.015;
+/**
+ * Past this loss a deep run is a runaway and stops. Measured over all 96 settings of the chain: the runs that
+ * come back peak at 15,927 or less, and the four that pass this never return below it.
+ */
+export const DEEP_RUNAWAY_LOSS = 1e6;
+/** Under this gradient size a step moves no weight by anything a reader could see. */
+export const DEEP_NO_GRADIENT = 1e-6;
+/** Towers turn amber past this activation size. */
+export const DEEP_LARGE_ACTIVATION = 15;
 
 export interface XorHingeLine {
   readonly id: 'h1' | 'h2';
@@ -133,11 +146,29 @@ export interface BackpropPayload {
   readonly layerNorm: boolean;
   readonly clipGradients: boolean;
   readonly deepLoss: number;
-  readonly deepDiverged: boolean;
+  /** Loss before the first step of this run. */
+  readonly deepStartLoss: number;
+  /** Highest loss this run has reached, and the step it was reached on. */
+  readonly deepPeakLoss: number;
+  readonly deepPeakStep: number;
+  /** The loss passed `DEEP_RUNAWAY_LOSS` or stopped being a number, and the step it did so on. */
+  readonly deepRanAway: boolean;
+  readonly deepRanAwayStep: number | null;
+  /** The loss is under `DEEP_SOLVED_LOSS` now. */
   readonly deepConverged: boolean;
+  /** First step of the current unbroken stay under `DEEP_SOLVED_LOSS`. */
+  readonly deepSolvedSince: number | null;
+  /** No weight has a gradient left, so no step can change anything. */
+  readonly deepNoGradient: boolean;
+  readonly deepStepBudget: number;
+  /** The run has nothing more to show: trained, ran away, out of gradient or out of steps. */
+  readonly deepFinished: boolean;
   readonly deepGlobalGradNorm: number;
   readonly deepClipScale: number;
+  /** `‖∂L/∂a‖` at Layer 1 divided by the same at Layer 6. */
   readonly deepGradRatio: number;
+  /** `deepGradRatio` for these same weights with the +x rails off. */
+  readonly deepGradRatioNoSkip: number;
   readonly deepLayers: readonly DeepLayerSnapshot[];
 }
 
@@ -399,7 +430,7 @@ function evalDeepNetwork(
       index: l + 1,
       label: `L${l + 1}`,
       actNorm,
-      actBlowup: actNorm > 15,
+      actBlowup: actNorm > DEEP_LARGE_ACTIVATION,
       meanLocalSlope: slopeSum[l] / n,
       upstreamGradNorm,
       weightGradNorm,
@@ -546,7 +577,56 @@ export class BackpropEngine {
   private _layerNorm = false;
   private _clipGradients = false;
   private deepParams: DeepParams = createDeepParams(1.0);
-  private _deepDiverged = false;
+  private _deepStartLoss = 0;
+  private _deepPeakLoss = 0;
+  private _deepPeakStep = 0;
+  private _deepRanAwayStep: number | null = null;
+  private _deepSolvedSince: number | null = null;
+
+  constructor() {
+    this.restartDeepRun();
+  }
+
+  /** Fresh deep weights at step 0, with the run's record cleared. */
+  private restartDeepRun(): void {
+    this.deepParams = createDeepParams(this._deepWeightScale);
+    this._step = 0;
+    const start = this.evalDeep().loss;
+    this._deepStartLoss = start;
+    this._deepPeakLoss = start;
+    this._deepPeakStep = 0;
+    this._deepRanAwayStep = null;
+    this._deepSolvedSince = null;
+  }
+
+  private evalDeep(skipConnections = this._skipConnections): DeepEvalResult {
+    return evalDeepNetwork(
+      this.deepParams,
+      this._deepActivation,
+      skipConnections,
+      this._clipGradients,
+      this._layerNorm,
+    );
+  }
+
+  /**
+   * A deep run that trained, ran away or used its steps takes no more. The shell takes several steps
+   * a frame before it asks whether to halt, so the stop has to be here for the step counter to end on
+   * the step the run ended at.
+   */
+  private deepRunStopped(): boolean {
+    return this._deepRanAwayStep !== null || this._deepSolvedSince !== null || this._step >= DEEP_STEP_BUDGET;
+  }
+
+  private recordDeepLoss(loss: number): void {
+    const finite = Number.isFinite(loss);
+    if (!finite || loss > DEEP_RUNAWAY_LOSS) this._deepRanAwayStep ??= this._step;
+    if (finite && loss > this._deepPeakLoss) {
+      this._deepPeakLoss = loss;
+      this._deepPeakStep = this._step;
+    }
+    this._deepSolvedSince = finite && loss < DEEP_SOLVED_LOSS ? (this._deepSolvedSince ?? this._step) : null;
+  }
 
   get mode(): BackpropMode {
     return this._mode;
@@ -608,7 +688,9 @@ export class BackpropEngine {
     if (opts.saturationDrive !== undefined) {
       this._saturationDrive = clamp(opts.saturationDrive, DRIVE_MIN, DRIVE_MAX);
     }
+    let wiringChanged = false;
     if (opts.deepActivation !== undefined) {
+      wiringChanged ||= opts.deepActivation !== this._deepActivation;
       this._deepActivation = opts.deepActivation;
     }
     let scaleChanged = false;
@@ -618,9 +700,11 @@ export class BackpropEngine {
       this._deepWeightScale = next;
     }
     if (opts.skipConnections !== undefined) {
+      wiringChanged ||= opts.skipConnections !== this._skipConnections;
       this._skipConnections = opts.skipConnections;
     }
     if (opts.layerNorm !== undefined) {
+      wiringChanged ||= opts.layerNorm !== this._layerNorm;
       this._layerNorm = opts.layerNorm;
     }
     if (opts.clipGradients !== undefined) {
@@ -628,39 +712,31 @@ export class BackpropEngine {
     }
     if (opts.resetWeights || scaleChanged) {
       this.params = { ...INITIAL_PARAMS };
-      this.deepParams = createDeepParams(this._deepWeightScale);
-      this._deepDiverged = false;
-      this._step = 0;
+      this.restartDeepRun();
+    } else if (wiringChanged) {
+      this.restartDeepRun();
     }
   }
 
   setDeepActivation(act: DeepActivation): void {
     this._deepActivation = act;
-    this.deepParams = createDeepParams(this._deepWeightScale);
-    this._deepDiverged = false;
-    this._step = 0;
+    this.restartDeepRun();
   }
 
   setDeepWeightScale(scale: number): void {
     if (!Number.isFinite(scale)) return;
     this._deepWeightScale = clamp(scale, 0.25, 2.0);
-    this.deepParams = createDeepParams(this._deepWeightScale);
-    this._deepDiverged = false;
-    this._step = 0;
+    this.restartDeepRun();
   }
 
   setSkipConnections(enabled: boolean): void {
     this._skipConnections = enabled;
-    this.deepParams = createDeepParams(this._deepWeightScale);
-    this._deepDiverged = false;
-    this._step = 0;
+    this.restartDeepRun();
   }
 
   setLayerNorm(enabled: boolean): void {
     this._layerNorm = enabled;
-    this.deepParams = createDeepParams(this._deepWeightScale);
-    this._deepDiverged = false;
-    this._step = 0;
+    this.restartDeepRun();
   }
 
   setClipGradients(enabled: boolean): void {
@@ -688,23 +764,16 @@ export class BackpropEngine {
 
   reset(): void {
     this.params = { ...INITIAL_PARAMS };
-    this.deepParams = createDeepParams(this._deepWeightScale);
-    this._deepDiverged = false;
-    this._step = 0;
+    this.restartDeepRun();
   }
 
   trainStep(): void {
     if (this._mode === 'deep-chain') {
-      const res = evalDeepNetwork(
-        this.deepParams,
-        this._deepActivation,
-        this._skipConnections,
-        this._clipGradients,
-        this._layerNorm,
-      );
+      if (this.deepRunStopped()) return;
+      const res = this.evalDeep();
       if (!Number.isFinite(res.globalGradNorm)) {
-        this._deepDiverged = true;
         this._step++;
+        this.recordDeepLoss(Number.NaN);
         return;
       }
       const scale = DEEP_LR * res.clipScale;
@@ -739,17 +808,8 @@ export class BackpropEngine {
         -DEEP_WEIGHT_CLAMP,
         DEEP_WEIGHT_CLAMP,
       );
-      const after = evalDeepNetwork(
-        this.deepParams,
-        this._deepActivation,
-        this._skipConnections,
-        this._clipGradients,
-        this._layerNorm,
-      );
-      if (!Number.isFinite(after.loss) || after.loss > 50) {
-        this._deepDiverged = true;
-      }
       this._step++;
+      this.recordDeepLoss(this.evalDeep().loss);
       return;
     }
 
@@ -1030,17 +1090,16 @@ export class BackpropEngine {
       });
     }
 
-    const deepEval = evalDeepNetwork(
-      this.deepParams,
-      this._deepActivation,
-      this._skipConnections,
-      this._clipGradients,
-      this._layerNorm,
-    );
-    const deepGradRatio =
-      deepEval.layers[0].upstreamGradNorm /
-      Math.max(1e-9, deepEval.layers[DEEP_LAYER_COUNT - 1].upstreamGradNorm);
-    const deepConverged = !this._deepDiverged && deepEval.loss < 0.015;
+    const deepEval = this.evalDeep();
+    const gradRatio = (layers: readonly DeepLayerSnapshot[]): number =>
+      layers[0].upstreamGradNorm / Math.max(1e-9, layers[DEEP_LAYER_COUNT - 1].upstreamGradNorm);
+    const deepGradRatio = gradRatio(deepEval.layers);
+    const deepGradRatioNoSkip = this._skipConnections ? gradRatio(this.evalDeep(false).layers) : deepGradRatio;
+    const deepRanAway = this._deepRanAwayStep !== null;
+    const deepConverged = !deepRanAway && Number.isFinite(deepEval.loss) && deepEval.loss < DEEP_SOLVED_LOSS;
+    const deepNoGradient =
+      !deepRanAway && Number.isFinite(deepEval.globalGradNorm) && deepEval.globalGradNorm < DEEP_NO_GRADIENT;
+    const deepFinished = deepRanAway || deepConverged || deepNoGradient || this._step >= DEEP_STEP_BUDGET;
 
     return {
       mode: this._mode,
@@ -1075,11 +1134,20 @@ export class BackpropEngine {
       layerNorm: this._layerNorm,
       clipGradients: this._clipGradients,
       deepLoss: deepEval.loss,
-      deepDiverged: this._deepDiverged,
+      deepStartLoss: this._deepStartLoss,
+      deepPeakLoss: this._deepPeakLoss,
+      deepPeakStep: this._deepPeakStep,
+      deepRanAway,
+      deepRanAwayStep: this._deepRanAwayStep,
       deepConverged,
+      deepSolvedSince: this._deepSolvedSince,
+      deepNoGradient,
+      deepStepBudget: DEEP_STEP_BUDGET,
+      deepFinished,
       deepGlobalGradNorm: deepEval.globalGradNorm,
       deepClipScale: deepEval.clipScale,
       deepGradRatio,
+      deepGradRatioNoSkip,
       deepLayers: deepEval.layers,
     };
   }

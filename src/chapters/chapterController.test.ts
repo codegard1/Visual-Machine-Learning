@@ -436,25 +436,34 @@ describe('ChapterController DOM & Choreography (Chapter 01)', () => {
     root.querySelector<HTMLButtonElement>('button[data-beat-jump="06-skip"]')?.click();
     expect(handle.activeBeatId).toBe('06-skip');
     expect(handle.skipConnections).toBe(true);
-    expect(root.querySelector<HTMLElement>('[data-ch-field="liveHint"]')?.textContent).toContain(
-      'Skip highway active',
-    );
+    const hintText = (): string => root.querySelector<HTMLElement>('[data-ch-field="liveHint"]')?.textContent ?? '';
+    expect(hintText()).toContain('Layer 1 gets 1.70× the gradient Layer 6 gets');
+    expect(hintText()).toContain('Without the +x rails, on these same weights: 0.0005×');
     root.querySelector<HTMLButtonElement>('button[data-ch-skip="off"]')?.click();
     expect(handle.skipConnections).toBe(false);
+    expect(hintText()).toContain('Vanishing gradient: Layer 1 gets 0.0005× the gradient Layer 6 gets');
+    expect(hintText()).not.toContain('+x');
 
     // Beat 07: Pre-Norm + Skip modern block stabilizes WIDE 1.65x ReLU
     root.querySelector<HTMLButtonElement>('button[data-beat-jump="07-norm"]')?.click();
     expect(handle.activeBeatId).toBe('07-norm');
     expect(handle.layerNorm).toBe(true);
     expect(handle.skipConnections).toBe(true);
-    expect(root.querySelector<HTMLElement>('[data-ch-field="liveHint"]')?.textContent).toContain(
-      'Pre-Norm + Skip block stable',
-    );
+    expect(handle.clipGradients).toBe(true);
+    expect(hintText()).toContain('The forward signal is 2.71 at Layer 1 and 12.7 at Layer 6');
+    expect(hintText()).toContain('CLIP ∇ divides this step by 36.0');
     root.querySelector<HTMLButtonElement>('button[data-ch-norm="off"]')?.click();
     expect(handle.layerNorm).toBe(false);
-    expect(root.querySelector<HTMLElement>('[data-ch-field="liveHint"]')?.textContent).toContain(
-      'Forward activation blowup',
-    );
+    expect(hintText()).toContain('The forward signal is 2.31 at Layer 1 and 247 at Layer 6');
+    expect(hintText()).toContain('CLIP ∇ divides this step by 10,192');
+
+    // With clipping off the block runs away, the run stops, and the hint says so.
+    root.querySelector<HTMLButtonElement>('button[data-ch-norm="on"]')?.click();
+    root.querySelector<HTMLButtonElement>('button[data-chapter-action="toggle-clip"]')?.click();
+    expect(handle.clipGradients).toBe(false);
+    for (let i = 0; i < 12; i++) handle.stepOnce();
+    expect(handle.step).toBe(5);
+    expect(hintText()).toContain('The loss ran away: 16.544 at the start, 4.9 million at step 5');
 
     // Clean teardown
     controller.dispose();
