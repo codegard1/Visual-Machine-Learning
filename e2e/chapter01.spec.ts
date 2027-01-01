@@ -1,6 +1,7 @@
 import { expect, test, type Page } from '@playwright/test';
 import type { ChapterHandle } from '../src/chapters';
 import type { WorkstationHandle } from '../src/workstation';
+import { drawOffDriverStartupNotices } from './helpers/driverNotices';
 
 declare global {
   interface Window {
@@ -51,9 +52,10 @@ async function waitTwoFrames(page: Page): Promise<void> {
 }
 
 test.describe('Chapter 01 Monograph Mode (Perceptron -> XOR -> 3D Space Fold)', () => {
-  test('boots Chapter 01 at /, walks all 4 beats (3 -> 9 -> 81 units), and switches cleanly to CAD Lab and back', async ({
+  test('boots Chapter 01 at /, walks its first four beats (3 -> 9 -> 81 units), and switches cleanly to CAD Lab and back', async ({
     page,
   }) => {
+    await drawOffDriverStartupNotices(page);
     const issues = attachIssueListeners(page);
 
     await page.goto('/');
@@ -103,10 +105,24 @@ test.describe('Chapter 01 Monograph Mode (Perceptron -> XOR -> 3D Space Fold)', 
     // Beat 04: Origami Creases & Concentric Rings across 3 -> 9 -> 81 units (no GPU leaks)
     await page.locator('button[data-beat-tab="04-toy"]').click();
     await expect(page.locator('[data-ch-field="title"]')).toHaveText('ORIGAMI CREASES & DOMES');
-    await page.evaluate(() => window.__VML_CHAPTER__!.setRunning(false));
-    await waitTwoFrames(page);
 
-    const baselineStats = await page.evaluate(() => window.__VML_CHAPTER__!.getStats());
+    // How many shapes are on stage depends on how far the model has trained, and the beat trains
+    // by itself from the moment it opens. Resource counts are therefore compared only between two
+    // moments in the same state: three units, halted, at step 0.
+    const statsAtStepZero = async () => {
+      await page.evaluate(() => {
+        const ch = window.__VML_CHAPTER__!;
+        ch.setRunning(false);
+        ch.reset();
+        ch.setRunning(false);
+      });
+      await waitTwoFrames(page);
+      expect(await page.evaluate(() => window.__VML_CHAPTER__!.hiddenUnits)).toBe(3);
+      expect(await page.evaluate(() => window.__VML_CHAPTER__!.step)).toBe(0);
+      return page.evaluate(() => window.__VML_CHAPTER__!.getStats());
+    };
+
+    const baselineStats = await statsAtStepZero();
     expect(baselineStats.geometries).toBeGreaterThan(0);
 
     await page.locator('button[data-ch-units="9"]').click();
@@ -128,13 +144,11 @@ test.describe('Chapter 01 Monograph Mode (Perceptron -> XOR -> 3D Space Fold)', 
     expect(await page.evaluate(() => window.__VML_CHAPTER__!.hiddenUnits)).toBe(81);
     expect(await page.evaluate(() => window.__VML_CHAPTER__!.errorCount)).toBe(0);
 
-    // Return to 3 units and verify GPU resource counts remain bounded (no leaks)
+    // Return to 3 units: in the same state as before, nothing more may be allocated (no leaks)
     await page.locator('button[data-ch-units="3"]').click();
-    await page.evaluate(() => window.__VML_CHAPTER__!.setRunning(false));
-    await waitTwoFrames(page);
-    const afterStats = await page.evaluate(() => window.__VML_CHAPTER__!.getStats());
-    expect(afterStats.geometries).toBeLessThanOrEqual(baselineStats.geometries + 2);
-    expect(afterStats.textures).toBeLessThanOrEqual(baselineStats.textures + 2);
+    const afterStats = await statsAtStepZero();
+    expect(afterStats.geometries).toBeLessThanOrEqual(baselineStats.geometries);
+    expect(afterStats.textures).toBeLessThanOrEqual(baselineStats.textures);
 
     // Advance into Chapter 02 via top-bar switcher and verify staircase -> smooth bowl
     await page.locator('button[data-chapter-tab="02"]').click();

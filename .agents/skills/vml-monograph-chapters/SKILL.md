@@ -84,6 +84,7 @@ Photographs and other bulky or licence-uncertain data stay out of git and out of
 
 1. `npm run typecheck`, `npm test`, `npm run build` (see the CAD skill for what each covers).
 2. Browser: `npx playwright test e2e/chapterLayout.spec.ts e2e/<chapter>.spec.ts --trace off`. The layout audit must pass for every beat; add a spec for behaviour a unit test cannot see (RUN halting by itself, tooltips, the stage loading data).
+   A check on `getStats()` counts must compare two moments in the same state, because the shapes a beat draws change as its model trains and a beat trains by itself from the moment it opens: halt it, `reset()`, halt again, and assert `step` is 0 before reading the counts (see `statsAtStepZero` in `e2e/chapter01.spec.ts`). The fixtures skill explains why.
 3. Open the beat and look at it at 1280 × 720 in each state it can be in (untrained, mid-run, finished, data missing). Check that banners are not clipped and that every label says what the picture shows.
 4. For logic a reader's conclusion depends on (scoring rules, readiness, what gets painted red), break it on purpose and confirm a test fails. A test suite that passes with the rule inverted is not testing the rule.
 5. In the pull request, report measured effect sizes, what was not verified, and any licence question left open.

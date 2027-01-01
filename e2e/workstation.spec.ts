@@ -1,6 +1,7 @@
 import * as fs from 'node:fs/promises';
 import { expect, test, type Page } from '@playwright/test';
 import type { WorkstationHandle } from '../src/workstation';
+import { drawOffDriverStartupNotices } from './helpers/driverNotices';
 
 declare global {
   interface Window {
@@ -75,6 +76,10 @@ async function waitTwoFrames(page: Page): Promise<void> {
 }
 
 test.describe('Multi-Algorithm Workstation Visual Regression & E2E', () => {
+  test.beforeEach(async ({ page }) => {
+    await drawOffDriverStartupNotices(page);
+  });
+
   test('renders deterministic golden frames for Wave 0 and Wave 1 algorithms', async ({
     page,
   }) => {
@@ -153,49 +158,63 @@ test.describe('Multi-Algorithm Workstation Visual Regression & E2E', () => {
     await page.goto('/?algo=char-mlp&paused=1&step=3');
     await waitForWorkstationReady(page, issues);
 
-    const baseline = await page.evaluate(() => window.__VML_WORKSTATION__!.getStats());
-    expect(baseline.geometries).toBeGreaterThan(0);
-
-    // Switch through Wave 1, Wave 3, and Wave 4 engines
-    for (const algoId of ['gradient-optimizers', 'tiny-transformer', 'gridworld-rl']) {
-      await page.evaluate((id) => {
-        window.__VML_WORKSTATION__!.selectAlgorithm(id);
-        window.__VML_WORKSTATION__!.stepOnce();
-      }, algoId);
-      await waitTwoFrames(page);
-      const currentAlgo = await page.evaluate(
-        () => window.__VML_WORKSTATION__!.activeAlgorithmId,
-      );
-      expect(currentAlgo).toBe(algoId);
-    }
-
-    // Toggle BLOOM on -> render -> toggle off (disposes EffectComposer targets)
+    const getStats = () => page.evaluate(() => window.__VML_WORKSTATION__!.getStats());
     const bloomBtn = page.locator('button[data-toggle="bloom"]');
-    await bloomBtn.click();
-    await expect(bloomBtn).toHaveClass(/\bactive\b/);
-    await waitTwoFrames(page);
-
-    await bloomBtn.click();
-    await expect(bloomBtn).not.toHaveClass(/\bactive\b/);
-    await waitTwoFrames(page);
-
-    // Toggle Compare Mode on -> off
     const compareBtn = page.locator('button[data-action="compare"]');
-    await compareBtn.click();
-    await expect(compareBtn).toHaveClass(/\bactive\b/);
-    await expect(page.locator('.compare-panel')).toBeVisible();
-    await compareBtn.click();
-    await expect(page.locator('.compare-panel')).toBeHidden();
 
-    // Return to baseline algorithm and reset step count to 3
-    await page.evaluate(() => {
-      const ws = window.__VML_WORKSTATION__!;
-      ws.selectAlgorithm('char-mlp');
-      for (let i = 0; i < 3; i += 1) ws.stepOnce();
-    });
-    await waitTwoFrames(page);
+    /** Visits Waves 1, 3 and 4, toggles bloom and compare, and returns to the opening model. */
+    const tour = async (): Promise<void> => {
+      for (const algoId of ['gradient-optimizers', 'tiny-transformer', 'gridworld-rl']) {
+        await page.evaluate((id) => {
+          window.__VML_WORKSTATION__!.selectAlgorithm(id);
+          window.__VML_WORKSTATION__!.stepOnce();
+        }, algoId);
+        await waitTwoFrames(page);
+        const currentAlgo = await page.evaluate(
+          () => window.__VML_WORKSTATION__!.activeAlgorithmId,
+        );
+        expect(currentAlgo).toBe(algoId);
+      }
 
-    const afterReturn = await page.evaluate(() => window.__VML_WORKSTATION__!.getStats());
+      // Toggle BLOOM on -> render -> toggle off (disposes EffectComposer targets)
+      await bloomBtn.click();
+      await expect(bloomBtn).toHaveClass(/\bactive\b/);
+      await waitTwoFrames(page);
+
+      await bloomBtn.click();
+      await expect(bloomBtn).not.toHaveClass(/\bactive\b/);
+      await waitTwoFrames(page);
+
+      // Toggle Compare Mode on -> off
+      await compareBtn.click();
+      await expect(compareBtn).toHaveClass(/\bactive\b/);
+      await expect(page.locator('.compare-panel')).toBeVisible();
+      await compareBtn.click();
+      await expect(page.locator('.compare-panel')).toBeHidden();
+
+      // Return to the opening algorithm and bring its step count back to 3
+      await page.evaluate(() => {
+        const ws = window.__VML_WORKSTATION__!;
+        ws.selectAlgorithm('char-mlp');
+        for (let i = 0; i < 3; i += 1) ws.stepOnce();
+      });
+      await waitTwoFrames(page);
+    };
+
+    const fresh = await getStats();
+    expect(fresh.geometries).toBeGreaterThan(0);
+
+    // A texture counts from the first frame it is drawn in. A freshly loaded page has never drawn
+    // the X axis label, which the camera passes on its way between models, so the first tour may
+    // add first draws of labels that already exist: at most the three axis labels.
+    await tour();
+    const baseline = await getStats();
+    expect(baseline.geometries).toBeLessThanOrEqual(fresh.geometries);
+    expect(baseline.textures).toBeLessThanOrEqual(fresh.textures + 3);
+
+    // From then on nothing may grow: a leak on any switch or toggle shows on the second tour.
+    await tour();
+    const afterReturn = await getStats();
     expect(afterReturn.geometries).toBeLessThanOrEqual(baseline.geometries);
     expect(afterReturn.textures).toBeLessThanOrEqual(baseline.textures);
 

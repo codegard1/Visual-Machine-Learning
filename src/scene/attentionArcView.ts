@@ -13,6 +13,17 @@ const WEIGHT_THRESHOLD = 0.02;
 const MAX_PULSES = 128;
 const COLLECTOR_OFFSET_X = 1.65;
 const COLLECTOR_Y = 1.45;
+/** Each lane's label floats this high, this far left of the lane's first column. */
+const LANE_LABEL_Y = 1.35;
+const LANE_LABEL_INSET_X = 0.9;
+const TITLE_MIN_Y = 4.9;
+/** Gap kept between the title and the highest lane label in the ISO view, centre to centre. */
+const TITLE_CLEARANCE = 0.55;
+/**
+ * In the ISO view (azimuth 45°, elevation atan(1/√2)) a point appears as much higher on screen for
+ * each unit it sits left of or behind the origin as it would for half a unit of extra height.
+ */
+const ISO_RISE_PER_UNIT = 0.5;
 
 const HEAD_COLORS: readonly THREE.Color[] = [PALETTE.cyan, PALETTE.magenta, PALETTE.phosphor, PALETTE.amber];
 
@@ -85,16 +96,6 @@ export class AttentionArcView implements VisualizationScene<AttentionArcPayload>
     const headCount = Math.max(1, payload.headCount);
     const activeHead = Math.max(0, Math.min(headCount - 1, payload.activeHead));
 
-    const header = createTextSprite(
-      headCount > 1
-        ? `MULTI-HEAD ATTENTION (${headCount} PARALLEL · FOCUS H${activeHead + 1})`
-        : `HEAD 1/1`,
-      PALETTE.cyan,
-      0.3,
-    );
-    header.position.set(0, 4.9, 0);
-    this.columnsGroup.add(header);
-
     const xs: number[] = [];
     for (let i = 0; i < n; i++) {
       xs.push((i - (n - 1) / 2) * TOKEN_SPACING - 0.65);
@@ -104,6 +105,20 @@ export class AttentionArcView implements VisualizationScene<AttentionArcPayload>
     for (let h = 0; h < headCount; h++) {
       laneZs.push((h - (headCount - 1) / 2) * LANE_Z_SPACING);
     }
+
+    const header = createTextSprite(
+      headCount > 1
+        ? `MULTI-HEAD ATTENTION (${headCount} PARALLEL · FOCUS H${activeHead + 1})`
+        : `HEAD 1/1`,
+      PALETTE.cyan,
+      0.3,
+    );
+    header.name = 'attention-title';
+    // The lane labels sit left of the first column, so in the ISO view the back lane's label
+    // climbs towards the title: the more tokens and lanes, the higher. Lift the title clear of it.
+    const backLabelRise = ISO_RISE_PER_UNIT * (Math.abs(xs[0] - LANE_LABEL_INSET_X) + Math.abs(laneZs[0]));
+    header.position.set(0, Math.max(TITLE_MIN_Y, LANE_LABEL_Y + backLabelRise + TITLE_CLEARANCE), 0);
+    this.columnsGroup.add(header);
 
     const plinthBox = new THREE.BoxGeometry(0.42, COLUMN_HEIGHT, 0.42);
     const plinthEdges = new THREE.EdgesGeometry(plinthBox);
@@ -126,7 +141,8 @@ export class AttentionArcView implements VisualizationScene<AttentionArcPayload>
         headColor,
         0.24,
       );
-      laneLabel.position.set(xs[0] - 0.9, 1.35, z);
+      laneLabel.name = 'attention-lane-label';
+      laneLabel.position.set(xs[0] - LANE_LABEL_INSET_X, LANE_LABEL_Y, z);
       this.columnsGroup.add(laneLabel);
 
       for (let i = 0; i < n; i++) {

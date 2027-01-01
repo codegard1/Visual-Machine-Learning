@@ -10,11 +10,22 @@ test.describe('Isolated Visualization Workbench (?bench=)', () => {
     expect(stats.drawCalls).toBeGreaterThan(0);
     expect(stats.geometries).toBeGreaterThan(0);
 
-    for (const preset of ['top', 'front', 'side', 'iso'] as const) {
+    // A texture counts from the first frame it is drawn in, and the X axis label is off screen in
+    // the ISO view the stage opens in. One pass over the presets draws every label once; a leak on
+    // a preset change would keep growing on the second pass.
+    const presets = ['top', 'front', 'side', 'iso'] as const;
+    for (const preset of presets) await wb.setView(preset);
+    const settled = await wb.getStats();
+    expect(settled.geometries).toBe(stats.geometries);
+    // The stage has three axis labels, so first draws can add at most that many.
+    expect(settled.textures - stats.textures).toBeGreaterThanOrEqual(0);
+    expect(settled.textures - stats.textures).toBeLessThanOrEqual(3);
+
+    for (const preset of presets) {
       await wb.setView(preset);
       const next = await wb.getStats();
-      expect(next.geometries).toBe(stats.geometries);
-      expect(next.textures).toBe(stats.textures);
+      expect(next.geometries).toBe(settled.geometries);
+      expect(next.textures).toBe(settled.textures);
     }
 
     await expect(page).toHaveScreenshot('cad-stage-iso.png', {
