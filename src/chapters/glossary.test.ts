@@ -17,6 +17,7 @@ import {
   CHAPTER_03_BEATS,
   CHAPTER_04_BEATS,
   CHAPTER_05_BEATS,
+  CHAPTER_06_BEATS,
 } from './registry';
 
 function stubSceneHost(): ChapterSceneHost {
@@ -50,6 +51,7 @@ describe('Monograph glossary & progressive-disclosure card (#45)', () => {
       ...CHAPTER_03_BEATS,
       ...CHAPTER_04_BEATS,
       ...CHAPTER_05_BEATS,
+      ...CHAPTER_06_BEATS,
     ];
     for (const beat of allBeats) {
       expect(beat.lede?.trim().length, `Missing lede on beat ${beat.id}`).toBeGreaterThan(0);

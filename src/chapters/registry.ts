@@ -14,6 +14,7 @@ import {
   type ChapterCodeSource,
   type DeferredChapterId,
 } from './chapterCode';
+import { CHAPTER_06_BEATS } from './ch06LanguageModels/languageModelsBeats';
 import type { ChapterHost, ChapterModule } from './chapterModule';
 import { PendingChapter } from './pendingChapter';
 import {
@@ -34,7 +35,14 @@ import {
  * chapter's code back into the chunk every reader downloads.
  */
 
-export { CHAPTER_01_BEATS, CHAPTER_02_BEATS, CHAPTER_03_BEATS, CHAPTER_04_BEATS, CHAPTER_05_BEATS };
+export {
+  CHAPTER_01_BEATS,
+  CHAPTER_02_BEATS,
+  CHAPTER_03_BEATS,
+  CHAPTER_04_BEATS,
+  CHAPTER_05_BEATS,
+  CHAPTER_06_BEATS,
+};
 
 const BEATS_BY_CHAPTER: Readonly<Record<ChapterId, readonly ChapterBeatSpec[]>> = {
   '01': CHAPTER_01_BEATS,
@@ -42,6 +50,7 @@ const BEATS_BY_CHAPTER: Readonly<Record<ChapterId, readonly ChapterBeatSpec[]>> 
   '03': CHAPTER_03_BEATS,
   '04': CHAPTER_04_BEATS,
   '05': CHAPTER_05_BEATS,
+  '06': CHAPTER_06_BEATS,
 };
 
 export function isChapterId(value: string | undefined): value is ChapterId {
@@ -134,12 +143,14 @@ export function createChapterModules(host: ChapterHost, options: ChapterModuleOp
   const ch03 = deferred('03', ({ BackpropChapter }) => new BackpropChapter(host));
   const ch04 = deferred('04', ({ DeepLearningChapter }) => new DeepLearningChapter(host));
   const ch05 = deferred('05', ({ AlexNetChapter }) => new AlexNetChapter(host));
+  const ch06 = deferred('06', ({ LanguageModelsChapter }) => new LanguageModelsChapter(host));
   const chapters: Readonly<Record<ChapterId, () => ChapterModule | undefined>> = {
     '01': () => ch01Routed,
     '02': ch02,
     '03': ch03,
     '04': ch04,
     '05': ch05,
+    '06': ch06,
   };
   const pending = new Map<ChapterId, PendingChapter>();
   const standIn = (chapterId: ChapterId): PendingChapter => {
@@ -262,6 +273,9 @@ export function createChapterModules(host: ChapterHost, options: ChapterModuleOp
         get convState() {
           return ch05()?.convState;
         },
+        get languageState() {
+          return ch06()?.languageState;
+        },
         selectChapter: (chapterId) => shell.selectChapter(chapterId),
         selectBeat: (beatId) => shell.selectBeat(beatId),
         setRunning: (running) => shell.setRunning(running),
@@ -309,6 +323,10 @@ export function createChapterModules(host: ChapterHost, options: ChapterModuleOp
         setHandKernel: (kind) => ch05()?.setHandKernel(kind),
         selectPicture: (set, index) => ch05()?.selectPicture({ set, index }),
         setAlexNetLayer: (index) => ch05()?.setLayer(index),
+        setMemory: (memory) => ch06()?.setMemory(memory),
+        askNextLetter: () => ch06()?.askNext(),
+        setWriter: (writer) => ch06()?.setWriter(writer),
+        setChangedPlace: (place) => ch06()?.setPlace(place),
         openLab: () => shell.openLab(),
         getStats: () => shell.getStats(),
       };

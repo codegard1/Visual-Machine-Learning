@@ -9,6 +9,7 @@ const SOURCES = {
   '03': () => import('./ch03Backprop/backpropChapter'),
   '04': () => import('./ch04DeepLearning/deepLearningChapter'),
   '05': () => import('./ch05AlexNet/alexNetChapter'),
+  '06': () => import('./ch06LanguageModels/languageModelsChapter'),
 } as const;
 
 export type DeferredChapterId = keyof typeof SOURCES;

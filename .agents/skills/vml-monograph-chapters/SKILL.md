@@ -59,6 +59,15 @@ When a beat shares nothing with its chapter's engine (Chapter 01's photographs),
 
 When the beats share an engine but not a drawing (Chapter 05: a wall of pictures, a hand sweep, a neighbour table, a layer diagram), keep one view with one `THREE.Group` per drawing and a `setLayout()` that shows one of them, and have `publish()` redraw only the group on the stage. Build every group once in the constructor so that switching beats allocates nothing. Test which groups are visible on each beat (`drawn()` in the Chapter 05 walk of `chapterController.test.ts`): a view that leaves every group switched on still passes a test that only asks the view which layout it thinks it has.
 
+### A stage that moves in turns
+
+Chapter 06's machine acts out each state as one turn: hands come down, values travel, bars take their height, an arm brings the letter. `MachineView.apply(frame, slow)` plays a turn slowly after STEP; during RUN turns are short and skip to the latest state, so the model never waits for the drawing. Keep these rules for any stage of this kind:
+
+- Every moving part shows a number of the model. Nothing moves for decoration.
+- Parts glide to a goal (`Boxes.aim`); lines are drawn afresh each frame into one buffer (`Strands`). A whole machine is then about a dozen draw calls, plus its labels.
+- With `prefers-reduced-motion` every turn is shown finished at once.
+- What the dock and the hint report may not run ahead of the stage: a word written by STEP is counted when its last letter is down.
+
 ## Writing a beat
 
 - **Every number in beat text is measured.** Run the engine at the book's seed (`host.baseSeed`, 1958), over several random starts when the result varies, and write the range you saw ("eight to eleven of 23"), never the best run. Then pin the claim with a unit test that fails if the text stops being true (see the long-run test in `ch04DeepLearning/deepLearning.test.ts`).
@@ -88,6 +97,10 @@ The Monograph and the CAD Lab build into separate chunks (`index` and `workstati
 - Import scene values by their own module (`../../scene/palette`, `../../scene/textSprite`, `../scene/sceneController`), never through the `../../scene` barrel, which re-exports every Lab view. Type-only imports from the barrel cost nothing.
 - After adding a chapter, read the chunk sizes `npm run build` prints. The new chapter must appear as a chunk of its own, and `index` must stay under 500 kB (289 kB when chapters were first loaded on demand; each chapter adds only its beat text).
 - `e2e/modeSplit.spec.ts` checks in a browser that the book loads without requesting Lab code or the code of a chapter that is not open.
+
+## Data that is committed
+
+A list may live in the repository when its licence clearly allows it. Chapter 06's words do: the build script names the archive and its hash, `THIRD_PARTY_NOTICES.md` carries the notice the licence asks for, and the data sits in the chapter's own chunk. The site is public, so filter what a list, or a model trained on it, can put on the screen (`isTaboo` in `words.ts`).
 
 ## Data that is not committed
 

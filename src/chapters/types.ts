@@ -1,7 +1,9 @@
 import type { RendererStats, ViewPreset } from '../scene';
 import type { ConvChapterState } from './ch05AlexNet/alexNetChapter';
+import type { Writer } from './ch06LanguageModels/languageEngine';
+import type { LanguageChapterState } from './ch06LanguageModels/languageModelsChapter';
 
-export type ChapterId = '01' | '02' | '03' | '04' | '05';
+export type ChapterId = '01' | '02' | '03' | '04' | '05' | '06';
 
 export type Chapter01BeatId = '01-linear' | '02-xor' | '03-fold' | '04-toy' | '05-photos';
 export type Chapter02BeatId = '01-staircase' | '02-bowl' | '03-ravine' | '04-optimizers';
@@ -26,12 +28,19 @@ export type Chapter05BeatId =
   | '03-kernels'
   | '04-neighbours'
   | '05-alexnet';
+export type Chapter06BeatId =
+  | '01-pairs'
+  | '02-memory'
+  | '03-learned'
+  | '04-write'
+  | '05-edge';
 export type ChapterBeatId =
   | Chapter01BeatId
   | Chapter02BeatId
   | Chapter03BeatId
   | Chapter04BeatId
-  | Chapter05BeatId;
+  | Chapter05BeatId
+  | Chapter06BeatId;
 
 export type BackpropPassMode = 'both' | 'forward' | 'backward';
 export type DeepActivation = 'sigmoid' | 'tanh' | 'relu';
@@ -102,6 +111,13 @@ export const MONOGRAPH_CHAPTERS: readonly ChapterMeta[] = [
     shortTitle: 'ALEXNET',
     navLabel: 'ALEXNET',
     fullTitle: 'ALEXNET & THE SLIDING WINDOW',
+  },
+  {
+    id: '06',
+    dwg: 'DWG-006',
+    shortTitle: 'LANGUAGE',
+    navLabel: 'LANGUAGE',
+    fullTitle: 'LANGUAGE MODELS & THE NEXT LETTER',
   },
 ];
 
@@ -192,6 +208,8 @@ export interface ChapterHandle {
   readonly watchedNeuron?: { readonly layer: number; readonly index: number } | null;
   /** Chapter 05: the numbers on its stage (scores, kernels, the hand sweep, the AlexNet layer). */
   readonly convState?: ConvChapterState;
+  /** Chapter 06: the numbers on its stage (memory, scores, words written, the letter changed). */
+  readonly languageState?: LanguageChapterState;
   selectChapter(chapterId: ChapterId): void;
   selectBeat(beatId: ChapterBeatId): void;
   setRunning(running: boolean): void;
@@ -227,6 +245,14 @@ export interface ChapterHandle {
   selectPicture?(set: 'left' | 'right' | 'gallery', index: number): void;
   /** Chapter 05: the layer of AlexNet that is marked (0 is the photograph). */
   setAlexNetLayer?(index: number): void;
+  /** Chapter 06, memory beat: letters the table remembers, 1 to 5. */
+  setMemory?(memory: number): void;
+  /** Chapter 06, memory beat: puts the next letter of a new word to the table. */
+  askNextLetter?(): void;
+  /** Chapter 06, writing beat: which model writes. */
+  setWriter?(writer: Writer): void;
+  /** Chapter 06, edge beat: which letter is changed, counted back from the one asked for (6 is out of reach). */
+  setChangedPlace?(place: number): void;
   setHiddenLayers?(layers: readonly number[]): void;
   setStepBudget?(steps: number): void;
   newRandomStart?(): void;

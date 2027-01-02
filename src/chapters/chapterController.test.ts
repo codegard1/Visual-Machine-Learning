@@ -8,6 +8,8 @@ import { makeTestPhotoSet } from '../datasets/photoSetTestKit';
 import { ChapterController, type ChapterSceneHost } from './chapterController';
 import type { ConvChapterState } from './ch05AlexNet/alexNetChapter';
 import { ConvStageView } from './ch05AlexNet/convStageView';
+import { MachineView } from './ch06LanguageModels/machineView';
+import type { ChapterModule } from './chapterModule';
 
 function createStubSceneHost(): {
   host: ChapterSceneHost;
@@ -1194,4 +1196,122 @@ describe('ChapterController photo beat (Chapter 01, REAL PHOTOS)', () => {
     await vi.waitFor(() => expect(handle.photoSetStatus).toBe('ready'));
     controller.dispose();
   });
+});
+
+describe('ChapterController DOM & Choreography (Chapter 06)', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    document.body.replaceChildren();
+  });
+
+  it('walks Chapter 05 -> Chapter 06 (DWG-006 Language): counting, memory, the network, writing and the edge', () => {
+    stubCanvas2d();
+    const root = document.createElement('div');
+    document.body.appendChild(root);
+    const stub = createStubSceneHost();
+    const controller = new ChapterController({
+      root,
+      initialChapterId: '05',
+      initialBeatId: '05-alexnet',
+      initialPaused: true,
+      createSceneController: () => stub.host,
+    });
+    const handle = controller.createHandle();
+    const button = (selector: string): HTMLButtonElement =>
+      root.querySelector<HTMLButtonElement>(`button${selector}`)!;
+    const field = (name: string): string =>
+      root.querySelector<HTMLElement>(`[data-ch-field="${name}"]`)!.textContent ?? '';
+    const ready = (): boolean =>
+      button('[data-chapter-action="next-beat"]').classList.contains('is-ready');
+    const state = () => handle.languageState!;
+    const stage = (): MachineView => stub.mounted() as MachineView;
+    /** Runs the beat to its end the way the frame loop does, without waiting for frames. */
+    const runToEnd = (): void => {
+      handle.setRunning(true);
+      const module = (controller as unknown as { module: ChapterModule }).module;
+      while (!module.shouldAutoHalt()) module.trainStep();
+      (controller as unknown as { publishSnapshot(): void }).publishSnapshot();
+      handle.setRunning(false);
+    };
+
+    button('[data-chapter-action="next-beat"]').click();
+    expect(handle.chapterId).toBe('06');
+    expect(handle.activeBeatId).toBe('01-pairs');
+    expect(stage()).toBeInstanceOf(MachineView);
+    expect(stage().shown.parts).toEqual(['lm-field']);
+
+    // A step by hand reads one letter; a run reads them all.
+    handle.stepOnce();
+    handle.stepOnce();
+    expect(state().read).toBe(2);
+    expect(state().hands).toBe(1);
+    expect(ready()).toBe(false);
+    runToEnd();
+    expect(state().read).toBe(59685);
+    expect(field('accOut')).toBe('2.45');
+    expect(ready()).toBe(true);
+    // Controls of other beats do nothing here.
+    handle.setMemory!(4);
+    handle.setWriter!('count1');
+    expect(state().memory).toBe(1);
+
+    // Memory: what was read is kept, and more hands come down.
+    button('[data-chapter-action="next-beat"]').click();
+    expect(handle.activeBeatId).toBe('02-memory');
+    expect(state()).toMatchObject({ memory: 2, read: 59685, hands: 2 });
+    expect(ready()).toBe(false);
+    button('[data-ch-lm-memory="5"]').click();
+    expect(state()).toMatchObject({ memory: 5, hands: 5 });
+    expect(button('[data-ch-lm-memory="5"]').classList.contains('active')).toBe(true);
+    expect(field('lmNew')).toBe('NEW WORDS 2.50');
+    expect(field('liveHint')).toContain('18,822 of 14,348,907 drawers');
+    expect(stage().shown.parts).toEqual(['lm-field']);
+    expect(ready()).toBe(true);
+    const board = state().board;
+    button('[data-ch-lm-ask]').click();
+    expect(state().board).not.toBe(board);
+
+    // The network: one step by hand, then its own controls.
+    button('[data-chapter-action="next-beat"]').click();
+    expect(stage().shown.parts).toEqual(['lm-letter-rods', 'lm-rail', 'lm-trunk']);
+    expect(state()).toMatchObject({ networkStep: 0, hands: 5 });
+    handle.stepOnce();
+    expect(state().networkStep).toBe(1);
+    button('[data-ch-lm-start]').click();
+    expect(state().networkStep).toBe(0);
+    expect(ready()).toBe(false);
+
+    // Writing with the untrained network trains it first. A table can write at once.
+    button('[data-chapter-action="next-beat"]').click();
+    expect(field('liveHint')).toContain('RUN trains it first');
+    button('[data-ch-lm-writer="count5"]').click();
+    expect(stage().shown.parts).toEqual([]);
+    handle.stepOnce();
+    // The word is put down a letter at a time, and counted when its last letter is down.
+    const total = (): number => Object.values(state().written).reduce((a, b) => a + b, 0);
+    expect(total()).toBe(0);
+    expect(field('liveHint')).toContain('Writing one word');
+    const module = (controller as unknown as { module: ChapterModule }).module;
+    for (let i = 0; i < 20; i++) module.tick!(0.7);
+    expect(total()).toBe(1);
+    runToEnd();
+    expect(state().written).toEqual({ copied: 170, real: 13, invented: 17 });
+    expect(ready()).toBe(true);
+
+    // The edge: RUN trains, then tries all 26 letters. Nothing moves until a touched letter changes.
+    button('[data-chapter-action="next-beat"]').click();
+    expect(stage().shown.parts).toContain('lm-shares-before');
+    runToEnd();
+    expect(state()).toMatchObject({ networkStep: 400, place: 6, tried: 26, moved: 0, board: 'prisone' });
+    expect(ready()).toBe(true);
+    button('[data-ch-lm-place="5"]').click();
+    expect(state().tried).toBe(0);
+    handle.stepOnce();
+    expect(state().board).toBe('prjsone');
+    expect(state().moved).toBeGreaterThan(0);
+    handle.reset();
+    expect(state()).toMatchObject({ tried: 0, moved: 0, board: 'prisone' });
+
+    controller.dispose();
+  }, 30_000);
 });

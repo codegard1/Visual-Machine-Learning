@@ -35,6 +35,11 @@ const BEATS: readonly ChapterBeatId[] = [
   '03-kernels',
   '04-neighbours',
   '05-alexnet',
+  '01-pairs',
+  '02-memory',
+  '03-learned',
+  '04-write',
+  '05-edge',
 ];
 
 interface LayoutReport {
