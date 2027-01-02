@@ -227,6 +227,46 @@ export const GLOSSARY = {
     definition:
       'One of the flat pieces a ReLU network’s surface is made of. Inside a region no neuron switches on or off, so the output changes in a straight line; the fold lines are the region boundaries.',
   },
+  'dense-layer': {
+    term: 'dense layer',
+    definition:
+      'A layer in which every neuron has its own weight for every input it is given. Also called a fully connected layer.',
+  },
+  kernel: {
+    term: 'kernel',
+    definition:
+      'A small grid of weights, here 5 × 5, that is laid over one patch of a picture at a time. Also called a filter.',
+  },
+  convolution: {
+    term: 'convolution',
+    definition:
+      'Sliding one kernel over a picture and, at every position, adding up weight × pixel for the patch underneath. The result is one total per position.',
+  },
+  'feature-map': {
+    term: 'feature map',
+    definition:
+      'The grid of totals one kernel produces as it slides over a picture: bright where the patch under it matched the kernel.',
+  },
+  'weight-sharing': {
+    term: 'weight sharing',
+    definition:
+      'Using the same weights at every position of a picture instead of separate weights for each pixel, so that what is learned in one place applies in all of them.',
+  },
+  'max-pooling': {
+    term: 'max pooling',
+    definition:
+      'Keeping only the largest of a group of values in a feature map. It records that the kernel matched somewhere and throws away exactly where.',
+  },
+  embedding: {
+    term: 'embedding',
+    definition:
+      'The list of numbers a network computes for an input on the way to its answer. Inputs the network treats as alike get lists that lie close together.',
+  },
+  imagenet: {
+    term: 'ImageNet',
+    definition:
+      'A collection of labelled photographs gathered for research. Its yearly contest used 1.2 million training photographs in 1,000 categories.',
+  },
 } as const satisfies Record<string, GlossaryEntry>;
 
 export type GlossaryId = keyof typeof GLOSSARY;

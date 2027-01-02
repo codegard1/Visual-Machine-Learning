@@ -88,10 +88,10 @@ The `WORK ORDERS` panel (left column) turns stage experiments into a game.
 
 ## The Monograph
 
-The app opens on the Monograph, an interactive book in four chapters (the perceptron and XOR,
-loss and gradients, backpropagation, deep learning). Each chapter is a sequence of beats with a
-live stage; `?chapter=4&beat=05-longer` opens one directly. The CAD workstation described above
-is one click away (CAD LAB).
+The app opens on the Monograph, an interactive book in five chapters (the perceptron and XOR,
+loss and gradients, backpropagation, deep learning, AlexNet and the sliding window). Each chapter
+is a sequence of beats with a live stage; `?chapter=4&beat=05-longer` opens one directly. The CAD
+workstation described above is one click away (CAD LAB).
 
 ### The photo set (Chapter 01, REAL PHOTOS)
 

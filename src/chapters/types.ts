@@ -1,6 +1,7 @@
 import type { RendererStats, ViewPreset } from '../scene';
+import type { ConvChapterState } from './ch05AlexNet/alexNetChapter';
 
-export type ChapterId = '01' | '02' | '03' | '04';
+export type ChapterId = '01' | '02' | '03' | '04' | '05';
 
 export type Chapter01BeatId = '01-linear' | '02-xor' | '03-fold' | '04-toy' | '05-photos';
 export type Chapter02BeatId = '01-staircase' | '02-bowl' | '03-ravine' | '04-optimizers';
@@ -19,11 +20,18 @@ export type Chapter04BeatId =
   | '04-inside'
   | '05-longer'
   | '06-build';
+export type Chapter05BeatId =
+  | '01-position'
+  | '02-window'
+  | '03-kernels'
+  | '04-neighbours'
+  | '05-alexnet';
 export type ChapterBeatId =
   | Chapter01BeatId
   | Chapter02BeatId
   | Chapter03BeatId
-  | Chapter04BeatId;
+  | Chapter04BeatId
+  | Chapter05BeatId;
 
 export type BackpropPassMode = 'both' | 'forward' | 'backward';
 export type DeepActivation = 'sigmoid' | 'tanh' | 'relu';
@@ -87,6 +95,13 @@ export const MONOGRAPH_CHAPTERS: readonly ChapterMeta[] = [
     shortTitle: 'DEEP LEARNING',
     navLabel: 'DEPTH',
     fullTitle: 'DEEP LEARNING & THE BAARLE BORDER',
+  },
+  {
+    id: '05',
+    dwg: 'DWG-005',
+    shortTitle: 'ALEXNET',
+    navLabel: 'ALEXNET',
+    fullTitle: 'ALEXNET & THE SLIDING WINDOW',
   },
 ];
 
@@ -173,6 +188,8 @@ export interface ChapterHandle {
   readonly randomStart?: number;
   /** Chapter 04: the hidden neuron shown by itself, or `null` for the whole network. */
   readonly watchedNeuron?: { readonly layer: number; readonly index: number } | null;
+  /** Chapter 05: the numbers on its stage (scores, kernels, the hand sweep, the AlexNet layer). */
+  readonly convState?: ConvChapterState;
   selectChapter(chapterId: ChapterId): void;
   selectBeat(beatId: ChapterBeatId): void;
   setRunning(running: boolean): void;
@@ -198,6 +215,16 @@ export interface ChapterHandle {
   setClipGradients?(enabled: boolean): void;
   triggerWave?(): void;
   setPhotoModel?(model: 'perceptron' | 'hidden'): void;
+  /** Chapter 05: where the training strokes lie. */
+  setTrainRegion?(region: 'left' | 'anywhere'): void;
+  /** Chapter 05: which network the kernel beat trains. */
+  setConvModel?(model: 'dense' | 'conv'): void;
+  /** Chapter 05: the hand-made kernel of the window beat (0 upright, 1 level, 2 rising, 3 falling). */
+  setHandKernel?(kind: number): void;
+  /** Chapter 05: the picture shown enlarged, from the left or right block or the gallery. */
+  selectPicture?(set: 'left' | 'right' | 'gallery', index: number): void;
+  /** Chapter 05: the layer of AlexNet that is marked (0 is the photograph). */
+  setAlexNetLayer?(index: number): void;
   setHiddenLayers?(layers: readonly number[]): void;
   setStepBudget?(steps: number): void;
   newRandomStart?(): void;
