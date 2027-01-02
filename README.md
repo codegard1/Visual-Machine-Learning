@@ -198,9 +198,11 @@ Search the code for `EXTENSION POINT (Antigravity)`. Key seams:
 
 ### Bundles
 
-The production build has two application chunks, each under Vite's 500 kB warning: `index` (the
-Monograph and the shared scene code) and `workstation` (the CAD Lab), next to the two three.js
-chunks set up in `vite.config.ts`. `main.ts` imports the Lab with a dynamic `import()`, so a reader
+The production build has these application chunks, each under Vite's 500 kB warning: `index` (the
+Monograph's shell, Chapter 01, every chapter's text and the shared scene code), one chunk for each
+chapter from 02 onwards, and `workstation` (the CAD Lab), next to the two three.js chunks set up in
+`vite.config.ts`. A chapter's chunk is fetched when the reader first goes to it
+(`src/chapters/chapterCode.ts`). `main.ts` imports the Lab with a dynamic `import()`, so a reader
 of the Monograph does not download it; pointing at the CAD LAB button starts the fetch.
 
 The split holds only while the Monograph does not import Lab code. Two things undo it without any

@@ -28,6 +28,9 @@ const NARROW_SCREEN_QUERY = '(max-width: 820px)';
 /** Must match the phone breakpoint in `style.css`, below which a drawer replaces the card. */
 const PHONE_SCREEN_QUERY = '(max-width: 743px)';
 
+/** Signs that the reader is about to press something. */
+const INTENT_EVENTS = ['pointerover', 'touchstart', 'focusin'] as const;
+
 /** Minimal scene host seam so `ChapterController` can be tested deterministically in headless DOM suites. */
 export interface ChapterSceneHost {
   mountScene(view: VisualizationSceneHandle | null): void;
@@ -53,6 +56,8 @@ export interface ChapterControllerOptions {
   readonly createSceneController?: (container: HTMLElement) => ChapterSceneHost;
   /** Test hook: where Chapter 01's photo beat gets its photographs instead of the storage API. */
   readonly loadPhotoSet?: ChapterModuleOptions['loadPhotoSet'];
+  /** Test hook: where the code of Chapters 02 onwards comes from. */
+  readonly chapterCode?: ChapterModuleOptions['chapterCode'];
 }
 
 /**
@@ -94,6 +99,8 @@ export class ChapterController {
 
   private running = false;
   private stepAccumulatorSec = 0;
+  /** Counts chapter changes, so code that arrives late can tell whether it is still wanted. */
+  private chapterVisit = 0;
 
   private rafId: number | null = null;
   private lastFrameMs = 0;
@@ -136,7 +143,10 @@ export class ChapterController {
     this.baseSeed = options.seed ?? 1958;
     this.onOpenLabCallback = options.onOpenLab ?? null;
     this.onChapterChangeCallback = options.onChapterChange ?? null;
-    this.chapters = createChapterModules(this.createHost(), { loadPhotoSet: options.loadPhotoSet });
+    this.chapters = createChapterModules(this.createHost(), {
+      loadPhotoSet: options.loadPhotoSet,
+      chapterCode: options.chapterCode,
+    });
 
     const inferredChapter = inferChapterFromBeat(options.initialBeatId) ?? options.initialChapterId ?? '01';
     this.activeChapterId = inferredChapter;
@@ -328,25 +338,35 @@ export class ChapterController {
     this.hudEl.addEventListener('input', this.onHudInput);
     window.addEventListener('keydown', this.onKeyDown);
 
-    this.mountChapterScene(this.activeChapterId);
-    this.renderBeatTabStrip();
-    this.applyBeatSetup(this.activeBeat, {
-      immediate: Boolean(options.initialPaused),
-      preserveView: options.initialView !== undefined,
+    for (const kind of INTENT_EVENTS) {
+      this.hudEl.addEventListener(kind, this.onChapterIntent, { passive: true });
+    }
+
+    /** The state a deep link asks for. Waits for the chapter's code when that is still on its way. */
+    const openInitialBeat = (keepCard: boolean): void => {
+      this.applyBeatSetup(this.activeBeat, {
+        immediate: Boolean(options.initialPaused),
+        preserveView: options.initialView !== undefined,
+        keepCard,
+      });
+      const initialStep = Math.max(0, Math.trunc(options.initialStep ?? 0));
+      for (let i = 0; i < initialStep; i++) {
+        this.module.trainStep();
+      }
+      if (initialStep > 0) {
+        this.publishSnapshot();
+      }
+      if (options.initialPaused) {
+        this.running = false;
+        this.module.settlePaused?.();
+      }
+    };
+    this.mountChapterScene(this.activeChapterId, () => {
+      if (this.activeBeat === initialBeat) openInitialBeat(true);
+      else this.openArrivedBeat();
     });
-
-    const initialStep = Math.max(0, Math.trunc(options.initialStep ?? 0));
-    for (let i = 0; i < initialStep; i++) {
-      this.module.trainStep();
-    }
-    if (initialStep > 0) {
-      this.publishSnapshot();
-    }
-
-    if (options.initialPaused) {
-      this.running = false;
-      this.module.settlePaused?.();
-    }
+    this.renderBeatTabStrip();
+    openInitialBeat(false);
 
     this.syncPlaybackHud();
     this.scene.update(5);
@@ -361,6 +381,9 @@ export class ChapterController {
     return this.chapters.buildHandle({
       get chapterId() {
         return self.activeChapterId;
+      },
+      get chapterReady() {
+        return self.chapters.isReady(self.activeChapterId);
       },
       get activeBeatId() {
         return self.activeBeat.id;
@@ -464,6 +487,7 @@ export class ChapterController {
     this.hudEl.removeEventListener('input', this.onHudInput);
     this.cardEl.removeEventListener('scroll', this.onCardScroll, { capture: true });
     window.removeEventListener('keydown', this.onKeyDown);
+    for (const kind of INTENT_EVENTS) this.hudEl.removeEventListener(kind, this.onChapterIntent);
     this.explainTip.dispose();
     this.scene.dispose();
     for (const chapter of this.chapters.all) chapter.unmount();
@@ -503,12 +527,56 @@ export class ChapterController {
     };
   }
 
-  private mountChapterScene(chapterId: ChapterId): void {
+  /**
+   * Puts a chapter on the stage. If its code is not here yet, an empty stage is mounted, and
+   * once the code arrives the chapter itself, followed by `onArrival`.
+   */
+  private mountChapterScene(
+    chapterId: ChapterId,
+    onArrival: () => void = () => this.openArrivedBeat(),
+  ): void {
     for (const chapter of this.chapters.all) chapter.unmount();
     this.explainTip.hide();
+    const visit = ++this.chapterVisit;
+    const wasReady = this.chapters.isReady(chapterId);
     this.scene.mountScene(this.chapters.byId(chapterId).mount());
     this.syncChapterTabs();
+    if (wasReady) return;
+
+    // The reader may have gone elsewhere, or come back, before the answer: only the latest visit counts.
+    const stillHere = (): boolean => !this.disposed && visit === this.chapterVisit;
+    this.chapters.fetch(chapterId).then(
+      () => {
+        if (!stillHere()) return;
+        this.scene.mountScene(this.module.mount());
+        onArrival();
+      },
+      (error: unknown) => {
+        console.error(`Chapter ${chapterId} failed to load`, error);
+        if (!stillHere()) return;
+        this.publishSnapshot();
+        this.renderContextControls();
+      },
+    );
   }
+
+  /** The stage catches up with the beat the reader is already reading. */
+  private openArrivedBeat(): void {
+    this.applyBeatSetup(this.activeBeat, { immediate: false, preserveView: false, keepCard: true });
+  }
+
+  /** Fetches a chapter ahead of time. A failure is reported only if the reader then goes there. */
+  private warmChapter(chapterId: ChapterId | undefined): void {
+    if (!chapterId || this.chapters.isReady(chapterId)) return;
+    this.chapters.fetch(chapterId).catch(() => {});
+  }
+
+  /** Reaching for a chapter's tab starts its fetch, so the click seldom has to wait for it. */
+  private readonly onChapterIntent = (e: Event): void => {
+    const tab = e.target instanceof Element ? e.target.closest<HTMLElement>('[data-chapter-tab]') : null;
+    const chapterId = tab?.dataset.chapterTab;
+    if (isChapterId(chapterId)) this.warmChapter(chapterId);
+  };
 
   private renderBeatTabStrip(): void {
     const beats = beatsForChapter(this.activeChapterId);
@@ -529,14 +597,19 @@ export class ChapterController {
 
   private applyBeatSetup(
     beat: ChapterBeatSpec,
-    opts: { readonly immediate: boolean; readonly preserveView: boolean },
+    opts: {
+      readonly immediate: boolean;
+      readonly preserveView: boolean;
+      /** Leaves the card as the reader has it: scrolled, folded, with a term open. */
+      readonly keepCard?: boolean;
+    },
   ): void {
     this.stepAccumulatorSec = 0;
 
     this.module.applyBeat(opts);
 
     this.publishSnapshot();
-    this.renderNarrativeCard();
+    if (!opts.keepCard) this.renderNarrativeCard();
     this.renderContextControls();
     this.renderViewRow();
 
@@ -548,6 +621,10 @@ export class ChapterController {
     this.syncBeatTabs();
     this.syncViewButtons();
     this.syncPlaybackHud();
+
+    // NEXT on the last beat leads into the next chapter, so have it ready.
+    const beats = beatsForChapter(this.activeChapterId);
+    if (beat === beats[beats.length - 1]) this.warmChapter(adjacentChapter(this.activeChapterId, 1)?.id);
   }
 
   private publishSnapshot(): void {

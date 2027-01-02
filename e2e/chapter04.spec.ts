@@ -15,7 +15,9 @@ async function openBeat(page: Page, beat: string): Promise<string[]> {
     if (message.type() === 'error') errors.push(message.text());
   });
   await page.goto(`/?chapter=4&beat=${beat}`);
-  await page.waitForFunction(() => window.__VML_CHAPTER__?.chapterId === '04');
+  await page.waitForFunction(
+    () => window.__VML_CHAPTER__?.chapterId === '04' && window.__VML_CHAPTER__.chapterReady,
+  );
   return errors;
 }
 

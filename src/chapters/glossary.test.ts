@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { fetchAllChapters } from './chapterCode';
 import { ChapterController } from './chapterController';
 import { ExplainTip } from './explainTip';
 import {
@@ -32,6 +33,9 @@ function stubSceneHost(): ChapterSceneHost {
     dispose() {},
   };
 }
+
+// With every chapter's code fetched, chapters open at once, as they do on a second visit.
+beforeAll(fetchAllChapters);
 
 describe('Monograph glossary & progressive-disclosure card (#45)', () => {
   afterEach(() => {

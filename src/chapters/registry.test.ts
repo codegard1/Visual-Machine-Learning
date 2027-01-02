@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest';
+import { beforeAll, describe, expect, it } from 'vitest';
+import { fetchAllChapters } from './chapterCode';
 import type { ChapterHost } from './chapterModule';
 import {
   adjacentChapter,
@@ -19,6 +20,9 @@ const stubHost = {
   renderControls: () => {},
   syncPlayback: () => {},
 } as unknown as ChapterHost;
+
+// With every chapter's code fetched, chapters open at once, as they do on a second visit.
+beforeAll(fetchAllChapters);
 
 describe('chapter registry', () => {
   it('has one module per chapter of the book, in reading order', () => {

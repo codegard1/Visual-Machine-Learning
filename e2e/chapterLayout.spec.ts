@@ -57,6 +57,11 @@ async function inspectBeat(
     async ({ beat, phone, expectFreeCentre }) => {
       const chapter = window.__VML_CHAPTER__!;
       chapter.selectBeat(beat);
+      // The first beat of a chapter waits for the chapter's code.
+      for (const giveUp = performance.now() + 15_000; !chapter.chapterReady; ) {
+        if (performance.now() > giveUp) throw new Error(`the chapter of ${beat} did not load`);
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      }
       chapter.setRunning(false);
       // A few steps surface the live hint, which makes the card as tall as it gets.
       for (let i = 0; i < 6; i += 1) chapter.stepOnce();

@@ -117,3 +117,42 @@ test.describe('The CAD Lab is fetched only when it is opened', () => {
     expect(page.url()).toContain('chapter=02');
   });
 });
+
+/** The code of Chapters 02 onwards: source modules under the dev server, chunks in a build. */
+const CHAPTER_CODE = /\/(src\/chapters\/ch0[2-9]\w+\/\w+(Chapter|Engine|View)\.ts|assets\/\w+Chapter-[\w-]+\.js)(\?|$)/;
+
+test.describe('Chapters 02 onwards are fetched only when they are opened', () => {
+  test('the book opens on Chapter 01 alone, and a tab brings in its own chapter', async ({ page }) => {
+    const urls = recordRequests(page);
+    const errors: string[] = [];
+    page.on('pageerror', (error) => errors.push(String(error)));
+    await page.goto('/');
+    await page.waitForFunction(() => window.__VML_CHAPTER__ !== undefined);
+    await page.waitForLoadState('networkidle');
+    expect(urls.filter((url) => CHAPTER_CODE.test(url))).toEqual([]);
+
+    await page.locator('button[data-chapter-tab="03"]').click();
+    await page.waitForFunction(() => window.__VML_CHAPTER__?.chapterId === '03' && window.__VML_CHAPTER__.chapterReady);
+    const fetched = urls.filter((url) => CHAPTER_CODE.test(url));
+    expect(fetched.length).toBeGreaterThan(0);
+    expect(fetched.filter((url) => !/ch03|backprop/i.test(url))).toEqual([]);
+    expect(errors).toEqual([]);
+  });
+
+  test('the text is there while the stage loads, and a failure says so without trapping the reader', async ({ page }) => {
+    await page.route(CHAPTER_CODE, (route) => route.abort());
+    await page.goto('/?chapter=2');
+    await page.waitForFunction(() => window.__VML_CHAPTER__?.chapterId === '02');
+    await expect(page.locator('[data-ch-field="title"]')).not.toBeEmpty();
+    await expect(page.locator('[data-ch-field="liveHint"]')).toContainText('did not arrive');
+    await expect(page.locator('button[data-ch-pending="reload"]')).toBeVisible();
+
+    await page.locator('button[data-chapter-action="prev-beat"]').click();
+    await page.waitForFunction(() => window.__VML_CHAPTER__?.chapterId === '01' && window.__VML_CHAPTER__.chapterReady);
+
+    await page.unroute(CHAPTER_CODE);
+    await page.reload();
+    await page.locator('button[data-chapter-tab="02"]').click();
+    await page.waitForFunction(() => window.__VML_CHAPTER__?.chapterId === '02' && window.__VML_CHAPTER__.chapterReady);
+  });
+});

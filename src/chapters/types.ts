@@ -153,6 +153,8 @@ export interface ChapterBeatSpec<TBeatId extends string = ChapterBeatId> {
 /** Programmatic handle exposed on `window.__VML_CHAPTER__` for deterministic E2E inspection. */
 export interface ChapterHandle {
   readonly chapterId: ChapterId;
+  /** Whether the code of the chapter on screen has arrived. Until then its stage is empty. */
+  readonly chapterReady: boolean;
   readonly activeBeatId: ChapterBeatId;
   readonly step: number;
   readonly accuracy: number;

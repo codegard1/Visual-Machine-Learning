@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import type * as THREE from 'three';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { fetchAllChapters } from './chapterCode';
 import type { VisualizationSceneHandle } from '../scene';
 import type { PhotoSet } from '../datasets/photoSet';
 import { makeTestPhotoSet } from '../datasets/photoSetTestKit';
@@ -57,6 +58,9 @@ function stubCanvas2d(): void {
     measureText: (t: string) => ({ width: t.length * 14 }),
   } as unknown as CanvasRenderingContext2D);
 }
+
+// With every chapter's code fetched, chapters open at once, as they do on a second visit.
+beforeAll(fetchAllChapters);
 
 describe('ChapterController reading card layout', () => {
   afterEach(() => {

@@ -21,46 +21,6 @@ export {
   isChapterId,
 } from './registry';
 export {
-  PerceptronFoldEngine,
-  type PerceptronFoldConfig,
-  type SpaceFoldPayload,
-} from './ch01PerceptronXor/perceptronFoldEngine';
-export {
-  SpaceFoldView,
-  type LinearWeightsDragCallback,
-  type SpaceFoldViewOptions,
-} from './ch01PerceptronXor/spaceFoldView';
-export {
-  LossLandscapeEngine,
-  type LossLandscapeConfig,
-  type LossLandscapePayload,
-} from './ch02LossLandscapes/lossLandscapeEngine';
-export {
-  LossLandscapeView,
-  type LossLandscapeViewOptions,
-  type StartWeightDragCallback,
-} from './ch02LossLandscapes/lossLandscapeView';
-export {
-  BackpropEngine,
-  formatBackpropInspectPopup,
-  XOR_SAMPLES,
-  type BackpropEdgeId,
-  type BackpropMode,
-  type BackpropNodeId,
-  type BackpropPayload,
-} from './ch03Backprop/backpropEngine';
-export {
-  BackpropView,
-  type BackpropViewOptions,
-} from './ch03Backprop/backpropView';
-export { BAARLE_PARCELS, type BaarleParcel } from './ch04DeepLearning/baarleMap';
-export { BorderMapView } from './ch04DeepLearning/borderMapView';
-export {
-  BorderNetEngine,
-  type BorderNetConfig,
-  type BorderNetPayload,
-} from './ch04DeepLearning/borderNetEngine';
-export {
   MONOGRAPH_CHAPTERS,
   type BackpropPassMode,
   type Chapter01BeatId,
