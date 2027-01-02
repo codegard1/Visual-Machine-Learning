@@ -152,6 +152,7 @@ test.describe('Chapter 01 Monograph Mode (Perceptron -> XOR -> 3D Space Fold)', 
 
     // Advance into Chapter 02 via top-bar switcher and verify staircase -> smooth bowl
     await page.locator('button[data-chapter-tab="02"]').click();
+    await page.waitForFunction(() => window.__VML_CHAPTER__!.chapterReady);
     await waitTwoFrames(page);
     expect(await page.evaluate(() => window.__VML_CHAPTER__!.chapterId)).toBe('02');
     expect(await page.evaluate(() => window.__VML_CHAPTER__!.activeBeatId)).toBe('01-staircase');
@@ -166,6 +167,7 @@ test.describe('Chapter 01 Monograph Mode (Perceptron -> XOR -> 3D Space Fold)', 
 
     // Advance into Chapter 03 (Backpropagation & Chain Rule) and verify all 4 beats converge
     await page.locator('button[data-chapter-tab="03"]').click();
+    await page.waitForFunction(() => window.__VML_CHAPTER__!.chapterReady);
     await waitTwoFrames(page);
     expect(await page.evaluate(() => window.__VML_CHAPTER__!.chapterId)).toBe('03');
     expect(await page.evaluate(() => window.__VML_CHAPTER__!.activeBeatId)).toBe('01-credit');

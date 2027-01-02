@@ -79,3 +79,44 @@ before the deployed site carries them someone should read the competition rules 
 whether 16 × 16 grey thumbnails may be served, or swap in a photo set whose licence is known
 (the build script takes any archive laid out as `train/cats`, `train/dogs`, `validation/cats`
 and `validation/dogs`).
+
+## The word list (Chapter 06)
+
+`src/chapters/ch06LanguageModels/wordData.ts` holds 24,309 English words of three to eight
+letters, taken from SCOWL (Spell Checker Oriented Word Lists) 2020.12.07 by Kevin Atkinson,
+<http://wordlist.aspell.net/>.
+
+- Archive used: `scowl_2020.12.07.orig.tar.gz` (2,569,810 bytes, SHA-256
+  `5587667caa20c4891390c2d42dbb4d5c4c3f41bee77af1457ece3ba23fb859cc`), from
+  <https://archive.ubuntu.com/ubuntu/pool/main/s/scowl/>.
+- Parts used: the English and American word lists of levels 10, 20 and 35, which SCOWL calls its
+  small size. `scripts/word-list-build.py` picks the words, leaves out slurs and swear words
+  (SCOWL's own lists of them and a few more) and packs the rest. Those lists are stored here only
+  as hashes.
+- Changes: words outside the lengths above, and words with capitals, accents or apostrophes, are
+  left out.
+
+SCOWL's copyright file is included unchanged as `third_party/scowl/Copyright`. It asks that the
+following notice travel with every copy:
+
+> Copyright 2000-2018 by Kevin Atkinson
+>
+> Permission to use, copy, modify, distribute and sell these word
+> lists, the associated scripts, the output created from the scripts,
+> and its documentation for any purpose is hereby granted without fee,
+> provided that the above copyright notice appears in all copies and
+> that both that copyright notice and this permission notice appear in
+> supporting documentation. Kevin Atkinson makes no representations
+> about the suitability of this array for any purpose. It is provided
+> "as is" without express or implied warranty.
+
+According to that file, the sources of these levels are in the public domain (Moby Words II, Brian
+Kelk's UK English wordlist, 12Dicts) or under permissive terms it quotes (WordNet, for
+inflections; VarCon, for American spellings). Nothing here comes from the larger levels, which
+draw on further sources.
+
+## The style of Chapter 06's stage
+
+The drawing style of Chapter 06, line-drawn hands that read letters on a board of dots, is after
+the animations of the.poet.engineer. No code or artwork was copied; the machine, its parts and
+what they show were made for this project.

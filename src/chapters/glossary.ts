@@ -262,6 +262,26 @@ export const GLOSSARY = {
     definition:
       'The list of numbers a network computes for an input on the way to its answer. Inputs the network treats as alike get lists that lie close together.',
   },
+  'language-model': {
+    term: 'language model',
+    definition:
+      'Anything that, given the letters or words so far, gives every possible next one a share. The shares add up to 1.',
+  },
+  surprise: {
+    term: 'surprise',
+    definition:
+      'A score for one guess: −ln of the share given to what actually came. It is 0 when the guess was certain and right, and grows as the share shrinks. Also called cross-entropy loss when averaged.',
+  },
+  overfitting: {
+    term: 'overfitting',
+    definition:
+      'Doing better and better on the examples a model learned from while doing worse on new ones. The model has stored the examples instead of what they have in common.',
+  },
+  attention: {
+    term: 'attention',
+    definition:
+      'A way for a network to look back over everything it was given and weigh each part by how much it matters now, instead of reading a fixed number of places.',
+  },
   imagenet: {
     term: 'ImageNet',
     definition:

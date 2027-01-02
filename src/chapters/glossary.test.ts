@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { fetchAllChapters } from './chapterCode';
 import { ChapterController } from './chapterController';
 import { ExplainTip } from './explainTip';
 import {
@@ -16,6 +17,7 @@ import {
   CHAPTER_03_BEATS,
   CHAPTER_04_BEATS,
   CHAPTER_05_BEATS,
+  CHAPTER_06_BEATS,
 } from './registry';
 
 function stubSceneHost(): ChapterSceneHost {
@@ -33,6 +35,9 @@ function stubSceneHost(): ChapterSceneHost {
   };
 }
 
+// With every chapter's code fetched, chapters open at once, as they do on a second visit.
+beforeAll(fetchAllChapters);
+
 describe('Monograph glossary & progressive-disclosure card (#45)', () => {
   afterEach(() => {
     vi.restoreAllMocks();
@@ -46,6 +51,7 @@ describe('Monograph glossary & progressive-disclosure card (#45)', () => {
       ...CHAPTER_03_BEATS,
       ...CHAPTER_04_BEATS,
       ...CHAPTER_05_BEATS,
+      ...CHAPTER_06_BEATS,
     ];
     for (const beat of allBeats) {
       expect(beat.lede?.trim().length, `Missing lede on beat ${beat.id}`).toBeGreaterThan(0);

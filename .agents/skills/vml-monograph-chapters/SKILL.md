@@ -24,6 +24,7 @@ The stage follows the CAD aesthetic in [vml-cad-fixtures](../vml-cad-fixtures/SK
 | `src/chapters/chapterController.ts` | The shell: navigation, reading card, dock, RUN / STEP / RESET, NEXT. Knows nothing about any one chapter. |
 | `src/chapters/chapterModule.ts` | `ChapterModule` (what a chapter implements) and `ChapterHost` (what the shell gives it). |
 | `src/chapters/registry.ts` | Builds one module per chapter and assembles `window.__VML_CHAPTER__`. |
+| `src/chapters/chapterCode.ts` | Fetches the code of Chapters 02 onwards the first time each is opened; `pendingChapter.ts` stands in until it arrives. |
 | `src/chapters/types.ts` | `MONOGRAPH_CHAPTERS`, beat id unions, `ChapterBeatSpec`, `ChapterHandle`. |
 | `src/chapters/chNN…/` | Per chapter: `…Beats.ts` (text), `…Engine.ts` (the model, no DOM, no three.js), `…View.ts` (the stage), `…Chapter.ts` (the module), one test file. |
 | `src/chapters/beatRouter.ts` | `BeatRoutedChapter` and `StageSwitch`, for a beat staged by a module of its own. |
@@ -40,7 +41,15 @@ The stage follows the CAD aesthetic in [vml-cad-fixtures](../vml-cad-fixtures/SK
 4. Add the id to `BEATS` in `e2e/chapterLayout.spec.ts`, which checks at six viewports that no panel covers another.
 5. Extend the chapter's walk in `chapterController.test.ts`.
 
-A new chapter also needs an entry in `MONOGRAPH_CHAPTERS`, a module listed in `createChapterModules`, and its handle members wired in `buildHandle`.
+A new chapter also needs an entry in `MONOGRAPH_CHAPTERS`, its `import()` in `chapterCode.ts`, a `deferred(...)` line in `createChapterModules`, and its handle members wired in `buildHandle`.
+
+### Chapters arrive on demand
+
+Only Chapter 01 and every chapter's beat text come with the page. The rest of a chapter is a chunk fetched when its tab is pointed at, when the last beat of the chapter before it opens, or when it is opened. Until then `PendingChapter` is on the stage: the card shows the text, and a failed fetch says so and lets the reader move on.
+
+- In `registry.ts`, `chapterController.ts`, `types.ts` and the `…Beats.ts` files, import only types from Chapters 02 onwards. One value import puts the whole chapter back into `index`.
+- Handle members read a chapter as `ch05()?.…`: it is undefined until its code is there.
+- Unit tests that walk several chapters call `beforeAll(fetchAllChapters)`, after which chapters open synchronously. Browser tests wait for `window.__VML_CHAPTER__.chapterReady` after opening a chapter.
 
 ### A beat with its own engine and view
 
@@ -49,6 +58,15 @@ When a beat shares nothing with its chapter's engine (Chapter 01's photographs),
 ### A chapter whose beats draw different things
 
 When the beats share an engine but not a drawing (Chapter 05: a wall of pictures, a hand sweep, a neighbour table, a layer diagram), keep one view with one `THREE.Group` per drawing and a `setLayout()` that shows one of them, and have `publish()` redraw only the group on the stage. Build every group once in the constructor so that switching beats allocates nothing. Test which groups are visible on each beat (`drawn()` in the Chapter 05 walk of `chapterController.test.ts`): a view that leaves every group switched on still passes a test that only asks the view which layout it thinks it has.
+
+### A stage that moves in turns
+
+Chapter 06's machine acts out each state as one turn: hands come down, values travel, bars take their height, an arm brings the letter. `MachineView.apply(frame, slow)` plays a turn slowly after STEP; during RUN turns are short and skip to the latest state, so the model never waits for the drawing. Keep these rules for any stage of this kind:
+
+- Every moving part shows a number of the model. Nothing moves for decoration.
+- Parts glide to a goal (`Boxes.aim`); lines are drawn afresh each frame into one buffer (`Strands`). A whole machine is then about a dozen draw calls, plus its labels.
+- With `prefers-reduced-motion` every turn is shown finished at once.
+- What the dock and the hint report may not run ahead of the stage: a word written by STEP is counted when its last letter is down.
 
 ## Writing a beat
 
@@ -77,8 +95,12 @@ The Monograph and the CAD Lab build into separate chunks (`index` and `workstati
 
 - Never import from `src/workstation.ts`, `src/model/registry.ts`, `src/hud/` or `src/game/` in `src/chapters/`. Small pure helpers such as `src/model/rng` are fine.
 - Import scene values by their own module (`../../scene/palette`, `../../scene/textSprite`, `../scene/sceneController`), never through the `../../scene` barrel, which re-exports every Lab view. Type-only imports from the barrel cost nothing.
-- After adding a chapter, read the chunk sizes `npm run build` prints. `index` must stay under 500 kB. It stands at 466 kB with five chapters, which take about 35 to 75 kB each after minification, so a sixth chapter will not fit: load chapters on demand the way the Lab is loaded instead of raising the limit.
-- `e2e/modeSplit.spec.ts` checks in a browser that the book loads without requesting Lab code.
+- After adding a chapter, read the chunk sizes `npm run build` prints. The new chapter must appear as a chunk of its own, and `index` must stay under 500 kB (289 kB when chapters were first loaded on demand; each chapter adds only its beat text).
+- `e2e/modeSplit.spec.ts` checks in a browser that the book loads without requesting Lab code or the code of a chapter that is not open.
+
+## Data that is committed
+
+A list may live in the repository when its licence clearly allows it. Chapter 06's words do: the build script names the archive and its hash, `THIRD_PARTY_NOTICES.md` carries the notice the licence asks for, and the data sits in the chapter's own chunk. The site is public, so filter what a list, or a model trained on it, can put on the screen (`isTaboo` in `words.ts`).
 
 ## Data that is not committed
 

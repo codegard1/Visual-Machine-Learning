@@ -88,10 +88,10 @@ The `WORK ORDERS` panel (left column) turns stage experiments into a game.
 
 ## The Monograph
 
-The app opens on the Monograph, an interactive book in five chapters (the perceptron and XOR,
-loss and gradients, backpropagation, deep learning, AlexNet and the sliding window). Each chapter
-is a sequence of beats with a live stage; `?chapter=4&beat=05-longer` opens one directly. The CAD
-workstation described above is one click away (CAD LAB).
+The app opens on the Monograph, an interactive book in six chapters (the perceptron and XOR,
+loss and gradients, backpropagation, deep learning, AlexNet and the sliding window, language models
+on letters). Each chapter is a sequence of beats with a live stage; `?chapter=4&beat=05-longer`
+opens one directly. The CAD workstation described above is one click away (CAD LAB).
 
 ### The photo set (Chapter 01, REAL PHOTOS)
 
@@ -129,6 +129,21 @@ Step 3 stores one document in the `datasets` collection. The deployed function a
 without a sign-in (the book is public), read-only, rate-limited per address, and keeps it in
 memory between requests. See `THIRD_PARTY_NOTICES.md` for where the photographs come from and
 what is not yet known about their licence.
+
+### The word list (Chapter 06)
+
+Chapter 06 trains its models in the browser on 8,000 English words. The list is part of the
+chapter's own code (24,309 words, about 30 kB compressed), so nothing has to be installed. It comes
+from SCOWL, whose terms allow reuse: see `THIRD_PARTY_NOTICES.md`. To build it again, unpack the
+archive named there and run:
+
+```bash
+python3 -I scripts/word-list-build.py scowl-2020.12.07 src/chapters/ch06LanguageModels/wordData.ts
+```
+
+A different list changes the numbers in the chapter's text. `npx tsx
+scripts/language-models-measure.ts` prints them over ten random starts, and
+`languageModels.claims.test.ts` says which sentences no longer hold.
 
 ## Architecture
 
@@ -198,9 +213,11 @@ Search the code for `EXTENSION POINT (Antigravity)`. Key seams:
 
 ### Bundles
 
-The production build has two application chunks, each under Vite's 500 kB warning: `index` (the
-Monograph and the shared scene code) and `workstation` (the CAD Lab), next to the two three.js
-chunks set up in `vite.config.ts`. `main.ts` imports the Lab with a dynamic `import()`, so a reader
+The production build has these application chunks, each under Vite's 500 kB warning: `index` (the
+Monograph's shell, Chapter 01, every chapter's text and the shared scene code), one chunk for each
+chapter from 02 onwards, and `workstation` (the CAD Lab), next to the two three.js chunks set up in
+`vite.config.ts`. A chapter's chunk is fetched when the reader first goes to it
+(`src/chapters/chapterCode.ts`). `main.ts` imports the Lab with a dynamic `import()`, so a reader
 of the Monograph does not download it; pointing at the CAD LAB button starts the fetch.
 
 The split holds only while the Monograph does not import Lab code. Two things undo it without any
